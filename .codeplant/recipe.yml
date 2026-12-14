@@ -1,0 +1,32 @@
+contract: codeplant/0.1
+commands:
+  install: pnpm install --frozen-lockfile --prefer-offline
+  build: pnpm build
+  typecheck: pnpm typecheck
+  lint: false          # no linter configured yet
+  format_check: false  # no formatter configured yet
+  # Docker and Postgres integration tests start real containers; they stay out of Verify.
+  test: pnpm exec vitest run --exclude test/sandbox.test.ts --exclude test/store-postgres.test.ts
+  test_select: node scripts/test-select.mjs "{tag}"
+  coverage: pnpm exec vitest run --exclude test/sandbox.test.ts --exclude test/store-postgres.test.ts --coverage.enabled --coverage.provider=v8 --coverage.reporter=lcov --coverage.include='src/**'
+coverage_report: coverage/lcov.info
+diff_coverage_threshold: 0.8
+# The factory's own quality gates: any plan that touches them needs a human to approve it,
+# so an agent can never quietly weaken the checks that judge its work.
+protected_paths:
+  - src/verify.ts
+  - src/checks.ts
+  - src/diff.ts
+  - src/recipe.ts
+  - src/contract/**
+  - src/engine/**
+  - src/sandbox/**
+  - src/secrets.ts
+  - src/server/auth.ts
+  - skills/**
+  - scripts/**
+  - test/calibration.test.ts
+  - package.json
+  - pnpm-lock.yaml
+timeouts:
+  command_seconds: 900

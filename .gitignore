@@ -10,3 +10,4 @@ coverage/
 *.sqlite-journal
 .codeplant-data/
 .claude/worktrees/
+coverage/
