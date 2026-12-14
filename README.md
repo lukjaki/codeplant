@@ -61,7 +61,7 @@ Answer the grilling rounds in the issue comments and approve the spec with `/app
 ./dist/cli.js dashboard
 ```
 
-Other commands: `jobs`, `events <job>`, `ledger`, `baseline collect --since <date>`, `secrets set|list`.
+Other commands: `jobs [--all] [--json]` (`codeplant jobs --json` prints the job list as a JSON array for scripts), `events <job>`, `ledger`, `baseline collect --since <date>`, `secrets set|list`.
 
 ## Team server
 

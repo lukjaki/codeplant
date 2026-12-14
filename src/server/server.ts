@@ -7,6 +7,7 @@ import type { Config, Project } from "../config.js";
 import type { Engine } from "../engine/engine.js";
 import type { ForgeEvent } from "../forge/types.js";
 import { webhookParser } from "../forge/webhooks.js";
+import { summary } from "../jobs.js";
 import { buildLedger } from "../ledger.js";
 import type { SecretProvider } from "../secrets.js";
 import { type Job, type JobEvent, type JobState, type JobStore, TERMINAL_STATES } from "../store/types.js";
@@ -44,23 +45,6 @@ const STATION_STATES: Record<string, JobState[]> = {
 };
 
 const REPLAY: Record<string, JobState> = { plan: "planning", implement: "implementing", verify: "verifying", review: "reviewing" };
-
-export function summary(j: Job) {
-  return {
-    id: j.id,
-    project_id: j.project_id,
-    ticket_number: j.ticket_number,
-    state: j.state,
-    work_type: j.work_type,
-    parent_job_id: j.parent_job_id,
-    repair_attempts: j.repair_attempts,
-    cost_usd: j.cost_usd,
-    cr_url: j.cr_url,
-    escalation_reason: j.escalation_reason,
-    created_at: j.created_at,
-    updated_at: j.updated_at,
-  };
-}
 
 class HttpError extends Error {
   constructor(
