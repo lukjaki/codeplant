@@ -15,6 +15,8 @@ export interface PlanCheckResult {
   errors: string[];
   /** The plan is valid but needs a human check before implementation. */
   triggers: string[];
+  /** Files the plan needs under .codeplant/, which only humans may change: implementation cannot succeed. */
+  humanOnly: string[];
 }
 
 function planPath(file: string): { path: string; isNew: boolean } {
@@ -46,7 +48,8 @@ export function checkPlan(spec: Spec, plan: Plan, workspace: string, recipe: Rec
   const protectedHits = files.filter((f) => matchesAny(f.path, recipe.protected_paths)).map((f) => f.path);
   if (protectedHits.length) triggers.push(`touches protected paths: ${protectedHits.join(", ")}`);
   if (plan.assumptions.length) triggers.push(`${plan.assumptions.length} unresolved assumption(s)`);
-  return { errors, triggers };
+  const humanOnly = [...new Set(files.map((f) => f.path).filter((p) => p.startsWith(".codeplant/")))];
+  return { errors, triggers, humanOnly };
 }
 
 const CI_PATHS = [".github/workflows/**", ".gitlab-ci.yml", ".circleci/**", "Jenkinsfile", "azure-pipelines.yml"];

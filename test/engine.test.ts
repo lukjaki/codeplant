@@ -266,6 +266,23 @@ describe("factory pipeline", () => {
     expect(j.escalation_reason).toContain("guardrails");
   });
 
+  it("hands a plan that needs a .codeplant/ change to a human before anyone implements it", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply, and the recipe must declare it.", "alice");
+    const driver = standardScript({
+      plan: (ctx) => ctx.write(".codeplant/out/plan.md", PLAN.replace('"+test/multiply.test.mjs"]', '"+test/multiply.test.mjs", ".codeplant/recipe.yml"]')),
+    });
+    const e = engine(driver);
+    await approveSpec(e);
+    const j = await job();
+    expect(j.state).toBe("escalated");
+    expect(j.resume_state).toBe("planning");
+    expect(j.escalation_reason).toContain("changes under .codeplant/");
+    expect(driver.calls).not.toContain("implement");
+    const body = forge.commentsOn(1).at(-1)!.body;
+    expect(body).toContain(".codeplant/recipe.yml");
+    expect(body).toContain("AC-1");
+  });
+
   it("stops the repair loop when Verify fails the same way twice, and resumes with a hint", async () => {
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     const driver = standardScript({

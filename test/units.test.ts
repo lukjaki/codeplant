@@ -74,7 +74,7 @@ describe("plan checks", () => {
     });
 
   it("accepts a covering plan with no triggers", () => {
-    expect(checkPlan(spec, plan(), dir, recipe, project)).toEqual({ errors: [], triggers: [] });
+    expect(checkPlan(spec, plan(), dir, recipe, project)).toEqual({ errors: [], triggers: [], humanOnly: [] });
   });
 
   it("reports uncovered criteria, unknown criteria and bad paths as errors", () => {
@@ -91,6 +91,17 @@ describe("plan checks", () => {
       'src/missing.mjs does not exist (prefix new files with "+")',
       "src/math.mjs is marked new (+) but already exists",
     ]);
+  });
+
+  it("lists files under .codeplant/ that the plan needs, since only humans may change them", () => {
+    const r = checkPlan(
+      spec,
+      plan({ steps: [{ id: "S1", description: "d", files: ["src/math.mjs", "+.codeplant/recipe.yml"], covers: ["AC-1", "AC-2"] }] }),
+      dir,
+      recipe,
+      project,
+    );
+    expect(r.humanOnly).toEqual([".codeplant/recipe.yml"]);
   });
 
   it("raises human-review triggers for size, protected paths and assumptions", () => {
@@ -164,6 +175,13 @@ describe("verify", () => {
 
   it("normalizes volatile output", () => {
     expect(normalizeFailure("failed in 120ms at line 42")).toBe(normalizeFailure("failed in 98ms at line 43"));
+    // Seen in the pilot: temp directories and worker interleaving differ on every run.
+    const runA = "JSON report written to /var/folders/ck/x/T/test-select-AbG7XTd/result.json\n× AC-12 fails\nworker 2 done";
+    const runB = "worker 1 done\n× AC-12 fails\nJSON report written to /var/folders/ck/x/T/test-select-q9Lm2Pz/result.json";
+    expect(signature("holdout.AC-1", runA)).toBe(signature("holdout.AC-1", runB));
+    expect(signature("holdout.AC-1", runA)).not.toBe(signature("holdout.AC-1", runA.replace("AC-12 fails", "AC-12 throws TypeError")));
+    // Relative paths are what identifies a failing test, so they are kept.
+    expect(normalizeFailure("FAIL test/a.test.ts")).not.toBe(normalizeFailure("FAIL test/b.test.ts"));
     expect(signature("x", "a")).not.toBe(signature("y", "a"));
   });
 });

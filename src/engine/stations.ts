@@ -219,7 +219,12 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
     station: "plan",
     jobId: job.id,
     attempt: job.station_attempt + 1,
-    role: [...READ_ONLY_ROLE, KNOWLEDGE_HINT, ...scope],
+    role: [
+      ...READ_ONLY_ROLE,
+      KNOWLEDGE_HINT,
+      "List every file each step needs, including any under .codeplant/ (recipe, config, knowledge). Agents may never change .codeplant/, so codeplant hands such a plan to a human before anyone implements it.",
+      ...scope,
+    ],
     skill: loadSkill("plan"),
     inputs: [{ file: ".codeplant/in/spec.md", description: "the approved spec" }],
     outputs: [{ file: ".codeplant/out/plan.md", description: "frontmatter: `contract`, `approach`, `steps` (id, description, files, covers, tests), `risks`, `assumptions`, `size`, optional `split`." }],
@@ -232,7 +237,20 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
   const v = validateFile(join(outDir, "plan.md"), PlanSchema, "markdown");
   if (!v.ok) return ctx.rejectOutput(job, "plan", v.errors);
   const scopedSpec = { ...spec, acceptance_criteria: spec.acceptance_criteria.filter((a) => acIds.includes(a.id)) };
-  const { errors, triggers } = checkPlan(scopedSpec, v.value, ws.path, recipe.recipe, project);
+  const { errors, triggers, humanOnly } = checkPlan(scopedSpec, v.value, ws.path, recipe.recipe, project);
+  if (humanOnly.length) {
+    const acs = v.value.steps.filter((s) => s.files.some((f) => humanOnly.some((h) => f.endsWith(h)))).flatMap((s) => s.covers);
+    return ctx.escalate(
+      job,
+      "The plan needs changes under .codeplant/, which agents may not make, so implementation cannot succeed.",
+      [
+        `files: ${humanOnly.join(", ")}`,
+        ...(acs.length ? [`criteria that need them: ${[...new Set(acs)].join(", ")}`] : []),
+        "Make the change yourself on the base branch and comment /replan, or /abandon and re-scope the ticket without it.",
+      ],
+      "planning",
+    );
+  }
   if (job.ac_ids && v.value.split.length) errors.push("split jobs must not split again");
   if (v.value.split.length) {
     const grouped = v.value.split.flatMap((g) => g.acs);

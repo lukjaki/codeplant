@@ -20,4 +20,6 @@ Keep rounds small and concrete. Don't ask a question whose answer depends on ano
 - `acceptance_criteria`: AC-1, AC-2, …, each a Given/When/Then that can be checked objectively, with a `verification` method. Prefer `automated-test`. Use `e2e` for behaviour that needs the running app, `manual-check` only for things that cannot reasonably be automated, and `review-only` for code-level qualities.
 - for bugs, a `repro` section.
 
+Agents never change `.codeplant/` (the recipe, codeplant config and knowledge files). Do not write an acceptance criterion that can only be met by changing it: if the ticket needs such a change, put it in `out_of_scope` as a follow-up a human makes, and say so in the round.
+
 Keep acceptance criteria small and independent. Each one should be provable by one or a few tests.

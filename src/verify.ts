@@ -21,15 +21,23 @@ export type ShellRun = (command: string, cwd: string, timeoutMs: number, network
 export const hostShellRun: ShellRun = (command, cwd, timeoutMs) =>
   exec(command, [], { cwd, shell: true, timeoutMs, env: { ...process.env, CI: "1" } });
 
-/** Strip volatile details (timings, counts, hex ids) so repeated failures compare equal. */
+/**
+ * Strip volatile details so repeated failures compare equal: timings, counts, hex ids, absolute
+ * paths (temp and scratch directories differ per run) and line order (parallel test workers
+ * interleave their output differently each time).
+ */
 export function normalizeFailure(text: string): string {
-  return text
+  const lines = text
     .replace(/\x1b\[[0-9;]*m/g, "")
+    .replace(/(^|[\s'"(=:])(\/[^\s'"():]+)/gm, "$1<path>")
     .replace(/\b[0-9a-f]{7,40}\b/gi, "<hash>")
     .replace(/\d+(\.\d+)?\s*(ms|s|sec|seconds|m)\b/g, "<time>")
     .replace(/\d+/g, "#")
     .replace(/[ \t]+/g, " ")
-    .trim();
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return [...new Set(lines)].sort().join("\n");
 }
 
 export function signature(checkId: string, output: string): string {
