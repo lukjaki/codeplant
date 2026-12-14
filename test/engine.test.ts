@@ -258,6 +258,29 @@ describe("factory pipeline", () => {
     expect((await job()).state).toBe("in_review");
   });
 
+  it("escalates at once with the agent's message when the agent cannot run", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    let calls = 0;
+    const broken = {
+      name: "broken",
+      async run() {
+        calls++;
+        return { exitCode: 1, timedOut: false, durationMs: 1, error: "Failed to authenticate" };
+      },
+    };
+    const config = parseConfig({
+      data_dir: join(root, "data"),
+      projects: [{ id: "app", repo: "acme/app", local_path: local, trigger_allowlist: ["alice"], approvers: ["alice"] }],
+    });
+    await new Engine({ config, store, forge: () => forge, driver: () => broken }).runUntilIdle();
+    const j = await job();
+    expect(calls).toBe(1);
+    expect(j.state).toBe("escalated");
+    expect(j.resume_state).toBe("grilling");
+    expect(j.escalation_reason).toContain("grill agent could not run");
+    expect(forge.commentsOn(1).at(-1)?.body).toContain("Failed to authenticate");
+  });
+
   it("asks a human to approve a plan that touches protected paths", async () => {
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     const plan = PLAN.replace('"+test/multiply.test.mjs"]', '"+test/multiply.test.mjs", "+db/seed.sql"]');

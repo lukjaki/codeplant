@@ -45,12 +45,15 @@ export class ClaudeCodeDriver implements AgentDriver {
     mkdirSync(dirname(req.logPath), { recursive: true });
     writeFileSync(req.logPath, `# exit ${r.code}${r.timedOut ? " (timed out)" : ""}\n## stdout\n${r.stdout}\n## stderr\n${r.stderr}\n`);
     let costUsd: number | undefined;
+    let error: string | undefined;
     try {
-      const parsed = JSON.parse(r.stdout) as { total_cost_usd?: number };
+      const parsed = JSON.parse(r.stdout) as { total_cost_usd?: number; is_error?: boolean; result?: string; num_turns?: number };
       if (typeof parsed.total_cost_usd === "number") costUsd = parsed.total_cost_usd;
+      if (parsed.is_error && typeof parsed.result === "string") error = parsed.result;
     } catch {
-      // Output is informational only.
+      // Not JSON: the CLI failed before it could report (bad flags, missing binary, crash).
+      if (r.code !== 0 && !r.timedOut) error = (r.stderr || r.stdout).trim().slice(0, 500) || `exited with code ${r.code}`;
     }
-    return { exitCode: r.code, timedOut: r.timedOut, durationMs: r.durationMs, costUsd };
+    return { exitCode: r.code, timedOut: r.timedOut, durationMs: r.durationMs, costUsd, ...(error ? { error } : {}) };
   }
 }

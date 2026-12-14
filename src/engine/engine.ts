@@ -1,7 +1,7 @@
 import type { Project } from "../config.js";
 import { renderNotice } from "../render.js";
 import { type Job, type JobState, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
-import { Ctx, type EngineDeps } from "./ctx.js";
+import { AgentFailedError, Ctx, type EngineDeps } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
 import { STATIONS } from "./stations.js";
@@ -178,8 +178,12 @@ export class Engine {
       this.log(`[${job.id}] ${job.state} failed: ${message}`);
       await this.ctx.event(job, "error", { state: job.state, message });
       if (WAITING_STATES.includes(job.state)) return false;
+      const reason =
+        e instanceof AgentFailedError
+          ? `The ${e.station} agent could not run, so nothing was attempted. Fix the agent's setup, then comment /retry.`
+          : `codeplant hit an error while ${job.state}.`;
       try {
-        return await this.ctx.escalate(await this.ctx.reload(job), `codeplant hit an error while ${job.state}.`, [message], job.state);
+        return await this.ctx.escalate(await this.ctx.reload(job), reason, [e instanceof AgentFailedError ? e.agentMessage : message], job.state);
       } catch (e2) {
         this.log(`[${job.id}] could not escalate: ${(e2 as Error).message}`);
         return false;

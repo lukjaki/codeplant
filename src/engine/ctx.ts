@@ -14,6 +14,16 @@ import type { Job, JobPatch, JobState, JobStore } from "../store/types.js";
 import type { ShellRun } from "../verify.js";
 import { archiveRun, discardUncommitted, ensureWorktree, uncommittedFiles } from "../workspace.js";
 
+/** The agent could not work at all; retrying the station would only fail the same way. */
+export class AgentFailedError extends Error {
+  constructor(
+    readonly station: StationName,
+    readonly agentMessage: string,
+  ) {
+    super(`The ${station} agent could not run: ${agentMessage}`);
+  }
+}
+
 export interface EngineDeps {
   config: Config;
   store: JobStore;
@@ -202,7 +212,12 @@ export class Ctx {
       const fresh = await this.reload(job);
       await this.store.updateJob(job.id, { cost_usd: fresh.cost_usd + result.costUsd });
     }
+    const produced = existsSync(join(dir, ".codeplant", "out")) && readdirSync(join(dir, ".codeplant", "out")).length > 0;
     archiveRun(dir, runDir);
+    if (result.error && !produced) {
+      await discardUncommitted(dir);
+      throw new AgentFailedError(station, result.error);
+    }
     if (opts.readOnly) {
       const touched = await uncommittedFiles(dir);
       if (touched.length) {

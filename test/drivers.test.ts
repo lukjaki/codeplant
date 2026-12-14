@@ -87,6 +87,17 @@ describe("drivers: claude-code", () => {
   });
 });
 
+describe("drivers: claude-code errors", () => {
+  it("reports the agent's own message when it could not work", async () => {
+    const ws = workspace();
+    const stdout = JSON.stringify({ is_error: true, total_cost_usd: 0, result: "Failed to authenticate: run claude auth login" });
+    const res = await new ClaudeCodeDriver().run({ station: "grill", workspace: ws, readOnly: true, timeoutMs: 1000, logPath: join(ws, "l.log"), runner: new FakeRunner(stdout) });
+    expect(res.error).toBe("Failed to authenticate: run claude auth login");
+    const ok = await new ClaudeCodeDriver().run({ station: "grill", workspace: ws, readOnly: true, timeoutMs: 1000, logPath: join(ws, "l.log"), runner: new FakeRunner("{}") });
+    expect(ok.error).toBeUndefined();
+  });
+});
+
 describe("drivers: codex", () => {
   const base: AgentRunRequest = { station: "plan", workspace: "/w", readOnly: true, timeoutMs: 1000, logPath: "/l" };
   it("confines read-only stations to writing .codeplant/out", () => {

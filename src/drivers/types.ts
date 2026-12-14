@@ -24,6 +24,11 @@ export interface AgentRunResult {
   timedOut: boolean;
   durationMs: number;
   costUsd?: number;
+  /**
+   * Set when the agent reports that it could not work at all (authentication, quota, crash),
+   * with its own message. codeplant escalates instead of retrying an agent that cannot run.
+   */
+  error?: string;
 }
 
 /**
