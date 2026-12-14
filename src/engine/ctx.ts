@@ -13,6 +13,7 @@ import type { SecretProvider } from "../secrets.js";
 import type { Job, JobPatch, JobState, JobStore } from "../store/types.js";
 import type { ShellRun } from "../verify.js";
 import { archiveRun, discardUncommitted, ensureWorktree, uncommittedFiles } from "../workspace.js";
+import { syncTicketStatus } from "./ticket-status.js";
 
 /** The agent could not work at all; retrying the station would only fail the same way. */
 export class AgentFailedError extends Error {
@@ -92,6 +93,7 @@ export class Ctx {
     if (job.state !== to) {
       await this.event(job, "state", { from: job.state, to });
       this.log(`[${job.id}] ${job.state} → ${to}`);
+      await syncTicketStatus(this, updated, to);
     }
     return updated;
   }

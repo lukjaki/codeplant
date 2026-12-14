@@ -70,6 +70,8 @@ export interface Forge {
   /** Comments with id > afterId, oldest first. */
   listComments(ticket: number, afterId: number): Promise<Comment[]>;
   postComment(ticket: number, body: string): Promise<number>;
+  /** Close the ticket (codeplant does this once the ticket's work has merged). */
+  closeTicket(number: number): Promise<void>;
 
   openChangeRequest(input: { head: string; base: string; title: string; body: string }): Promise<ChangeRequest>;
   getChangeRequest(number: number): Promise<ChangeRequestInfo>;

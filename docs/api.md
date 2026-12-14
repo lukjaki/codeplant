@@ -93,6 +93,7 @@ data: {"event": JobEvent, "job": JobSummary}
 | `split` | `{ children: string[] }` |
 | `merge_queue` | `{ action: "enqueued"\|"batch_verify"\|"ejected"\|"merged", batch?: number[], culprit?: number }` |
 | `attribution` | `{ change_request, status, cause }` |
+| `ticket_status` | `{ action: "read"\|"add"\|"remove"\|"close"\|"sync", label?, error }`. A ticket status update failed; the job carried on |
 | `error` | `{ state, message }` |
 
 ## Stations on the factory floor

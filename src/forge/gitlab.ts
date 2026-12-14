@@ -191,6 +191,10 @@ export class GitLabForge implements Forge {
     return this.postNote("issues", ticket, body);
   }
 
+  async closeTicket(number: number): Promise<void> {
+    await this.send("PUT", this.projectPath(`/issues/${number}`), {}, { state_event: "close" });
+  }
+
   // ---- merge requests ----
 
   async openChangeRequest(input: { head: string; base: string; title: string; body: string }): Promise<ChangeRequest> {
