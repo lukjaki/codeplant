@@ -1,32 +1,14 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
-import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Command } from "commander";
 import { collectBaseline, summarizeBaseline } from "./baseline.js";
 import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, type Project } from "./config.js";
-import { ClaudeCodeDriver } from "./drivers/claude-code.js";
-import { Engine } from "./engine.js";
-import { GitHubForge, resolveGitHubToken } from "./forge/github.js";
-import type { Forge } from "./forge/types.js";
-import { Store } from "./store.js";
-
-function openStore(config: Config): Store {
-  return new Store(join(config.data_dir, "codeplant.db"));
-}
-
-function forgeFactory(): (project: Project) => Forge {
-  const cache = new Map<string, Forge>();
-  let token: string | undefined;
-  return (project) => {
-    let forge = cache.get(project.id);
-    if (!forge) {
-      token ??= resolveGitHubToken();
-      forge = GitHubForge.fromToken(project.repo, token);
-      cache.set(project.id, forge);
-    }
-    return forge;
-  };
-}
+import { Engine } from "./engine/engine.js";
+import { runInit } from "./init.js";
+import { buildLedger } from "./ledger.js";
+import { driverFactory, forgeFactory, makeSandbox, openStore, secretProvider } from "./runtime.js";
+import { CodeplantServer } from "./server/server.js";
 
 function findProject(config: Config, id: string | undefined): Project {
   if (!id) {
@@ -44,39 +26,91 @@ program
   .description("A quality-first, open-source AI software factory.")
   .option("-c, --config <path>", "config file", DEFAULT_CONFIG_PATH);
 
+const config = () => loadConfig(program.opts<{ config: string }>().config);
+const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
+
+async function makeEngine(cfg: Config, onEvent?: (jobId: string) => void) {
+  const secrets = secretProvider(cfg);
+  const forges = forgeFactory(secrets);
+  await forges.prepare(cfg.projects);
+  const store = await openStore(cfg);
+  const engine = new Engine({
+    config: cfg,
+    store,
+    forge: forges.forge,
+    driver: driverFactory(),
+    sandbox: await makeSandbox(cfg),
+    secrets,
+    log,
+    onEvent,
+  });
+  return { engine, store, secrets, forges };
+}
+
 program
   .command("run")
   .description("run the factory locally: poll the forge and advance jobs")
   .option("--once", "advance everything until idle, then exit")
   .action(async (opts: { once?: boolean }) => {
-    const config = loadConfig(program.opts<{ config: string }>().config);
-    const store = openStore(config);
-    const engine = new Engine({
-      config,
-      store,
-      forge: forgeFactory(),
-      driver: (p) =>
-        new ClaudeCodeDriver({ command: p.agent.command, model: p.agent.model, implementAllowedTools: p.agent.implement_allowed_tools }),
-      log: (m) => console.log(`${new Date().toISOString()} ${m}`),
-    });
-    if (opts.once) {
-      await engine.runUntilIdle();
-      return;
+    const cfg = config();
+    const { engine, store } = await makeEngine(cfg);
+    try {
+      if (opts.once) return void (await engine.runUntilIdle());
+      console.log(`codeplant: watching ${cfg.projects.map((p) => p.repo).join(", ")} every ${cfg.poll_interval_seconds}s`);
+      for (;;) {
+        await engine.runUntilIdle();
+        await sleep(cfg.poll_interval_seconds * 1000);
+      }
+    } finally {
+      await store.close();
     }
-    console.log(`codeplant: watching ${config.projects.map((p) => p.repo).join(", ")} every ${config.poll_interval_seconds}s`);
-    for (;;) {
-      await engine.runUntilIdle();
-      await sleep(config.poll_interval_seconds * 1000);
-    }
+  });
+
+program
+  .command("serve")
+  .description("run the team server: webhooks, scheduler, API and dashboard")
+  .option("--port <n>", "port (default from config)")
+  .option("--host <host>", "bind address (default from config)")
+  .action(async (opts: { port?: string; host?: string }) => {
+    const cfg = config();
+    let server: CodeplantServer | null = null;
+    const { engine, store, secrets } = await makeEngine(cfg, () => void server?.publish());
+    server = new CodeplantServer({ config: cfg, store, engine, secrets, log });
+    await server.start(opts.port ? Number(opts.port) : undefined, opts.host);
+    const shutdown = async () => {
+      log("shutting down");
+      await server!.stop();
+      await store.close();
+      process.exit(0);
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  });
+
+program
+  .command("dashboard")
+  .description("local mode: serve the dashboard on 127.0.0.1 (no auth) while `codeplant run` does the work")
+  .option("--port <n>", "port", "7420")
+  .action(async (opts: { port: string }) => {
+    const cfg = config();
+    cfg.server.oauth = undefined;
+    cfg.poll_interval_seconds = 1e6;
+    const { engine, store, secrets } = await makeEngine(cfg);
+    // Read-only view: the engine never ticks here; `codeplant run` owns the jobs.
+    engine.runUntilIdle = async () => 0;
+    const server = new CodeplantServer({ config: cfg, store, engine, secrets, log });
+    await server.start(Number(opts.port), "127.0.0.1");
+    setInterval(() => void server.publish(), 2000);
   });
 
 program
   .command("jobs")
   .description("list jobs")
   .option("--all", "include finished jobs")
-  .action((opts: { all?: boolean }) => {
-    const store = openStore(loadConfig(program.opts<{ config: string }>().config));
-    const jobs = store.listJobs({ activeOnly: !opts.all });
+  .action(async (opts: { all?: boolean }) => {
+    const store = await openStore(config());
+    const jobs = await store.listJobs({ activeOnly: !opts.all });
+    await store.close();
     if (!jobs.length) return console.log("no jobs");
     console.table(
       jobs.map((j) => ({
@@ -84,6 +118,7 @@ program
         state: j.state,
         round: j.round,
         repairs: j.repair_attempts,
+        cost: `$${j.cost_usd.toFixed(2)}`,
         escalation: j.escalation_reason ?? "",
         cr: j.cr_url ?? "",
         updated: j.updated_at,
@@ -94,9 +129,10 @@ program
 program
   .command("events <job>")
   .description("show a job's event log")
-  .action((jobId: string) => {
-    const store = openStore(loadConfig(program.opts<{ config: string }>().config));
-    for (const e of store.listEvents(jobId)) console.log(`${e.ts}  ${e.type.padEnd(16)} ${JSON.stringify(e.data)}`);
+  .action(async (jobId: string) => {
+    const store = await openStore(config());
+    for (const e of await store.listEvents(jobId)) console.log(`${e.ts}  ${e.type.padEnd(16)} ${JSON.stringify(e.data)}`);
+    await store.close();
   });
 
 const baseline = program.command("baseline").description("human-baseline collection for the quality ledger");
@@ -106,22 +142,91 @@ baseline
   .option("-p, --project <id>", "project id")
   .requiredOption("--since <date>", "ISO date, e.g. 2026-11-01")
   .action(async (opts: { project?: string; since: string }) => {
-    const config = loadConfig(program.opts<{ config: string }>().config);
-    const project = findProject(config, opts.project);
+    const cfg = config();
+    const project = findProject(cfg, opts.project);
     const since = new Date(opts.since);
     if (Number.isNaN(since.getTime())) throw new Error(`invalid --since ${opts.since}`);
-    const n = await collectBaseline(project, forgeFactory()(project), openStore(config), since);
+    const forges = forgeFactory(secretProvider(cfg));
+    await forges.prepare([project]);
+    const store = await openStore(cfg);
+    const n = await collectBaseline(project, forges.forge(project), store, since);
+    await store.close();
     console.log(`recorded ${n} merged change request(s) for ${project.id}`);
   });
 baseline
   .command("report")
   .description("revert rate for human vs factory change requests")
   .option("-p, --project <id>", "project id")
-  .action((opts: { project?: string }) => {
-    const config = loadConfig(program.opts<{ config: string }>().config);
-    const project = findProject(config, opts.project);
-    const rows = summarizeBaseline(openStore(config).listBaseline(project.id));
+  .action(async (opts: { project?: string }) => {
+    const cfg = config();
+    const project = findProject(cfg, opts.project);
+    const store = await openStore(cfg);
+    const rows = summarizeBaseline(await store.listBaseline(project.id));
+    await store.close();
     console.table(rows.map((r) => ({ ...r, revertRate: `${(r.revertRate * 100).toFixed(1)}%` })));
+  });
+
+program
+  .command("ledger")
+  .description("quality ledger: escapes per merged change request (factory vs human), causes and cost")
+  .option("-p, --project <id>", "project id")
+  .option("--json", "print JSON")
+  .action(async (opts: { project?: string; json?: boolean }) => {
+    const cfg = config();
+    const project = findProject(cfg, opts.project);
+    const store = await openStore(cfg);
+    const ledger = buildLedger(
+      await store.listBaseline(project.id),
+      await store.listAttributions(project.id),
+      await store.listJobs({ projectId: project.id }),
+    );
+    await store.close();
+    if (opts.json) return console.log(JSON.stringify(ledger, null, 2));
+    console.table(ledger.groups.map((g) => ({ ...g, escapeRate: `${(g.escapeRate * 100).toFixed(1)}%` })));
+    console.log("causes (factory, confirmed):", ledger.causes);
+    console.log("pending attributions:", ledger.pendingAttributions);
+    console.log("factory:", ledger.factory);
+  });
+
+program
+  .command("init")
+  .description("draft .codeplant/recipe.yml and knowledge for a repo, and open a change request")
+  .option("-p, --project <id>", "project id")
+  .action(async (opts: { project?: string }) => {
+    const cfg = config();
+    const project = findProject(cfg, opts.project);
+    const forges = forgeFactory(secretProvider(cfg));
+    await forges.prepare([project]);
+    const result = await runInit({ project, forge: forges.forge(project), driver: driverFactory()(project, "init"), dataDir: cfg.data_dir, log });
+    if ("errors" in result) {
+      console.error(`init output was rejected:\n  ${result.errors.join("\n  ")}`);
+      process.exitCode = 1;
+    } else console.log(`opened ${result.url}`);
+  });
+
+const secrets = program.command("secrets").description("manage per-project secrets (encrypted file provider)");
+secrets
+  .command("set <name>")
+  .description("store a secret; the value is read from stdin")
+  .option("-p, --project <id>", "project id (omit for server-wide secrets)")
+  .action(async (name: string, opts: { project?: string }) => {
+    const provider = secretProvider(config());
+    if (!provider.set) throw new Error("the secret provider is read-only: set CODEPLANT_MASTER_KEY and use secrets.provider: file");
+    const rl = createInterface({ input: process.stdin, terminal: false });
+    let value = "";
+    for await (const line of rl) value += (value ? "\n" : "") + line;
+    if (!value) throw new Error("empty value on stdin");
+    await provider.set(opts.project ?? null, name, value);
+    console.error(`stored ${opts.project ? `${opts.project}/` : ""}${name}`);
+  });
+secrets
+  .command("list")
+  .description("list stored secret names (never values)")
+  .option("-p, --project <id>", "project id")
+  .action(async (opts: { project?: string }) => {
+    const provider = secretProvider(config());
+    if (!provider.list) throw new Error("the secret provider cannot list secrets");
+    for (const n of await provider.list(opts.project ?? null)) console.log(n);
   });
 
 program

@@ -9,7 +9,8 @@
   },
   "files": [
     "dist",
-    "skills"
+    "skills",
+    "dashboard/dist"
   ],
   "engines": {
     "node": ">=22.13"
@@ -27,11 +28,13 @@
   "dependencies": {
     "@octokit/rest": "^22.0.1",
     "commander": "^15.1.0",
+    "pg": "^8.23.1",
     "yaml": "^2.9.1",
     "zod": "^3.25"
   },
   "devDependencies": {
     "@types/node": "^24",
+    "@types/pg": "^8.23.1",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

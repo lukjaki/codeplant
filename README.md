@@ -20,11 +20,19 @@ Orchestration (webhooks, sandboxes, job boards) is now a commodity. What sets co
 
 ## Status
 
-**M0 (walking skeleton).** Local mode works on GitHub with Claude Code: label → grilling in comments → `/approve-spec` → Plan → Implement → Verify (the recipe's basic checks, failing closed) → repair loop → pull request with an evidence table. See [docs/design.md](docs/design.md) for the full design and milestones.
+**M0–M4 implemented**, not yet piloted on a real repository. Everything in the [design](docs/design.md) milestones is built and tested against real git repositories, with fake forges and scripted agents:
+
+| Milestone | What works |
+|---|---|
+| M0 | Local mode on GitHub: label → grilling in comments → `/approve-spec` → Plan → Implement → Verify → repair loop → pull request with an evidence table |
+| M1 | Full Verify in clean worktrees: AC traceability, base-fails/head-passes, holdout tests from a separate agent, diff hygiene (guardrails, weakened tests, secrets, new dependencies, suspicious changes, size), diff coverage from lcov, all failing closed. Review station with parallel spec/standards/security lenses. Evidence-first change requests, `/fix`, hash binding (any foreign push re-verifies), review-queue cap, budgets. Gate calibration suite of planted defects (`test/calibration.test.ts`) |
+| M2 | Bug pipeline: Reproduce (failing test that must fail for the stated reason, or a manual repro confirmed with `/confirm-repro`). Defect attribution by bisecting with the repro test, `/attribute`, automatic revert detection, and the quality ledger (`codeplant ledger`). `codeplant init`, knowledge proposals in a separate commit, Grill decline, `/codeplant` comment trigger |
+| M3 | `codeplant serve`: per-project webhooks (GitHub, GitLab), scheduler with global/per-project caps, priority and budget admission, stalled-job watchdog, Docker sandbox per job (no network by default, egress through a proxy), Postgres store. Batching, bisecting merge queue (or label-only mode). Split plans become parallel, dependency-ordered change requests. GitLab adapter, triage labels, encrypted per-project secrets |
+| M4 | JSON API and SSE stream ([docs/api.md](docs/api.md)), forge OAuth with viewer/operator/admin roles, the isometric factory-floor dashboard with replay ([dashboard/](dashboard/)). Claude Code, Codex and ACP drivers, per-station agents, best-of-N |
 
 ## Quick start (local mode)
 
-Requires Node ≥ 22.13, git, the GitHub CLI signed in (or `GITHUB_TOKEN`), and Claude Code.
+Requires Node ≥ 22.13, git, the GitHub CLI signed in (or `GITHUB_TOKEN`; `GITLAB_TOKEN` for GitLab), and a coding agent: Claude Code, Codex, or any ACP agent.
 
 ```bash
 pnpm install && pnpm build
@@ -35,30 +43,50 @@ pnpm install && pnpm build
 ```
 
 1. Edit `~/.codeplant/config.yml`: repo, local clone path, your login as approver.
-2. In the target repo, commit a `.codeplant/recipe.yml` that declares every basic check (see [the contract](docs/artifact-contract.md#6-recipe-codeplantrecipeyml)). Use `false` for any step the repo doesn't have.
-3. Add the `codeplant` label to an issue, then run:
+2. Draft the repo's recipe and knowledge with an agent; it opens a change request for you to review:
+
+```bash
+./dist/cli.js init
+```
+
+3. Merge that change request, add the `codeplant` label to an issue (or comment `/codeplant`), then run:
 
 ```bash
 ./dist/cli.js run
 ```
 
-Answer the grilling rounds in the issue comments, approve the spec with `/approve-spec`, and review the pull request codeplant opens. Use `codeplant jobs` and `codeplant events <job>` to inspect jobs. To start collecting the human baseline:
+Answer the grilling rounds in the issue comments and approve the spec with `/approve-spec`. Review the pull request codeplant opens: comment `/fix` after your review comments to send them back through the factory, or `/merge` to enqueue it. To watch the floor while `run` works:
 
 ```bash
-./dist/cli.js baseline collect --since 2026-11-01
+./dist/cli.js dashboard
 ```
 
-### Known M0 limits
+Other commands: `jobs`, `events <job>`, `ledger`, `baseline collect --since <date>`, `secrets set|list`.
 
-- Trigger by label only; `/codeplant` comments and triage come later.
-- Verify runs basic checks only. AC traceability, base-fails/head-passes, holdout tests and coverage arrive in M1.
-- No Review station yet (M1). No bug pipeline (M2). No server, containers or GitLab (M3).
-- Station artifacts are archived in `data_dir/jobs/<job>/runs/` instead of being committed to the job branch, to keep the pull request diff clean.
+## Team server
+
+```bash
+./dist/cli.js serve
+```
+
+`serve` takes webhooks at `/webhooks/<project>` (GitHub `X-Hub-Signature-256` or GitLab `X-Gitlab-Token`, checked against the project's `webhook_secret`), runs jobs in Docker containers when `sandbox: docker`, uses Postgres when `database_url` is set, and serves the dashboard behind forge OAuth. Store secrets with `CODEPLANT_MASTER_KEY` set:
+
+```bash
+echo -n "$TOKEN" | ./dist/cli.js secrets set forge_token -p my-project
+```
+
+### Known limits
+
+- Not yet piloted on a real repository; agent prompts (`skills/`) will need tuning from real runs.
+- In Docker mode the agent CLI must be installed in the job image, and git commands inside the container cannot see the host repository (recipe commands don't need them).
+- The `egress` network policy is enforced only when `egress_proxy` points at a filtering proxy on an internal Docker network.
+- Station artifacts are archived in `data_dir/jobs/<job>/runs/` instead of being committed, to keep the change request diff clean.
 
 ## Documentation
 
 - [Design](docs/design.md): the full system design
 - [Artifact contract](docs/artifact-contract.md): the open spec for codeplant's interface to agents (draft)
+- [Server API](docs/api.md): the JSON API and event stream the dashboard uses
 - [Architecture decisions](docs/adr/): one ADR per key decision
 - [Glossary](GLOSSARY.md)
 

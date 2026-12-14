@@ -1,6 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { Octokit } from "@octokit/rest";
-import type { ChangeRequest, Comment, Forge, MergedChangeRequest, Ticket, TriggeredTicket } from "./types.js";
+import type {
+  ChangeRequest,
+  ChangeRequestInfo,
+  Comment,
+  Forge,
+  LabelTarget,
+  MergedChangeRequest,
+  MergeResult,
+  Ticket,
+  TriggeredTicket,
+} from "./types.js";
 
 /** GITHUB_TOKEN, or the token of the locally signed-in GitHub CLI. */
 export function resolveGitHubToken(): string {
@@ -13,7 +23,15 @@ export function resolveGitHubToken(): string {
   }
 }
 
+function httpStatus(err: unknown): number | undefined {
+  if (err && typeof err === "object" && "status" in err && typeof (err as { status: unknown }).status === "number") {
+    return (err as { status: number }).status;
+  }
+  return undefined;
+}
+
 export class GitHubForge implements Forge {
+  readonly kind = "github" as const;
   private readonly owner: string;
   private readonly repo: string;
 
@@ -27,18 +45,33 @@ export class GitHubForge implements Forge {
     this.repo = repo;
   }
 
-  static fromToken(fullName: string, token: string): GitHubForge {
-    return new GitHubForge(fullName, new Octokit({ auth: token, userAgent: "codeplant" }));
+  static fromToken(
+    fullName: string,
+    token: string,
+    opts: { fetch?: typeof fetch; baseUrl?: string } = {},
+  ): GitHubForge {
+    return new GitHubForge(
+      fullName,
+      new Octokit({
+        auth: token,
+        userAgent: "codeplant",
+        ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}),
+        ...(opts.fetch ? { request: { fetch: opts.fetch } } : {}),
+      }),
+    );
   }
 
   ticketRef(number: number): string {
     return `github:${this.owner}/${this.repo}#${number}`;
   }
 
+  private get repoParams() {
+    return { owner: this.owner, repo: this.repo };
+  }
+
   async findTriggeredTickets(label: string): Promise<TriggeredTicket[]> {
     const issues = await this.octokit.paginate(this.octokit.rest.issues.listForRepo, {
-      owner: this.owner,
-      repo: this.repo,
+      ...this.repoParams,
       labels: label,
       state: "open",
       per_page: 100,
@@ -47,8 +80,7 @@ export class GitHubForge implements Forge {
     for (const issue of issues) {
       if (issue.pull_request) continue;
       const events = await this.octokit.paginate(this.octokit.rest.issues.listEvents, {
-        owner: this.owner,
-        repo: this.repo,
+        ...this.repoParams,
         issue_number: issue.number,
         per_page: 100,
       });
@@ -61,20 +93,22 @@ export class GitHubForge implements Forge {
   }
 
   async getTicket(number: number): Promise<Ticket> {
-    const { data } = await this.octokit.rest.issues.get({ owner: this.owner, repo: this.repo, issue_number: number });
+    const { data } = await this.octokit.rest.issues.get({ ...this.repoParams, issue_number: number });
     return {
       number: data.number,
       title: data.title,
       body: data.body ?? "",
       author: data.user?.login ?? "",
       url: data.html_url,
+      labels: data.labels
+        .map((l) => (typeof l === "string" ? l : (l.name ?? "")))
+        .filter((l) => l !== ""),
     };
   }
 
   async listComments(number: number, afterId: number): Promise<Comment[]> {
     const comments = await this.octokit.paginate(this.octokit.rest.issues.listComments, {
-      owner: this.owner,
-      repo: this.repo,
+      ...this.repoParams,
       issue_number: number,
       per_page: 100,
     });
@@ -85,24 +119,77 @@ export class GitHubForge implements Forge {
   }
 
   async postComment(number: number, body: string): Promise<number> {
-    const { data } = await this.octokit.rest.issues.createComment({
-      owner: this.owner,
-      repo: this.repo,
-      issue_number: number,
-      body,
-    });
+    const { data } = await this.octokit.rest.issues.createComment({ ...this.repoParams, issue_number: number, body });
     return data.id;
   }
 
   async openChangeRequest(input: { head: string; base: string; title: string; body: string }): Promise<ChangeRequest> {
-    const { data } = await this.octokit.rest.pulls.create({ owner: this.owner, repo: this.repo, ...input });
+    const { data } = await this.octokit.rest.pulls.create({ ...this.repoParams, ...input });
     return { number: data.number, url: data.html_url };
+  }
+
+  async getChangeRequest(number: number): Promise<ChangeRequestInfo> {
+    const { data } = await this.octokit.rest.pulls.get({ ...this.repoParams, pull_number: number });
+    return {
+      number: data.number,
+      url: data.html_url,
+      state: data.merged || data.merged_at ? "merged" : data.state === "open" ? "open" : "closed",
+      headSha: data.head.sha,
+      headRef: data.head.ref,
+      baseRef: data.base.ref,
+      author: data.user?.login ?? "",
+      title: data.title,
+    };
+  }
+
+  async updateChangeRequestBody(number: number, body: string): Promise<void> {
+    await this.octokit.rest.pulls.update({ ...this.repoParams, pull_number: number, body });
+  }
+
+  /** PR conversation comments are issue comments on the PR's number. */
+  listChangeRequestComments(number: number, afterId: number): Promise<Comment[]> {
+    return this.listComments(number, afterId);
+  }
+
+  postChangeRequestComment(number: number, body: string): Promise<number> {
+    return this.postComment(number, body);
+  }
+
+  async mergeChangeRequest(
+    number: number,
+    opts: { expectedHeadSha: string; method: "merge" | "squash" | "rebase" },
+  ): Promise<MergeResult> {
+    try {
+      const { data } = await this.octokit.rest.pulls.merge({
+        ...this.repoParams,
+        pull_number: number,
+        sha: opts.expectedHeadSha,
+        merge_method: opts.method,
+      });
+      return data.merged ? { merged: true, sha: data.sha } : { merged: false, message: data.message };
+    } catch (err) {
+      const status = httpStatus(err);
+      // 405: not mergeable (checks, conflicts, branch protection); 409: head moved since expectedHeadSha.
+      if (status === 405 || status === 409) {
+        return { merged: false, message: err instanceof Error ? err.message : String(err) };
+      }
+      throw err;
+    }
+  }
+
+  async changeRequestsForCommit(sha: string): Promise<number[]> {
+    const pulls = await this.octokit.paginate(this.octokit.rest.repos.listPullRequestsAssociatedWithCommit, {
+      ...this.repoParams,
+      commit_sha: sha,
+      per_page: 100,
+    });
+    return pulls.map((p) => p.number);
   }
 
   async listMergedChangeRequests(since: Date): Promise<MergedChangeRequest[]> {
     const pulls = await this.octokit.paginate(
       this.octokit.rest.pulls.list,
-      { owner: this.owner, repo: this.repo, state: "closed", sort: "updated", direction: "desc", per_page: 100 },
+      { ...this.repoParams, state: "closed", sort: "updated", direction: "desc", per_page: 100 },
       (response, done) => {
         const last = response.data[response.data.length - 1];
         if (last && new Date(last.updated_at) < since) done();
@@ -118,6 +205,22 @@ export class GitHubForge implements Forge {
         author: p.user?.login ?? "",
         mergedAt: p.merged_at!,
         headRef: p.head.ref,
+        mergeSha: p.merge_commit_sha ?? null,
       }));
+  }
+
+  /** Issues and PRs share the issue-label API on GitHub. */
+  async addLabels(target: LabelTarget, labels: string[]): Promise<void> {
+    if (labels.length === 0) return;
+    await this.octokit.rest.issues.addLabels({ ...this.repoParams, issue_number: target.number, labels });
+  }
+
+  async removeLabel(target: LabelTarget, label: string): Promise<void> {
+    try {
+      await this.octokit.rest.issues.removeLabel({ ...this.repoParams, issue_number: target.number, name: label });
+    } catch (err) {
+      if (httpStatus(err) === 404) return;
+      throw err;
+    }
   }
 }

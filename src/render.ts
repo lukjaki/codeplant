@@ -1,5 +1,5 @@
 import { MARKER } from "./commands.js";
-import type { ImplementReport, Plan, Round, Spec, VerifyReport } from "./contract/schemas.js";
+import type { ImplementReport, Plan, Repro, ReviewFinding, Round, Spec, VerifyReport } from "./contract/schemas.js";
 
 /** Ticket and change-request comment bodies. Every one carries MARKER. */
 
@@ -88,36 +88,56 @@ export function renderChangeRequestBody(args: {
   ticketNumber: number;
   spec: Spec;
   specHash: string;
+  acIds: string[];
   plan: Plan;
   implement: ImplementReport;
   verify: VerifyReport;
+  findings: ReviewFinding[];
+  knowledge: string[];
+  headSha: string;
   repairAttempts: number;
   costUsd: number;
 }): string {
   const { spec, implement, verify } = args;
+  const check = (id: string) => verify.checks.find((c) => c.id === id);
+  const flags = verify.checks.filter((c) => c.result === "flag");
+  const mark = (id: string) => {
+    const c = check(id);
+    return !c ? "—" : c.result === "pass" ? "✅" : c.result === "fail" ? "❌" : c.result;
+  };
   const lines = [
     `Refs #${args.ticketNumber}`,
+    "",
+    `> ✅ **Verified evidence** for \`${args.headSha.slice(0, 12)}\`. Any push not made by codeplant invalidates it and triggers a new Verify.`,
     "",
     `**Intent:** ${spec.intent}`,
     "",
     "### Acceptance criteria evidence",
     "",
-    "| AC | Criterion | Verified by | Tests | Status |",
-    "|---|---|---|---|---|",
+    "| AC | Criterion | Verified by | Tests | Head | Base fails | Holdout |",
+    "|---|---|---|---|---|---|---|",
   ];
-  for (const ac of spec.acceptance_criteria) {
+  for (const ac of spec.acceptance_criteria.filter((a) => args.acIds.includes(a.id))) {
     const tests = implement.tests.filter((t) => t.ac === ac.id);
     const testCell = tests.length ? tests.map((t) => `\`${t.file}\` › ${cell(t.name)}`).join("<br>") : "—";
-    const status =
-      ac.verification === "automated-test" || ac.verification === "e2e"
-        ? tests.length
-          ? "✅ in passing suite"
-          : "⚠️ no tagged test"
-        : "👀 human check";
-    lines.push(`| ${ac.id} | ${cell(`Given ${ac.given}, when ${ac.when}, then ${ac.then}`)} | ${ac.verification} | ${testCell} | ${status} |`);
+    const automated = ac.verification === "automated-test" || ac.verification === "e2e";
+    lines.push(
+      `| ${ac.id} | ${cell(`Given ${ac.given}, when ${ac.when}, then ${ac.then}`)} | ${ac.verification} | ${testCell} | ${automated ? mark(`trace.${ac.id}`) : "👀 human"} | ${automated ? mark(`basefail.${ac.id}`) : "—"} | ${mark(`holdout.${ac.id}`)} |`,
+    );
   }
+  if (flags.length) lines.push("", "### ⚠️ Needs a human look", "", ...flags.map((f) => `- **${f.id}**: ${f.summary}`));
   lines.push("", "### Verify", "", "| Check | Result | Detail |", "|---|---|---|");
   for (const c of verify.checks) lines.push(`| ${c.id} | ${c.result} | ${cell(c.summary)} |`);
+  if (args.findings.length) {
+    lines.push("", "### Review findings (non-blocking)", "");
+    for (const f of args.findings) {
+      const where = f.file ? `\`${f.file}${f.line ? `:${f.line}` : ""}\` ` : "";
+      lines.push(`- **${f.severity}** ${where}${f.ref ? `(${f.ref}) ` : ""}${f.summary}`);
+    }
+  }
+  if (args.knowledge.length) {
+    lines.push("", "### Knowledge proposals", "", "In a separate commit; review these on their own:", ...args.knowledge.map((k) => `- \`${k}\``));
+  }
   lines.push(
     "",
     "### Plan",
@@ -128,11 +148,50 @@ export function renderChangeRequestBody(args: {
     "---",
     `Spec hash \`${args.specHash.slice(0, 12)}\` · repair cycles: ${args.repairAttempts} · agent cost: $${args.costUsd.toFixed(2)}`,
     "",
-    "_Opened by codeplant (M0). Verify here covers the recipe's basic checks; per-AC traceability gates arrive in M1._",
+    "Reviewers: leave review comments, then comment `/fix` to send them back through the factory, or `/merge` to enqueue.",
     "",
     MARKER,
   );
   return lines.join("\n");
+}
+
+export function renderRepro(repro: Repro): string {
+  if (repro.mode === "automated") {
+    return renderNotice(
+      `### codeplant · bug reproduced\n\nThe failing test \`${repro.test!.file}\` › ${repro.test!.name} fails on the current base as expected. Planning the fix now.`,
+    );
+  }
+  return [
+    "### codeplant · manual reproduction needs confirmation",
+    "",
+    "This bug could not be captured in an automated test. Steps:",
+    ...repro.manual!.steps.map((s, i) => `${i + 1}. ${s}`),
+    "",
+    `**Hypothesis:** ${repro.manual!.hypothesis}`,
+    "",
+    "Approvers: `/confirm-repro` if these steps reproduce the bug, or `/revise <details>`.",
+    "",
+    MARKER,
+  ].join("\n");
+}
+
+export function renderDecline(reasons: string[]): string {
+  return renderNotice(
+    ["### codeplant · not a fit for the factory", "", ...reasons.map((r) => `- ${r}`), "", "Address this, then remove and re-add the label to try again."].join("\n"),
+  );
+}
+
+export function renderAttributionProposal(sha: string, crs: number[], causes: readonly string[]): string {
+  const target = crs.length ? crs.map((n) => `#${n}`).join(", ") : "no change request (a direct commit)";
+  return [
+    "### codeplant · defect attribution",
+    "",
+    `Bisecting with the reproduction test points at commit \`${sha.slice(0, 12)}\` from ${target}.`,
+    "",
+    `Approvers: \`/attribute #<n> <cause>\` to confirm (causes: ${causes.join(", ")}), or \`/attribute none\` to reject.`,
+    "",
+    MARKER,
+  ].join("\n");
 }
 
 function cell(s: string): string {

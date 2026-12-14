@@ -1,0 +1,114 @@
+/** Wire types for the codeplant server API (docs/api.md). Keep in sync with that document. */
+
+export const JOB_STATES = [
+  "grilling",
+  "awaiting_reply",
+  "awaiting_approval",
+  "reproducing",
+  "awaiting_repro_confirmation",
+  "planning",
+  "awaiting_plan_approval",
+  "implementing",
+  "verifying",
+  "reviewing",
+  "shipping",
+  "in_review",
+  "queued_for_merge",
+  "escalated",
+  "done",
+  "merged",
+  "abandoned",
+  "declined",
+] as const;
+export type JobState = (typeof JOB_STATES)[number];
+
+/** Machines on the floor, in line order. */
+export const STATIONS = ["intake", "grill", "reproduce", "plan", "implement", "verify", "review", "ship", "merge_queue"] as const;
+export type Station = (typeof STATIONS)[number];
+
+export type Role = "viewer" | "operator" | "admin";
+
+export interface Me {
+  login: string;
+  role: Role;
+  operatorOf: string[];
+}
+
+export interface Project {
+  id: string;
+  repo: string;
+  forge: "github" | "gitlab";
+}
+
+export interface JobSummary {
+  id: string;
+  project_id: string;
+  ticket_number: number;
+  state: JobState;
+  work_type: "feature" | "bug" | null;
+  parent_job_id: string | null;
+  repair_attempts: number;
+  cost_usd: number;
+  cr_url: string | null;
+  escalation_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** `Job` is JobSummary plus more fields; the dashboard only reads the summary part. */
+export type Job = JobSummary & Record<string, unknown>;
+
+export interface JobEvent {
+  seq: number;
+  job_id: string;
+  project_id: string;
+  ts: string;
+  type: string;
+  data: Record<string, unknown>;
+}
+
+export interface RunSummary {
+  run: string;
+  station: string;
+  files: string[];
+}
+
+export interface JobDetail {
+  job: Job;
+  events: JobEvent[];
+  runs: RunSummary[];
+}
+
+export interface StationStats {
+  station: Station;
+  queued: number;
+  active: number;
+  avgDurationMs: number;
+  retryRate: number;
+  costUsd: number;
+}
+
+export interface LedgerGroup {
+  group: "human" | "factory";
+  merged: number;
+  reverted: number;
+  defects: number;
+  revertRate: number;
+  defectRate: number;
+}
+
+export interface Ledger {
+  project_id: string;
+  groups: LedgerGroup[];
+  causes: { cause: string; count: number }[];
+  leading: { acceptancePassRate: number | null; avgReviewRounds: number | null };
+}
+
+/** Payload of an SSE `job_event` message. */
+export interface StreamMessage {
+  event: JobEvent;
+  job: JobSummary;
+}
+
+export const REPLAY_FROM = ["plan", "implement", "verify", "review"] as const;
+export type ReplayFrom = (typeof REPLAY_FROM)[number];

@@ -1,4 +1,6 @@
-export type StationName = "grill" | "plan" | "implement";
+import type { CommandRunner } from "../sandbox/types.js";
+
+export type StationName = "grill" | "reproduce" | "plan" | "implement" | "holdout" | "review" | "init";
 
 export interface AgentRunRequest {
   station: StationName;
@@ -10,6 +12,11 @@ export interface AgentRunRequest {
   budgetUsd?: number;
   /** Where to write the agent's raw stdout/stderr. */
   logPath: string;
+  /** Runs the agent process: on the host, or inside the job's container. Defaults to the host. */
+  runner?: CommandRunner;
+  /** Model override for this station (e.g. a different model for Review). */
+  model?: string;
+  env?: Record<string, string>;
 }
 
 export interface AgentRunResult {
@@ -27,4 +34,12 @@ export interface AgentRunResult {
 export interface AgentDriver {
   readonly name: string;
   run(req: AgentRunRequest): Promise<AgentRunResult>;
+}
+
+/** The prompt every CLI driver passes; the real instructions live in the brief file. */
+export function stationPrompt(station: StationName): string {
+  return (
+    `You are running as the "${station}" station of codeplant, an automated software factory. ` +
+    `Read .codeplant/in/brief.md and follow it exactly. Write outputs only where the brief says.`
+  );
 }

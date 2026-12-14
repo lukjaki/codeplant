@@ -1,24 +1,44 @@
 import type { Project } from "./config.js";
 import type { Forge } from "./forge/types.js";
-import type { BaselineChangeRequest, Store } from "./store.js";
+import type { BaselineChangeRequest, JobStore } from "./store/types.js";
 
 /**
  * Human-baseline collection (started at M0 so the comparison has weeks of data by the
  * pilot). M0 records merged change requests and reverts. Bisect-based defect attribution
  * arrives in M2 and will use the same table.
  */
-export async function collectBaseline(project: Project, forge: Forge, store: Store, since: Date): Promise<number> {
+export async function collectBaseline(project: Project, forge: Forge, store: JobStore, since: Date): Promise<number> {
   const merged = await forge.listMergedChangeRequests(since);
+  const factoryCrs = new Set((await store.listJobs({ projectId: project.id })).map((j) => j.cr_number).filter((n) => n !== null));
+  const known = new Set((await store.listAttributions(project.id)).map((a) => a.source));
   for (const cr of merged) {
     const revert = detectRevert(cr.title, cr.body);
-    store.upsertBaseline({
+    const isFactory = cr.headRef.startsWith("codeplant/") || factoryCrs.has(cr.number);
+    // Reverts are attributed automatically to the change request they revert (ADR-0011).
+    const source = `revert:${cr.number}`;
+    if (revert.isRevert && revert.revertsNumber !== null && !known.has(source)) {
+      const target = merged.find((m) => m.number === revert.revertsNumber);
+      await store.upsertAttribution({
+        project_id: project.id,
+        source,
+        kind: "revert",
+        change_request: revert.revertsNumber,
+        introducing_sha: target?.mergeSha ?? null,
+        is_factory: target ? target.headRef.startsWith("codeplant/") || factoryCrs.has(target.number) : factoryCrs.has(revert.revertsNumber),
+        cause: null,
+        status: "confirmed",
+        confirmed_by: "codeplant (revert detected)",
+        created_at: cr.mergedAt,
+      });
+    }
+    await store.upsertBaseline({
       project_id: project.id,
       number: cr.number,
       title: cr.title,
       author: cr.author,
       merged_at: cr.mergedAt,
       head_ref: cr.headRef,
-      is_factory: cr.headRef.startsWith("codeplant/"),
+      is_factory: isFactory,
       is_revert: revert.isRevert,
       reverts_number: revert.revertsNumber,
     });

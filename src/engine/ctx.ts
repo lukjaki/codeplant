@@ -1,0 +1,259 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, sep } from "node:path";
+import { agentFor, type Config, type Project, type StationAgentKey } from "../config.js";
+import { type Plan, PlanSchema, type Spec, SpecSchema } from "../contract/schemas.js";
+import { parseFrontmatter, validateFile } from "../contract/validate.js";
+import type { AgentDriver, StationName } from "../drivers/types.js";
+import type { Forge } from "../forge/types.js";
+import { renderEscalation } from "../render.js";
+import { HostSandbox } from "../sandbox/host.js";
+import type { CommandRunner, Sandbox } from "../sandbox/types.js";
+import type { SecretProvider } from "../secrets.js";
+import type { Job, JobPatch, JobState, JobStore } from "../store/types.js";
+import type { ShellRun } from "../verify.js";
+import { archiveRun, discardUncommitted, ensureWorktree, uncommittedFiles } from "../workspace.js";
+
+export interface EngineDeps {
+  config: Config;
+  store: JobStore;
+  forge: (project: Project) => Forge;
+  /** The agent for a station, from the project's agent config. */
+  driver: (project: Project, station: StationAgentKey) => AgentDriver;
+  sandbox?: Sandbox;
+  secrets?: SecretProvider;
+  log?: (message: string) => void;
+  /** Called after every event is stored (serve streams it to the dashboard). */
+  onEvent?: (jobId: string) => void;
+}
+
+export interface Workspace {
+  path: string;
+  branch: string;
+  baseSha: string;
+}
+
+export function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+export const READ_ONLY_ROLE = [
+  "You are read-only: do not modify, create or delete any repository file.",
+  "The only files you may write are the required outputs under .codeplant/out/.",
+];
+
+/** Shared helpers every station uses: state transitions, escalation, agent runs, artifacts. */
+export class Ctx {
+  readonly log: (message: string) => void;
+  readonly sandbox: Sandbox;
+  private readonly sandboxIds = new Set<string>();
+
+  constructor(readonly deps: EngineDeps) {
+    this.log = deps.log ?? (() => {});
+    this.sandbox = deps.sandbox ?? new HostSandbox();
+  }
+
+  get config(): Config {
+    return this.deps.config;
+  }
+
+  get store(): JobStore {
+    return this.deps.store;
+  }
+
+  project(job: Job | string): Project {
+    const id = typeof job === "string" ? job : job.project_id;
+    const p = this.config.projects.find((x) => x.id === id);
+    if (!p) throw new Error(`unknown project ${id}`);
+    return p;
+  }
+
+  forge(job: Job): Forge {
+    return this.deps.forge(this.project(job));
+  }
+
+  async event(job: Job, type: string, data: Record<string, unknown> = {}): Promise<void> {
+    await this.store.appendEvent(job.id, type, data);
+    this.deps.onEvent?.(job.id);
+  }
+
+  async transition(job: Job, to: JobState, patch: JobPatch = {}): Promise<Job> {
+    const updated = await this.store.updateJob(job.id, { ...patch, state: to });
+    if (job.state !== to) {
+      await this.event(job, "state", { from: job.state, to });
+      this.log(`[${job.id}] ${job.state} → ${to}`);
+    }
+    return updated;
+  }
+
+  async reload(job: Job): Promise<Job> {
+    return (await this.store.getJob(job.id))!;
+  }
+
+  notes(job: Job): string[] {
+    return job.note ? job.note.split("\n").filter(Boolean) : [];
+  }
+
+  jobDir(job: Job): string {
+    const dir = join(this.config.data_dir, "jobs", job.id);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  /** The directory holding the job's shared artifacts (spec, plan…): the parent's for split jobs. */
+  specDir(job: Job): string {
+    const dir = join(this.config.data_dir, "jobs", job.parent_job_id ?? job.id);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  scratch(job: Job, name: string): string {
+    return join(this.config.data_dir, "scratch", job.id, name);
+  }
+
+  nextRunDir(job: Job, station: StationName): string {
+    const runs = join(this.jobDir(job), "runs");
+    mkdirSync(runs, { recursive: true });
+    return join(runs, `${String(readdirSync(runs).length + 1).padStart(3, "0")}-${station}`);
+  }
+
+  async workspace(job: Job): Promise<Workspace> {
+    if (job.worktree && job.branch && job.base_sha && existsSync(job.worktree)) {
+      return { path: job.worktree, branch: job.branch, baseSha: job.base_sha };
+    }
+    const branch = job.branch ?? (job.parent_job_id ? `codeplant/${job.id}` : `codeplant/${job.ticket_number}`);
+    const ws = await ensureWorktree(this.project(job), this.config.data_dir, job.id, branch);
+    await this.store.updateJob(job.id, { worktree: ws.path, branch: ws.branch, base_sha: ws.baseSha });
+    return ws;
+  }
+
+  /**
+   * The sandbox runner for a directory. Containers mount one root, so the job worktree, the
+   * job's scratch area (clean Verify/Review worktrees) and anything else get separate sandboxes.
+   */
+  async runner(job: Job, dir: string, image?: string): Promise<CommandRunner> {
+    const scratchRoot = join(this.config.data_dir, "scratch", job.id);
+    const inside = (root: string) => dir === root || dir.startsWith(root + sep);
+    const [id, workspace] =
+      job.worktree && inside(job.worktree)
+        ? [job.id, job.worktree]
+        : inside(scratchRoot)
+          ? [`${job.id}--scratch`, scratchRoot]
+          : [`${job.id}--${sha256(dir).slice(0, 8)}`, dir];
+    this.sandboxIds.add(id);
+    return this.sandbox.runnerFor({ id, workspace, image: image ?? this.config.docker_image, egressAllowlist: this.project(job).egress_allowlist });
+  }
+
+  /** Release every sandbox this job used. */
+  async release(jobId: string): Promise<void> {
+    for (const id of [...this.sandboxIds]) {
+      if (id === jobId || id.startsWith(`${jobId}--`)) {
+        await this.sandbox.release(id).catch(() => {});
+        this.sandboxIds.delete(id);
+      }
+    }
+  }
+
+  /** Recipe commands for this job, each through the sandbox that owns its directory. */
+  async shellRun(job: Job): Promise<ShellRun> {
+    return async (command, cwd, timeoutMs, network) =>
+      (await this.runner(job, cwd)).run(command, [], { cwd, timeoutMs, shell: true, network: network ?? "none", env: { CI: "1" } });
+  }
+
+  async agentEnv(project: Project): Promise<Record<string, string>> {
+    const env: Record<string, string> = {};
+    if (!this.deps.secrets) return env;
+    for (const name of project.agent_env_secrets) {
+      const v = await this.deps.secrets.get(project.id, name);
+      if (v !== undefined) env[name] = v;
+    }
+    return env;
+  }
+
+  /**
+   * Run one agent station in `dir` (the job workspace or a scratch worktree). Read-only
+   * stations that touch repository files are rolled back and reported as a violation.
+   */
+  async runAgent(
+    job: Job,
+    station: StationName,
+    dir: string,
+    brief: string,
+    opts: { readOnly: boolean; agentKey?: StationAgentKey; model?: string },
+  ): Promise<{ violation?: string[] }> {
+    const project = this.project(job);
+    writeFileSync(join(dir, ".codeplant", "in", "brief.md"), brief);
+    const runDir = this.nextRunDir(job, station);
+    const key = opts.agentKey ?? (station as StationAgentKey);
+    const driver = this.deps.driver(project, key);
+    const result = await driver.run({
+      station,
+      workspace: dir,
+      readOnly: opts.readOnly,
+      timeoutMs: project.limits.station_timeout_seconds * 1000,
+      budgetUsd: project.limits.station_budget_usd,
+      logPath: join(runDir, "agent.log"),
+      runner: await this.runner(job, dir),
+      model: opts.model ?? agentFor(project, key).model,
+      env: await this.agentEnv(project),
+    });
+    await this.event(job, "agent_run", { station, driver: driver.name, ...result });
+    if (result.costUsd) {
+      const fresh = await this.reload(job);
+      await this.store.updateJob(job.id, { cost_usd: fresh.cost_usd + result.costUsd });
+    }
+    archiveRun(dir, runDir);
+    if (opts.readOnly) {
+      const touched = await uncommittedFiles(dir);
+      if (touched.length) {
+        await discardUncommitted(dir);
+        return { violation: [`read-only station modified repository files (discarded): ${touched.join(", ")}`] };
+      }
+    }
+    return {};
+  }
+
+  async escalate(job: Job, reason: string, details: string[], resume: JobState): Promise<boolean> {
+    const gate = await this.forge(job).postComment(job.ticket_number, renderEscalation(reason, details));
+    await this.event(job, "escalated", { reason, details, resume });
+    await this.transition(job, "escalated", { resume_state: resume, escalation_reason: reason, gate_comment_id: gate });
+    return true;
+  }
+
+  /** Invalid output: retry the station with the errors as guidance, then escalate. */
+  async rejectOutput(job: Job, station: StationName, errors: string[]): Promise<boolean> {
+    await this.event(job, "output_rejected", { station, errors });
+    const attempt = job.station_attempt + 1;
+    if (attempt > this.project(job).limits.station_retries) {
+      return this.escalate(job, `The ${station} station did not produce valid output after ${attempt} attempt(s).`, errors, job.state);
+    }
+    await this.store.updateJob(job.id, { station_attempt: attempt, note: ["Your previous output was rejected by codeplant:", ...errors].join("\n") });
+    return true;
+  }
+
+  /** The approved spec, checked against the hash the approver signed off. */
+  approvedSpec(job: Job): Spec {
+    const raw = readFileSync(join(this.specDir(job), "spec.md"), "utf8");
+    if (!job.approved_spec_hash || sha256(raw) !== job.approved_spec_hash) {
+      throw new Error("the stored spec does not match the approved spec hash");
+    }
+    const v = SpecSchema.safeParse(parseFrontmatter(raw).data);
+    if (!v.success) throw new Error("the approved spec no longer validates");
+    return v.data;
+  }
+
+  /** Acceptance criteria this job is responsible for. */
+  acIds(job: Job, spec: Spec): string[] {
+    return job.ac_ids ?? spec.acceptance_criteria.map((a) => a.id);
+  }
+
+  storedPlan(job: Job): Plan {
+    const v = validateFile(join(this.jobDir(job), "plan.md"), PlanSchema, "markdown");
+    if (!v.ok) throw new Error(`stored plan is invalid: ${v.errors.join("; ")}`);
+    return v.value;
+  }
+
+  readJson<T>(path: string): T | undefined {
+    return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : undefined;
+  }
+}

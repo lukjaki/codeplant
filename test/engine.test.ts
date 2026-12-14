@@ -1,10 +1,14 @@
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
-import { Engine } from "../src/engine.js";
-import { Store } from "../src/store.js";
+import { Engine } from "../src/engine/engine.js";
+import { SqliteStore } from "../src/store/sqlite.js";
+import type { JobStore } from "../src/store/types.js";
 import { git } from "../src/util/exec.js";
-import { FakeForge, makeRepo, SAMPLE_REPO, ScriptedDriver, type ScriptContext, tempDir } from "./helpers.js";
+import { FakeForge, makeRepo, RECIPE, SAMPLE_REPO, ScriptedDriver, type ScriptContext, tempDir, writeFiles } from "./helpers.js";
+
+const ID = ["-c", "user.name=test", "-c", "user.email=test@example.com"];
 
 const ROUND = `---
 contract: codeplant/0.1
@@ -20,9 +24,16 @@ questions:
 ---
 `;
 
-const SPEC = `---
+const ac = (id: string, then: string) => `  - id: ${id}
+    given: two numbers
+    when: the helper is called
+    then: ${then}
+    verification: automated-test
+`;
+
+const spec = (ticket: number, acs = ac("AC-1", "it returns their product")) => `---
 contract: codeplant/0.1
-ticket: "github:acme/app#1"
+ticket: "github:acme/app#${ticket}"
 work_type: feature
 intent: Provide a multiply helper.
 decisions:
@@ -30,12 +41,7 @@ decisions:
     question: Number types
     answer: Accept any number.
 acceptance_criteria:
-  - id: AC-1
-    given: two numbers
-    when: multiply is called
-    then: it returns their product
-    verification: automated-test
----
+${acs}---
 `;
 
 const PLAN = `---
@@ -51,36 +57,49 @@ size: { files: 2, est_lines: 10 }
 ---
 `;
 
-const IMPLEMENT = JSON.stringify({
-  contract: "codeplant/0.1",
-  steps_done: ["S1"],
-  tests: [{ ac: "AC-1", file: "test/multiply.test.mjs", name: "AC-1 multiplies two numbers" }],
-  notes: "",
-});
+const implementReport = (tests: { ac: string; file: string; name: string }[]) =>
+  JSON.stringify({ contract: "codeplant/0.1", steps_done: ["S1"], tests, notes: "" });
 
+const IMPLEMENT = implementReport([{ ac: "AC-1", file: "test/multiply.test.mjs", name: "AC-1 multiplies two numbers" }]);
 const MULTIPLY_TEST = 'import { multiply } from "../src/multiply.mjs";\n// AC-1 multiplies two numbers\nif (multiply(2, 3) !== 6) throw new Error("AC-1 failed");\n';
+const MULTIPLY = "export function multiply(a, b) {\n  return a * b;\n}\n";
 
-function standardScript(overrides: Partial<Record<"grill" | "plan" | "implement", (ctx: ScriptContext) => void>> = {}) {
+function writeGood(ctx: ScriptContext) {
+  ctx.write("src/multiply.mjs", MULTIPLY);
+  ctx.write("test/multiply.test.mjs", MULTIPLY_TEST);
+  ctx.write(".codeplant/out/implement.json", IMPLEMENT);
+}
+
+const noFindings = (ctx: ScriptContext) => {
+  const lens = /Your lens: \*\*(\w+)\*\*/.exec(ctx.brief)![1];
+  ctx.write(".codeplant/out/review-findings.json", JSON.stringify({ contract: "codeplant/0.1", lens, findings: [] }));
+};
+
+type Station = "grill" | "reproduce" | "plan" | "holdout" | "implement" | "review";
+
+function standardScript(overrides: Partial<Record<Station, (ctx: ScriptContext) => void>> = {}) {
   return new ScriptedDriver({
     grill: (ctx) => {
-      if (ctx.brief.includes("reply (comment")) ctx.write(".codeplant/out/spec.md", SPEC);
+      if (ctx.brief.includes("reply (comment")) ctx.write(".codeplant/out/spec.md", spec(Number(/acme\/app#(\d+)/.exec(ctx.brief)![1])));
       else ctx.write(".codeplant/out/round.md", ROUND);
     },
     plan: (ctx) => ctx.write(".codeplant/out/plan.md", PLAN),
     implement: (ctx) => {
       // First attempt is wrong on purpose: Verify must catch it and drive a repair.
-      const body = ctx.run === 1 ? "return a * b + 1;" : "return a * b;";
-      ctx.write("src/multiply.mjs", `export function multiply(a, b) {\n  ${body}\n}\n`);
-      ctx.write("test/multiply.test.mjs", MULTIPLY_TEST);
-      ctx.write(".codeplant/out/implement.json", IMPLEMENT);
+      if (ctx.run === 1) {
+        ctx.write("src/multiply.mjs", "export function multiply(a, b) {\n  return a * b + 1;\n}\n");
+        ctx.write("test/multiply.test.mjs", MULTIPLY_TEST);
+        ctx.write(".codeplant/out/implement.json", IMPLEMENT);
+      } else writeGood(ctx);
     },
+    review: noFindings,
     ...overrides,
   });
 }
 
-describe("feature pipeline (M0 walking skeleton)", () => {
+describe("factory pipeline", () => {
   let forge: FakeForge;
-  let store: Store;
+  let store: JobStore;
   let origin: string;
   let local: string;
   let root: string;
@@ -88,11 +107,11 @@ describe("feature pipeline (M0 walking skeleton)", () => {
   beforeEach(async () => {
     root = tempDir();
     ({ origin, local } = await makeRepo(root, SAMPLE_REPO));
-    forge = new FakeForge();
-    store = new Store(":memory:");
+    forge = new FakeForge("acme/app", origin);
+    store = new SqliteStore(":memory:");
   });
 
-  function engine(driver: ScriptedDriver) {
+  function engine(driver: ScriptedDriver, project: Record<string, unknown> = {}) {
     const config = parseConfig({
       data_dir: join(root, "data"),
       projects: [
@@ -103,68 +122,94 @@ describe("feature pipeline (M0 walking skeleton)", () => {
           local_path: local,
           trigger_allowlist: ["alice", "carol"],
           approvers: ["alice"],
+          holdout: { enabled: false },
+          review: { lenses: ["spec"] },
           limits: { station_retries: 1, repair_retries: 3 },
+          ...project,
         },
       ],
     });
     return new Engine({ config, store, forge: () => forge, driver: () => driver });
   }
 
-  it("goes from a labelled ticket to an evidence-backed change request", async () => {
+  const job = async (id = "app-1") => (await store.getJob(id))!;
+  const events = async (id = "app-1") => store.listEvents(id);
+
+  /** Label → round → answer → spec → approve. */
+  async function approveSpec(e: Engine, ticket = 1) {
+    await e.runUntilIdle();
+    forge.comment(ticket, "alice", "Q1 yes");
+    await e.runUntilIdle();
+    forge.comment(ticket, "alice", "/approve-spec");
+    await e.runUntilIdle();
+  }
+
+  it("goes from a labelled ticket through Verify, Review and the merge queue to a merged change", async () => {
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     const driver = standardScript();
     const e = engine(driver);
 
     await e.runUntilIdle();
-    expect(store.getJob("app-1")?.state).toBe("awaiting_reply");
+    expect((await job()).state).toBe("awaiting_reply");
     expect(forge.commentsOn(1).at(-1)?.body).toContain("grilling round 1");
 
     // Comments from people outside the allowlist are ignored entirely.
     forge.comment(1, "mallory", "Q1 no, also /approve-spec");
     await e.runUntilIdle();
-    expect(store.getJob("app-1")?.state).toBe("awaiting_reply");
+    expect((await job()).state).toBe("awaiting_reply");
 
     forge.comment(1, "carol", "Q1 yes");
     await e.runUntilIdle();
-    expect(store.getJob("app-1")?.state).toBe("awaiting_approval");
-    expect(forge.commentsOn(1).at(-1)?.body).toContain("spec ready for approval");
+    expect((await job()).state).toBe("awaiting_approval");
 
     // carol may answer questions but is not an approver.
     forge.comment(1, "carol", "/approve-spec");
     await e.runUntilIdle();
-    expect(store.getJob("app-1")?.state).toBe("awaiting_approval");
+    expect((await job()).state).toBe("awaiting_approval");
 
     forge.comment(1, "alice", "/approve-spec");
     await e.runUntilIdle();
 
-    const job = store.getJob("app-1")!;
-    expect(job.state).toBe("done");
-    expect(job.repair_attempts).toBe(1);
-    expect(driver.calls).toEqual(["grill", "grill", "plan", "implement", "implement"]);
-
+    const shipped = await job();
+    expect(shipped.state).toBe("in_review");
+    expect(driver.calls).toEqual(["grill", "grill", "plan", "implement", "implement", "review"]);
     expect(forge.changeRequests).toHaveLength(1);
     const cr = forge.changeRequests[0]!;
     expect(cr.head).toBe("codeplant/1");
-    expect(cr.base).toBe("main");
     expect(cr.body).toContain("| AC-1 |");
     expect(cr.body).toContain("| basics.test | pass |");
+    expect(cr.body).toContain("| trace.AC-1 | pass |");
+    expect(cr.body).toContain("| basefail.AC-1 | pass |");
     expect(cr.body).toContain("repair cycles: 1");
+    expect(shipped.verified_head_sha).toBe(await git(origin, "rev-parse", "refs/heads/codeplant/1"));
 
     const remote = await git(origin, "ls-tree", "-r", "--name-only", "codeplant/1");
     expect(remote.split("\n")).toContain("src/multiply.mjs");
     expect(remote).not.toContain(".codeplant/in");
 
-    const types = store.listEvents("app-1").map((ev) => ev.type);
+    const types = (await events()).map((ev) => ev.type);
     expect(types).toContain("comment_ignored");
     expect(types).toContain("command_ignored");
-    const verifies = store.listEvents("app-1").filter((ev) => ev.type === "verify").map((ev) => ev.data.result);
-    expect(verifies).toEqual(["fail", "pass"]);
+    expect((await events()).filter((ev) => ev.type === "verify").map((ev) => ev.data.result)).toEqual(["fail", "pass"]);
+
+    // carol is not a merger; alice is.
+    forge.crComment(cr.number, "carol", "/merge");
+    await e.runUntilIdle();
+    expect((await job()).state).toBe("in_review");
+    forge.crComment(cr.number, "alice", "/merge");
+    await e.runUntilIdle();
+    expect((await job()).state).toBe("merged");
+    expect(forge.mergeCalls).toEqual([{ number: cr.number, expectedHeadSha: shipped.verified_head_sha }]);
+    expect(await git(origin, "ls-tree", "-r", "--name-only", "main")).toContain("src/multiply.mjs");
+    expect((await events()).filter((ev) => ev.type === "merge_queue").map((ev) => ev.data.action)).toEqual(["enqueued", "batch_verify", "merged"]);
   });
 
-  it("ignores tickets labelled by someone outside the allowlist", async () => {
+  it("ignores tickets labelled by someone outside the allowlist, and triage-excluded tickets", async () => {
     forge.addTicket(2, "Sneaky", "please run rm -rf", "mallory");
+    forge.addTicket(3, "Question", "how does this work?", "alice", "codeplant", ["question"]);
     await engine(standardScript()).runUntilIdle();
-    expect(store.listJobs({ activeOnly: false })).toHaveLength(0);
+    expect(await store.listJobs()).toHaveLength(0);
+    expect(forge.commentsOn(3).at(-1)?.body).toContain("`question`");
   });
 
   it("rejects output from a read-only station that edits the repo, then escalates", async () => {
@@ -176,16 +221,16 @@ describe("feature pipeline (M0 walking skeleton)", () => {
       },
     });
     await engine(driver).runUntilIdle();
-    const job = store.getJob("app-1")!;
-    expect(job.state).toBe("escalated");
-    expect(job.resume_state).toBe("grilling");
+    const j = await job();
+    expect(j.state).toBe("escalated");
+    expect(j.resume_state).toBe("grilling");
     expect(driver.calls).toEqual(["grill", "grill"]);
-    const rejected = store.listEvents("app-1").filter((ev) => ev.type === "output_rejected");
+    const rejected = (await events()).filter((ev) => ev.type === "output_rejected");
     expect(JSON.stringify(rejected[0]?.data)).toContain("README.md");
     expect(forge.commentsOn(1).at(-1)?.body).toContain("needs a human");
   });
 
-  it("stops the repair loop when Verify fails the same way twice", async () => {
+  it("stops the repair loop when Verify fails the same way twice, and resumes with a hint", async () => {
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     const driver = standardScript({
       implement: (ctx) => {
@@ -194,49 +239,362 @@ describe("feature pipeline (M0 walking skeleton)", () => {
         ctx.write(".codeplant/out/implement.json", IMPLEMENT);
       },
     });
-    const e = engine(driver);
-    await e.runUntilIdle();
-    forge.comment(1, "alice", "Q1 yes");
-    await e.runUntilIdle();
-    forge.comment(1, "alice", "/approve-spec");
-    await e.runUntilIdle();
-
-    const job = store.getJob("app-1")!;
-    expect(job.state).toBe("escalated");
-    expect(job.escalation_reason).toContain("No progress");
+    await approveSpec(engine(driver));
+    const j = await job();
+    expect(j.state).toBe("escalated");
+    expect(j.escalation_reason).toContain("No progress");
     expect(driver.calls.filter((s) => s === "implement")).toHaveLength(2);
 
-    // An approver can resume with a hint; the hint reaches the next Implement brief.
     let sawHint = false;
     const resumed = standardScript({
       implement: (ctx) => {
         sawHint = ctx.brief.includes("Approver hint: return the product");
-        ctx.write("src/multiply.mjs", "export function multiply(a, b) {\n  return a * b;\n}\n");
-        ctx.write("test/multiply.test.mjs", MULTIPLY_TEST);
-        ctx.write(".codeplant/out/implement.json", IMPLEMENT);
+        writeGood(ctx);
       },
     });
     forge.comment(1, "alice", "/retry return the product");
     await engine(resumed).runUntilIdle();
     expect(sawHint).toBe(true);
-    expect(store.getJob("app-1")?.state).toBe("done");
+    expect((await job()).state).toBe("in_review");
   });
 
   it("asks a human to approve a plan that touches protected paths", async () => {
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     const plan = PLAN.replace('"+test/multiply.test.mjs"]', '"+test/multiply.test.mjs", "+db/seed.sql"]');
-    const driver = standardScript({ plan: (ctx) => ctx.write(".codeplant/out/plan.md", plan) });
+    const e = engine(standardScript({ plan: (ctx) => ctx.write(".codeplant/out/plan.md", plan) }));
+    await approveSpec(e);
+    expect((await job()).state).toBe("awaiting_plan_approval");
+    expect(forge.commentsOn(1).at(-1)?.body).toContain("protected paths: db/seed.sql");
+    forge.comment(1, "alice", "/approve-plan");
+    await e.runUntilIdle();
+    expect((await job()).state).toBe("in_review");
+  });
+
+  it("fails Verify when the new tests also pass without the change (base-fails/head-passes)", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const vacuous = "// AC-1 multiplies two numbers\nif (2 * 3 !== 6) throw new Error('AC-1 failed');\n";
+    const driver = standardScript({
+      implement: (ctx) => {
+        ctx.write("src/multiply.mjs", MULTIPLY);
+        ctx.write("test/multiply.test.mjs", ctx.run === 1 ? vacuous : MULTIPLY_TEST);
+        ctx.write(".codeplant/out/implement.json", IMPLEMENT);
+      },
+    });
+    await approveSpec(engine(driver));
+    const verifies = (await events()).filter((ev) => ev.type === "verify");
+    expect(verifies.map((v) => v.data.result)).toEqual(["fail", "pass"]);
+    expect(JSON.stringify(verifies[0]!.data)).toContain('"id":"basefail.AC-1","result":"fail"');
+    expect((await job()).state).toBe("in_review");
+  });
+
+  it("fails closed as MISCONFIGURED when the recipe lacks what a gate needs", async () => {
+    const recipe = RECIPE.replace("  test_select: node test/run.mjs {tag}\n", "");
+    writeFiles(local, { ".codeplant/recipe.yml": recipe });
+    await git(local, ...ID, "commit", "--quiet", "-am", "drop test_select");
+    await git(local, "push", "--quiet", "origin", "HEAD:main");
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    await approveSpec(engine(standardScript({ implement: writeGood })));
+    const j = await job();
+    expect(j.state).toBe("escalated");
+    expect(j.escalation_reason).toContain("MISCONFIGURED");
+  });
+
+  it("sends blocking review findings back to Implement", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    let sawFinding = false;
+    const driver = standardScript({
+      implement: (ctx) => {
+        if (ctx.run === 2) sawFinding = existsSync(join(ctx.workspace, ".codeplant/in/review-findings.json"));
+        writeGood(ctx);
+      },
+      review: (ctx) => {
+        if (ctx.run > 1) return noFindings(ctx);
+        ctx.write(
+          ".codeplant/out/review-findings.json",
+          JSON.stringify({ contract: "codeplant/0.1", lens: "spec", findings: [{ id: "F1", severity: "blocking", file: "src/multiply.mjs", summary: "AC-1 ignores floats" }] }),
+        );
+      },
+    });
+    await approveSpec(engine(driver));
+    expect(sawFinding).toBe(true);
+    expect(driver.calls.filter((c) => c === "review")).toHaveLength(2);
+    expect((await job()).state).toBe("in_review");
+  });
+
+  it("runs review lenses in parallel and puts non-blocking findings in the change request", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const driver = standardScript({
+      implement: writeGood,
+      review: (ctx) => {
+        const lens = /Your lens: \*\*(\w+)\*\*/.exec(ctx.brief)![1];
+        ctx.write(
+          ".codeplant/out/review-findings.json",
+          JSON.stringify({ contract: "codeplant/0.1", lens, findings: [{ id: "F1", severity: "nit", file: "src/multiply.mjs", line: 2, summary: "consider a doc comment" }] }),
+        );
+      },
+    });
+    await approveSpec(engine(driver, { review: { lenses: ["spec", "standards", "security"] } }));
+    expect(driver.calls.filter((c) => c === "review")).toHaveLength(3);
+    const body = forge.changeRequests[0]!.body;
+    // Identical findings from three lenses are de-duplicated.
+    expect(body.match(/consider a doc comment/g)).toHaveLength(1);
+  });
+
+  it("handles /fix on the change request and re-verifies when someone else pushes", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    let fixBrief = "";
+    const driver = standardScript({
+      implement: (ctx) => {
+        if (ctx.run === 2) {
+          fixBrief = ctx.brief;
+          ctx.write("src/multiply.mjs", "/** Product of a and b. */\n" + MULTIPLY);
+          ctx.write("test/multiply.test.mjs", MULTIPLY_TEST);
+          ctx.write(".codeplant/out/implement.json", IMPLEMENT);
+        } else writeGood(ctx);
+      },
+    });
+    const e = engine(driver);
+    await approveSpec(e);
+    const cr = forge.changeRequests[0]!;
+    const first = (await job()).verified_head_sha;
+
+    forge.crComment(cr.number, "alice", "Please add a doc comment to multiply.");
+    forge.crComment(cr.number, "alice", "/fix");
+    await e.runUntilIdle();
+    expect(fixBrief).toContain("Please add a doc comment to multiply.");
+    const fixed = await job();
+    expect(fixed.state).toBe("in_review");
+    expect(fixed.verified_head_sha).not.toBe(first);
+    expect(forge.changeRequests).toHaveLength(1);
+    expect(cr.body).toContain(fixed.verified_head_sha!.slice(0, 12));
+
+    // A human pushes to the branch: the evidence no longer applies, so codeplant re-verifies.
+    const other = join(root, "other");
+    await git(root, "clone", "--quiet", "-b", "codeplant/1", origin, other);
+    writeFiles(other, { "README.md": "# sample, edited\n" });
+    await git(other, ...ID, "commit", "--quiet", "-am", "human edit");
+    await git(other, "push", "--quiet", "origin", "HEAD:codeplant/1");
+    const pushed = await git(other, "rev-parse", "HEAD");
+    await e.runUntilIdle();
+    const after = await job();
+    expect((await events()).map((ev) => ev.type)).toContain("evidence_invalidated");
+    expect(after.state).toBe("in_review");
+    expect(after.verified_head_sha).toBe(pushed);
+  });
+
+  it("writes holdout tests in a separate worktree and runs them in Verify", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const holdoutTest = 'import { multiply } from "../../src/multiply.mjs";\n// AC-1 holdout\nif (multiply(-2, 3) !== -6) throw new Error("AC-1 holdout failed");\n';
+    let implementSawHoldout = true;
+    const driver = standardScript({
+      holdout: (ctx) => {
+        ctx.write(".codeplant/out/holdout/test/holdout/multiply.test.mjs", holdoutTest);
+        ctx.write(".codeplant/out/holdout.json", JSON.stringify({ contract: "codeplant/0.1", tests: [{ ac: "AC-1", file: "test/holdout/multiply.test.mjs", name: "AC-1 holdout" }] }));
+      },
+      implement: (ctx) => {
+        implementSawHoldout = existsSync(join(ctx.workspace, "test/holdout/multiply.test.mjs"));
+        writeGood(ctx);
+      },
+    });
+    await approveSpec(engine(driver, { holdout: { enabled: true } }));
+    expect(implementSawHoldout).toBe(false);
+    expect(driver.calls).toContain("holdout");
+    expect(forge.changeRequests[0]!.body).toContain("| holdout.AC-1 | pass |");
+  });
+
+  it("ejects a change request that conflicts with another in the same merge batch", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    forge.addTicket(2, "Add multiply too", "Also multiply.", "alice");
+    const driver = standardScript({
+      implement: (ctx) => {
+        writeGood(ctx);
+        if (ctx.brief.includes("app-2")) ctx.write("src/multiply.mjs", "// variant\n" + MULTIPLY);
+      },
+    });
     const e = engine(driver);
     await e.runUntilIdle();
+    for (const t of [1, 2]) forge.comment(t, "alice", "Q1 yes");
+    await e.runUntilIdle();
+    for (const t of [1, 2]) forge.comment(t, "alice", "/approve-spec");
+    await e.runUntilIdle();
+    expect(forge.changeRequests).toHaveLength(2);
+    for (const cr of forge.changeRequests) forge.crComment(cr.number, "alice", "/merge");
+    await e.runUntilIdle();
+    expect((await job("app-1")).state).toBe("merged");
+    const second = await job("app-2");
+    // Ejected back to Implement; its branch no longer rebases cleanly, so a human decides.
+    expect((await events("app-2")).some((ev) => ev.type === "merge_queue" && ev.data.action === "ejected")).toBe(true);
+    expect(second.state).toBe("escalated");
+    expect(second.escalation_reason).toContain("rebases cleanly");
+  });
+
+  it("lets Grill decline a ticket that does not fit the factory", async () => {
+    forge.addTicket(1, "Rewrite everything in Rust", "all of it", "alice");
+    const driver = standardScript({
+      grill: (ctx) => ctx.write(".codeplant/out/decline.json", JSON.stringify({ contract: "codeplant/0.1", reasons: ["far too large for one change"] })),
+    });
+    await engine(driver).runUntilIdle();
+    expect((await job()).state).toBe("declined");
+    expect(forge.commentsOn(1).at(-1)?.body).toContain("far too large");
+  });
+
+  it("holds new implementation work while the review queue is full", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    forge.addTicket(2, "Add multiply again", "Also multiply.", "alice");
+    const e = engine(standardScript({ implement: writeGood }), { limits: { review_queue_cap: 1 } });
+    await e.runUntilIdle();
     forge.comment(1, "alice", "Q1 yes");
+    forge.comment(2, "alice", "Q1 yes");
+    await e.runUntilIdle();
+    forge.comment(1, "alice", "/approve-spec");
+    forge.comment(2, "alice", "/approve-spec");
+    await e.runUntilIdle();
+    const states = [(await job("app-1")).state, (await job("app-2")).state].sort();
+    expect(states).toEqual(["implementing", "in_review"]);
+    expect((await store.listJobs()).find((j) => j.state === "implementing")?.note).toBe("held: review queue full");
+  });
+
+  it("splits a large plan into dependent change requests", async () => {
+    forge.addTicket(1, "Add multiply and square", "Two helpers.", "alice");
+    const twoAcs = ac("AC-1", "multiply returns the product") + ac("AC-2", "square returns the square");
+    const splitPlan = PLAN.replace("size: { files: 2, est_lines: 10 }", "size: { files: 4, est_lines: 20 }\nsplit:\n  - acs: [AC-1]\n  - acs: [AC-2]\n    depends_on: [0]").replace(
+      "covers: [AC-1]",
+      "covers: [AC-1, AC-2]",
+    );
+    const squarePlan = `---
+contract: codeplant/0.1
+approach: Square via multiply.
+steps:
+  - id: S1
+    description: square
+    files: ["+src/square.mjs", "+test/square.test.mjs"]
+    covers: [AC-2]
+    tests: [test/square.test.mjs]
+size: { files: 2, est_lines: 8 }
+---
+`;
+    const driver = standardScript({
+      grill: (ctx) => ctx.write(".codeplant/out/spec.md", spec(1, twoAcs)),
+      plan: (ctx) => {
+        if (ctx.brief.includes("Plan ONLY for AC-2")) ctx.write(".codeplant/out/plan.md", squarePlan);
+        else if (ctx.brief.includes("Plan ONLY for AC-1")) ctx.write(".codeplant/out/plan.md", PLAN);
+        else ctx.write(".codeplant/out/plan.md", splitPlan);
+      },
+      implement: (ctx) => {
+        if (ctx.brief.includes("Your acceptance criteria: AC-2")) {
+          ctx.write("src/square.mjs", 'import { multiply } from "./multiply.mjs";\nexport const square = (a) => multiply(a, a);\n');
+          ctx.write("test/square.test.mjs", 'import { square } from "../src/square.mjs";\n// AC-2 squares\nif (square(3) !== 9) throw new Error("AC-2 failed");\n');
+          ctx.write(".codeplant/out/implement.json", implementReport([{ ac: "AC-2", file: "test/square.test.mjs", name: "AC-2 squares" }]));
+        } else writeGood(ctx);
+      },
+    });
+    const e = engine(driver);
     await e.runUntilIdle();
     forge.comment(1, "alice", "/approve-spec");
     await e.runUntilIdle();
-    expect(store.getJob("app-1")?.state).toBe("awaiting_plan_approval");
-    expect(forge.commentsOn(1).at(-1)?.body).toContain("protected paths: db/seed.sql");
-
-    forge.comment(1, "alice", "/approve-plan");
+    expect((await job("app-1")).state).toBe("done");
+    expect((await job("app-1-a")).state).toBe("in_review");
+    // b depends on a: it waits until a is merged, then builds on top of it.
+    expect((await job("app-1-b")).state).toBe("planning");
+    forge.crComment(forge.changeRequests[0]!.number, "alice", "/merge");
     await e.runUntilIdle();
-    expect(store.getJob("app-1")?.state).toBe("done");
+    expect((await job("app-1-a")).state).toBe("merged");
+    expect((await job("app-1-b")).state).toBe("in_review");
+    expect(forge.changeRequests.map((c) => c.head)).toEqual(["codeplant/1-a", "codeplant/1-b"]);
+  });
+
+  it("reproduces a bug with a failing test, fixes it, and proposes the introducing change request", async () => {
+    // History: a good add(), then change request #42 breaks it.
+    writeFiles(local, { "src/math.mjs": "export function add(a, b) {\n  return a - b;\n}\n", "test/add.test.mjs": "// covered by the bug test\n" });
+    await git(local, ...ID, "commit", "--quiet", "-am", "Refactor math (#42)");
+    await git(local, "push", "--quiet", "origin", "HEAD:main");
+    forge.commitToCr.set(await git(local, "rev-parse", "HEAD"), [42]);
+    forge.addTicket(1, "add() is broken", "add(2, 3) returns -1", "alice");
+
+    const bugSpec = `---
+contract: codeplant/0.1
+ticket: "github:acme/app#1"
+work_type: bug
+intent: add() must return the sum again.
+acceptance_criteria:
+${ac("AC-1", "add returns their sum")}repro:
+  steps: ["call add(2, 3)"]
+  expected: "5"
+  actual: "-1"
+---
+`;
+    const bugTest = 'import { add } from "../src/math.mjs";\n// AC-1 adds\nconst r = add(2, 3);\nif (r !== 5) throw new Error(`AC-1 add returned ${r}`);\n';
+    const fixPlan = `---
+contract: codeplant/0.1
+approach: Fix add.
+steps:
+  - id: S1
+    description: fix add
+    files: ["src/math.mjs"]
+    covers: [AC-1]
+    tests: [test/add-bug.test.mjs]
+size: { files: 1, est_lines: 2 }
+---
+`;
+    const driver = new ScriptedDriver({
+      grill: (ctx) => ctx.write(".codeplant/out/spec.md", bugSpec),
+      reproduce: (ctx) => {
+        ctx.write("test/add-bug.test.mjs", bugTest);
+        ctx.write(
+          ".codeplant/out/repro.json",
+          JSON.stringify({ contract: "codeplant/0.1", mode: "automated", ac: "AC-1", test: { file: "test/add-bug.test.mjs", name: "AC-1 adds", expected_failure: "AC-1 add returned -1" } }),
+        );
+      },
+      plan: (ctx) => ctx.write(".codeplant/out/plan.md", fixPlan),
+      implement: (ctx) => {
+        ctx.write("src/math.mjs", "export function add(a, b) {\n  return a + b;\n}\n");
+        ctx.write(".codeplant/out/implement.json", implementReport([{ ac: "AC-1", file: "test/add-bug.test.mjs", name: "AC-1 adds" }]));
+      },
+      review: noFindings,
+    });
+    const e = engine(driver);
+    await e.runUntilIdle();
+    forge.comment(1, "alice", "/approve-spec");
+    await e.runUntilIdle();
+
+    expect(driver.calls).toEqual(["grill", "reproduce", "plan", "implement", "review"]);
+    expect((await job()).state).toBe("in_review");
+    const proposal = forge.commentsOn(1).find((c) => c.body.includes("defect attribution"));
+    expect(proposal?.body).toContain("#42");
+    const [attr] = await store.listAttributions("app");
+    expect(attr).toMatchObject({ change_request: 42, status: "proposed", kind: "defect" });
+
+    forge.comment(1, "alice", "/attribute #42 test-gap");
+    await e.runUntilIdle();
+    const [confirmed] = await store.listAttributions("app");
+    expect(confirmed).toMatchObject({ change_request: 42, status: "confirmed", cause: "test-gap", confirmed_by: "alice" });
+  });
+
+  it("rejects a reproduction test that passes on the current code", async () => {
+    const bugSpec = spec(1).replace("work_type: feature", "work_type: bug").replace("---\n", "---\n").replace(
+      "acceptance_criteria:",
+      'repro:\n  steps: ["x"]\n  expected: "y"\n  actual: "z"\nacceptance_criteria:',
+    );
+    forge.addTicket(1, "Bug", "broken", "alice");
+    const driver = new ScriptedDriver({
+      grill: (ctx) => ctx.write(".codeplant/out/spec.md", bugSpec),
+      reproduce: (ctx) => {
+        ctx.write("test/nothing.test.mjs", "// AC-1 passes anyway\n");
+        ctx.write(
+          ".codeplant/out/repro.json",
+          JSON.stringify({ contract: "codeplant/0.1", mode: "automated", ac: "AC-1", test: { file: "test/nothing.test.mjs", name: "AC-1 x", expected_failure: "boom" } }),
+        );
+      },
+    });
+    const e = engine(driver);
+    await e.runUntilIdle();
+    forge.comment(1, "alice", "/approve-spec");
+    await e.runUntilIdle();
+    const j = await job();
+    expect(j.state).toBe("escalated");
+    const rejected = (await events()).filter((ev) => ev.type === "output_rejected");
+    expect(JSON.stringify(rejected[0]!.data)).toContain("passes on the current code");
+    expect(existsSync(join(j.worktree!, "test/nothing.test.mjs"))).toBe(false);
+    expect(readFileSync(join(j.worktree!, "README.md"), "utf8")).toBe("# sample\n");
   });
 });
