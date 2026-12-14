@@ -411,7 +411,13 @@ async function implementOnce(ctx: Ctx, job: Job, dir: string, label = ""): Promi
   const baseSha = fresh.base_sha!;
   const changes = await changedFiles(dir, baseSha);
   if (!changes.length) return { kind: "rejected", handled: await ctx.rejectOutput(fresh, "implement", ["no repository changes were made"]) };
-  const violations = checkGuardrails(changes, plan, recipe.recipe);
+  // Knowledge proposals codeplant committed after an earlier run are not this run's doing.
+  const proposed = new Set(
+    (await git(dir, "log", "--format=", "--name-only", "--grep=^codeplant(knowledge):", `${baseSha}..HEAD`)).split("\n").filter(Boolean),
+  );
+  const pending = new Set(await uncommittedFiles(dir));
+  const own = changes.filter((c) => !(proposed.has(c.path) && !pending.has(c.path)));
+  const violations = checkGuardrails(own, plan, recipe.recipe);
   if (violations.length) {
     await discardUncommitted(dir);
     return { kind: "rejected", handled: await ctx.escalate(fresh, "Implement broke codeplant's guardrails; its uncommitted changes were discarded.", violations, "implementing") };

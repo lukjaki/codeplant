@@ -230,6 +230,42 @@ describe("factory pipeline", () => {
     expect(forge.commentsOn(1).at(-1)?.body).toContain("needs a human");
   });
 
+  it("does not blame a repair run for the knowledge proposal codeplant committed after the first run", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const driver = standardScript({
+      implement: (ctx) => {
+        if (ctx.run === 1) ctx.write(".codeplant/out/knowledge/multiply.md", "# Multiply\n\nUse the * operator.\n");
+        if (ctx.run === 1) {
+          ctx.write("src/multiply.mjs", "export function multiply(a, b) {\n  return a * b + 1;\n}\n");
+          ctx.write("test/multiply.test.mjs", MULTIPLY_TEST);
+          ctx.write(".codeplant/out/implement.json", IMPLEMENT);
+        } else writeGood(ctx);
+      },
+    });
+    const e = engine(driver);
+    await approveSpec(e);
+    const j = await job();
+    expect(j.escalation_reason ?? "").toBe("");
+    expect(j.state).toBe("in_review");
+    expect((await events()).map((ev) => ev.type)).toContain("knowledge_proposed");
+    expect(await git(origin, "ls-tree", "-r", "--name-only", "codeplant/1")).toContain(".codeplant/knowledge/multiply.md");
+  });
+
+  it("still escalates when the agent edits .codeplant/knowledge directly", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const driver = standardScript({
+      implement: (ctx) => {
+        writeGood(ctx);
+        ctx.write(".codeplant/knowledge/sneaky.md", "# sneaky\n");
+      },
+    });
+    const e = engine(driver);
+    await approveSpec(e);
+    const j = await job();
+    expect(j.state).toBe("escalated");
+    expect(j.escalation_reason).toContain("guardrails");
+  });
+
   it("stops the repair loop when Verify fails the same way twice, and resumes with a hint", async () => {
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     const driver = standardScript({
