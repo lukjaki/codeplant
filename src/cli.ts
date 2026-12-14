@@ -6,6 +6,7 @@ import { collectBaseline, summarizeBaseline } from "./baseline.js";
 import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, type Project } from "./config.js";
 import { Engine } from "./engine/engine.js";
 import { runInit } from "./init.js";
+import { formatJobsJson, selectJobs } from "./jobs.js";
 import { buildLedger } from "./ledger.js";
 import { driverFactory, forgeFactory, makeSandbox, openStore, secretProvider } from "./runtime.js";
 import { CodeplantServer } from "./server/server.js";
@@ -107,10 +108,12 @@ program
   .command("jobs")
   .description("list jobs")
   .option("--all", "include finished jobs")
-  .action(async (opts: { all?: boolean }) => {
+  .option("--json", "print the jobs as a JSON array")
+  .action(async (opts: { all?: boolean; json?: boolean }) => {
     const store = await openStore(config());
-    const jobs = await store.listJobs({ activeOnly: !opts.all });
+    const jobs = await selectJobs(store, opts);
     await store.close();
+    if (opts.json) return void process.stdout.write(formatJobsJson(jobs));
     if (!jobs.length) return console.log("no jobs");
     console.table(
       jobs.map((j) => ({
