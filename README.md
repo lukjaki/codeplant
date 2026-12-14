@@ -63,6 +63,23 @@ Answer the grilling rounds in the issue comments and approve the spec with `/app
 
 Other commands: `jobs [--all] [--json]` (`codeplant jobs --json` prints the job list as a JSON array for scripts), `events <job>`, `ledger`, `baseline collect --since <date>`, `secrets set|list`.
 
+## Ticket status
+
+While a job runs, codeplant keeps exactly one status label on its ticket and swaps it as the job moves on:
+
+| Label | Job states |
+|---|---|
+| `codeplant:grilling` | `grilling`, `awaiting_reply` |
+| `codeplant:awaiting-approval` | `awaiting_approval`, `awaiting_repro_confirmation`, `awaiting_plan_approval` |
+| `codeplant:in-progress` | `reproducing`, `planning`, `implementing`, `verifying`, `reviewing`, `shipping` |
+| `codeplant:in-review` | `in_review`, `queued_for_merge` |
+| `codeplant:escalated` | `escalated` |
+| `codeplant:done` | `merged`, `done` |
+
+When a job is abandoned or declined, the status label is removed and the ticket stays open. When the job's change request merges, codeplant closes the ticket. For a split plan it waits until every split change request has merged. The `codeplant` trigger label is left alone.
+
+Status updates are best effort. If the forge refuses one (for example, the token cannot edit labels), codeplant records a `ticket_status` event with the error and the job carries on.
+
 ## Team server
 
 ```bash

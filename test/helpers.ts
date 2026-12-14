@@ -87,6 +87,7 @@ process.exit(failed ? 1 : 0);
 
 interface FakeTicket extends Ticket {
   labeledBy: string | null;
+  state: "open" | "closed";
 }
 
 export interface FakeChangeRequest {
@@ -109,6 +110,8 @@ export class FakeForge implements Forge {
   readonly changeRequests: FakeChangeRequest[] = [];
   readonly merged: MergedChangeRequest[] = [];
   readonly mergeCalls: { number: number; expectedHeadSha: string }[] = [];
+  /** Every closeTicket call, in order, so tests can assert "closed exactly once". */
+  readonly closedTickets: number[] = [];
   commitToCr = new Map<string, number[]>();
   private nextId = 100;
 
@@ -118,7 +121,7 @@ export class FakeForge implements Forge {
   ) {}
 
   addTicket(number: number, title: string, body: string, labeledBy: string | null, label = "codeplant", extraLabels: string[] = []): void {
-    this.tickets.set(number, { number, title, body, author: "reporter", url: `https://example.test/${number}`, labels: [label, ...extraLabels], labeledBy });
+    this.tickets.set(number, { number, title, body, author: "reporter", url: `https://example.test/${number}`, labels: [label, ...extraLabels], labeledBy, state: "open" });
   }
 
   comment(ticket: number, author: string, body: string): number {
@@ -159,6 +162,13 @@ export class FakeForge implements Forge {
 
   async postComment(number: number, body: string): Promise<number> {
     return this.comment(number, "codeplant-bot", body);
+  }
+
+  async closeTicket(number: number): Promise<void> {
+    const t = this.tickets.get(number);
+    if (!t) throw new Error(`no ticket ${number}`);
+    this.closedTickets.push(number);
+    t.state = "closed";
   }
 
   async openChangeRequest(input: { head: string; base: string; title: string; body: string }): Promise<ChangeRequest> {

@@ -123,6 +123,10 @@ export class GitHubForge implements Forge {
     return data.id;
   }
 
+  async closeTicket(number: number): Promise<void> {
+    await this.octokit.rest.issues.update({ ...this.repoParams, issue_number: number, state: "closed" });
+  }
+
   async openChangeRequest(input: { head: string; base: string; title: string; body: string }): Promise<ChangeRequest> {
     const { data } = await this.octokit.rest.pulls.create({ ...this.repoParams, ...input });
     return { number: data.number, url: data.html_url };

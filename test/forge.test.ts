@@ -261,6 +261,15 @@ describe("GitLabForge", () => {
     await expect(forge.removeLabel({ kind: "change_request", number: 7 }, "x")).resolves.toBeUndefined();
     await expect(forge.addLabels({ kind: "change_request", number: 7 }, ["x"])).rejects.toThrow(/404/);
   });
+
+  it("AC-11 closeTicket sends PUT to the issue with state_event close", async () => {
+    const { forge, calls } = gitlab({ [`PUT ${GL}/issues/3`]: { body: {} } });
+    await forge.closeTicket(3);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.method).toBe("PUT");
+    expect(calls[0]!.url.pathname).toBe(`${GL}/issues/3`);
+    expect(calls[0]!.body).toEqual({ state_event: "close" });
+  });
 });
 
 // ---- GitHub ----
@@ -385,6 +394,15 @@ describe("GitHubForge", () => {
     expect(calls[0]!.body).toEqual({ labels: ["a"] });
     await expect(forge.removeLabel({ kind: "ticket", number: 3 }, "codeplant:planning")).resolves.toBeUndefined();
     await expect(forge.removeLabel({ kind: "change_request", number: 12 }, "x")).rejects.toThrow();
+  });
+
+  it("AC-11 closeTicket sends PATCH to the issue with state closed", async () => {
+    const { forge, calls } = github({ [`PATCH ${GH}/issues/3`]: { body: { number: 3, state: "closed" } } });
+    await forge.closeTicket(3);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.method).toBe("PATCH");
+    expect(calls[0]!.url.pathname).toBe(`${GH}/issues/3`);
+    expect(calls[0]!.body).toEqual({ state: "closed" });
   });
 });
 

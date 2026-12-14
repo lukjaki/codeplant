@@ -5,6 +5,7 @@ import { AgentFailedError, Ctx, type EngineDeps } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
 import { STATIONS } from "./stations.js";
+import { syncTicketStatus } from "./ticket-status.js";
 
 export type { EngineDeps } from "./ctx.js";
 
@@ -247,6 +248,7 @@ export class Engine {
     const job = await store.createJob(project.id, ticketNumber);
     await this.ctx.event(job, "intake", { ticket: forge.ticketRef(ticketNumber), triggeredBy });
     this.log(`[${job.id}] intake from ${forge.ticketRef(ticketNumber)}`);
+    await syncTicketStatus(this.ctx, job, job.state);
     return job;
   }
 }
