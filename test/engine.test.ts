@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import { loadSkill } from "../src/brief.js";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
 import { SqliteStore } from "../src/store/sqlite.js";
@@ -459,6 +460,78 @@ describe("factory pipeline", () => {
     expect(implementSawHoldout).toBe(false);
     expect(driver.calls).toContain("holdout");
     expect(forge.changeRequests[0]!.body).toContain("| holdout.AC-1 | pass |");
+  });
+
+  /** Stores the brief each station receives, keyed by station, before the scripted handler runs. */
+  function recordBriefs(driver: ScriptedDriver): Map<string, string> {
+    const briefs = new Map<string, string>();
+    const run = driver.run.bind(driver);
+    driver.run = async (req) => {
+      briefs.set(req.station, readFileSync(join(req.workspace, ".codeplant/in/brief.md"), "utf8"));
+      return run(req);
+    };
+    return briefs;
+  }
+
+  const writingStyle = `## Writing style\n\n${loadSkill("plain-english")}\n`;
+
+  it("AC-4 every station brief contains the Writing style section", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const holdoutTest = 'import { multiply } from "../../src/multiply.mjs";\n// AC-1 holdout\nif (multiply(-2, 3) !== -6) throw new Error("AC-1 holdout failed");\n';
+    const driver = standardScript({
+      holdout: (ctx) => {
+        ctx.write(".codeplant/out/holdout/test/holdout/multiply.test.mjs", holdoutTest);
+        ctx.write(".codeplant/out/holdout.json", JSON.stringify({ contract: "codeplant/0.1", tests: [{ ac: "AC-1", file: "test/holdout/multiply.test.mjs", name: "AC-1 holdout" }] }));
+      },
+      implement: writeGood,
+    });
+    const briefs = recordBriefs(driver);
+    await approveSpec(engine(driver, { holdout: { enabled: true } }));
+    expect((await job()).state).toBe("in_review");
+    for (const station of ["grill", "plan", "holdout", "implement", "review"]) {
+      expect(briefs.get(station), station).toContain(writingStyle);
+    }
+  });
+
+  it("AC-4 the reproduce station brief contains the Writing style section", async () => {
+    forge.addTicket(1, "multiply is missing", "multiply(2, 3) throws", "alice");
+    const bugSpec = spec(1).replace("work_type: feature", "work_type: bug").replace("acceptance_criteria:", 'repro:\n  steps: ["call multiply(2, 3)"]\n  expected: "6"\n  actual: "throws"\nacceptance_criteria:');
+    const driver = standardScript({
+      grill: (ctx) => ctx.write(".codeplant/out/spec.md", bugSpec),
+      reproduce: (ctx) => {
+        ctx.write("test/multiply.test.mjs", MULTIPLY_TEST);
+        ctx.write(
+          ".codeplant/out/repro.json",
+          JSON.stringify({ contract: "codeplant/0.1", mode: "automated", ac: "AC-1", test: { file: "test/multiply.test.mjs", name: "AC-1 multiplies two numbers", expected_failure: "multiply.mjs" } }),
+        );
+      },
+      // The reproduce station already added the test, so the plan only changes it.
+      plan: (ctx) => ctx.write(".codeplant/out/plan.md", PLAN.replace("+test/multiply.test.mjs", "test/multiply.test.mjs")),
+      implement: writeGood,
+    });
+    const briefs = recordBriefs(driver);
+    await approveSpec(engine(driver));
+    expect(driver.calls).toEqual(["grill", "reproduce", "plan", "implement", "review"]);
+    expect(driver.calls).toContain("reproduce");
+    expect((await events()).filter((ev) => ev.type === "output_rejected")).toEqual([]);
+    expect(briefs.get("reproduce")).toContain(writingStyle);
+  });
+
+  it("AC-7 accepts a round that breaks a plain-English rule", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const longSentence =
+      "Should the new multiply helper that we are going to add to the math module accept floating point numbers as well as integers, " +
+      "and should it also quietly handle strings that look like numbers, which some of the older callers in the code base still pass in, " +
+      "or should it throw an error for every input that is not already a number?";
+    expect(longSentence.split(/\s+/).length).toBeGreaterThanOrEqual(60);
+    const driver = standardScript({
+      grill: (ctx) => ctx.write(".codeplant/out/round.md", ROUND.replace("Should multiply accept floats as well as integers?", JSON.stringify(longSentence))),
+    });
+    await engine(driver).runUntilIdle();
+    expect((await job()).state).toBe("awaiting_reply");
+    expect(forge.commentsOn(1).at(-1)?.body).toContain("quietly handle strings that look like numbers");
+    expect(driver.calls).toEqual(["grill"]);
+    expect((await events()).filter((ev) => ev.type === "output_rejected")).toEqual([]);
   });
 
   it("ejects a change request that conflicts with another in the same merge batch", async () => {

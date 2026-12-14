@@ -358,3 +358,5 @@ Then a **3-month pilot** on 2–3 repos, evaluated against §1.1.
 | Implement | `tdd` |
 | Review | `code-review` |
 | Repo knowledge / `init` | `domain-modeling` |
+
+`skills/plain-english.md` is a shared skill. `renderBrief()` adds it to the brief of every station (grill, reproduce, plan, holdout, implement, review and init) as the `## Writing style` section. It holds codeplant's own short rules for plain English, based on ASD-STE100, for the text that people read. It is guidance only: codeplant does not check the style of agent output.

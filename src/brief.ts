@@ -34,7 +34,10 @@ function packageRoot(): string {
   return dir;
 }
 
-/** Bundled station skill (markdown). Skills are inlined so they work with any agent. */
+/**
+ * Bundled skill (markdown): a station skill, or a shared skill such as "plain-english" that
+ * renderBrief() adds to every brief. Skills are inlined so they work with any agent.
+ */
 export function loadSkill(name: string): string {
   return readFileSync(join(packageRoot(), "skills", `${name}.md`), "utf8").trim();
 }
@@ -58,6 +61,7 @@ export function renderBrief(b: BriefInput): string {
     "",
   );
   lines.push("## Skill", "", b.skill, "");
+  lines.push("## Writing style", "", loadSkill("plain-english"), "");
   lines.push("## Inputs", "");
   if (b.inputs.length) lines.push(...b.inputs.map((i) => `- \`${i.file}\`: ${i.description}`));
   else lines.push("- (none beyond the repository and the data below)");
