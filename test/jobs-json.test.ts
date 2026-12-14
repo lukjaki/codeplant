@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { EXAMPLE_CONFIG } from "../src/config.js";
 import { formatJobsJson, selectJobs, summary } from "../src/jobs.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { newJob } from "../src/store/types.js";
@@ -77,6 +81,35 @@ describe("codeplant jobs --json", () => {
       expect(allJson.map((j) => j.id).sort()).toEqual([active.id, done.id].sort());
     } finally {
       await store.close();
+    }
+  });
+
+  it("AC-5 the jobs command with --json prints the active jobs from the configured store", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codeplant-jobs-json-"));
+    const argv = process.argv;
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const configPath = join(dir, "config.yml");
+      writeFileSync(configPath, EXAMPLE_CONFIG.replace("data_dir: ~/.codeplant/data", `data_dir: ${dir}`));
+      const seed = new SqliteStore(join(dir, "codeplant.db"));
+      const active = await seed.createJob("my-app", 1, { state: "implementing" });
+      await seed.createJob("my-app", 2, { state: "done" });
+      const expected = formatJobsJson(await selectJobs(seed, {}));
+      await seed.close();
+
+      process.argv = [argv[0] ?? "node", "codeplant", "-c", configPath, "jobs", "--json"];
+      vi.resetModules();
+      await import("../src/cli.js");
+      await vi.waitFor(() => expect(write).toHaveBeenCalled());
+
+      expect(write).toHaveBeenCalledTimes(1);
+      const out = String(write.mock.calls[0]?.[0]);
+      expect(out).toBe(expected);
+      expect((JSON.parse(out) as { id: string }[]).map((j) => j.id)).toEqual([active.id]);
+    } finally {
+      write.mockRestore();
+      process.argv = argv;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
