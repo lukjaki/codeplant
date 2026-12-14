@@ -49,9 +49,10 @@ The orchestrator prepares the workspace, a git checkout of the job branch, befor
 1. `# Station: <name>`, plus the job ID and attempt number
 2. `## Role and limits`: what this station may and may not do (read-only, no network beyond the allowlist, no changes to protected paths, …)
 3. `## Skill`: the inlined skill text (e.g. `grilling`, `tdd`)
-4. `## Inputs`: a list of input files with one-line descriptions
-5. `## Required outputs`: each file the agent must write to `out/`, with its schema reference
-6. `## Done when`: how completion is judged. Always ends with: *"Your outputs will be validated; claims of success are not accepted as evidence."*
+4. `## Writing style`: the shared plain-English skill from `skills/plain-english.md`, added to every brief. It is guidance only: codeplant does not check the style of agent output.
+5. `## Inputs`: a list of input files with one-line descriptions
+6. `## Required outputs`: each file the agent must write to `out/`, with its schema reference
+7. `## Done when`: how completion is judged. Always ends with: *"Your outputs will be validated; claims of success are not accepted as evidence."*
 
 ## 4. Run protocol
 
