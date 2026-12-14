@@ -1,0 +1,39 @@
+{
+  "name": "codeplant",
+  "version": "0.0.1",
+  "description": "A quality-first, open-source AI software factory.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "codeplant": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "skills"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsx src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lukjaki/codeplant.git"
+  },
+  "dependencies": {
+    "@octokit/rest": "^22.0.1",
+    "commander": "^15.1.0",
+    "yaml": "^2.9.1",
+    "zod": "^3.25"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,214 @@
+import { describe, expect, it } from "vitest";
+import { detectRevert, summarizeBaseline } from "../src/baseline.js";
+import { checkGuardrails, checkPlan } from "../src/checks.js";
+import { parseCommands } from "../src/commands.js";
+import { parseConfig } from "../src/config.js";
+import { PlanSchema, RoundSchema, SpecSchema } from "../src/contract/schemas.js";
+import { parseFrontmatter } from "../src/contract/validate.js";
+import { RecipeSchema } from "../src/recipe.js";
+import { globToRegExp } from "../src/util/glob.js";
+import { normalizeFailure, runVerify, signature } from "../src/verify.js";
+import { makeRepo, SAMPLE_REPO, tempDir, writeFiles } from "./helpers.js";
+
+const spec = SpecSchema.parse({
+  contract: "codeplant/0.1",
+  ticket: "github:acme/app#1",
+  work_type: "feature",
+  intent: "Multiply numbers.",
+  acceptance_criteria: [
+    { id: "AC-1", given: "two numbers", when: "multiply is called", then: "it returns the product", verification: "automated-test" },
+    { id: "AC-2", given: "a string", when: "multiply is called", then: "it throws", verification: "automated-test" },
+  ],
+});
+
+const project = parseConfig({
+  projects: [{ id: "app", forge: "github", repo: "acme/app", local_path: "/tmp/x", trigger_allowlist: ["a"], approvers: ["a"] }],
+}).projects[0]!;
+
+const recipe = RecipeSchema.parse({ contract: "codeplant/0.1", commands: { test: "true" }, protected_paths: ["db/**"] });
+
+describe("contract schemas", () => {
+  it("rejects duplicate acceptance criteria and bug specs without repro", () => {
+    const bad = SpecSchema.safeParse({
+      ...spec,
+      work_type: "bug",
+      acceptance_criteria: [spec.acceptance_criteria[0], spec.acceptance_criteria[0]],
+    });
+    expect(bad.success).toBe(false);
+    const messages = bad.success ? [] : bad.error.issues.map((i) => i.message);
+    expect(messages).toContain("duplicate id AC-1");
+    expect(messages).toContain("bug specs require a repro section");
+  });
+
+  it("requires well-formed question ids in rounds", () => {
+    const r = RoundSchema.safeParse({ contract: "codeplant/0.1", round: 1, questions: [{ id: "1", title: "t", body: "b", recommended: "r" }] });
+    expect(r.success).toBe(false);
+  });
+
+  it("parses frontmatter-only markdown", () => {
+    expect(parseFrontmatter("---\na: 1\n---").data).toEqual({ a: 1 });
+    expect(() => parseFrontmatter("no frontmatter")).toThrow(/frontmatter/);
+  });
+});
+
+describe("commands", () => {
+  it("finds commands at line start, outside code fences", () => {
+    const cmds = parseCommands("Looks good.\n/approve-spec\n```\n/abandon\n```\n  /revise make it smaller\nsee /retry inline");
+    expect(cmds).toEqual([
+      { name: "approve-spec", arg: "" },
+      { name: "revise", arg: "make it smaller" },
+    ]);
+  });
+});
+
+describe("plan checks", () => {
+  const dir = tempDir();
+  writeFiles(dir, { "src/math.mjs": "", "db/schema.sql": "" });
+  const plan = (overrides: Record<string, unknown> = {}) =>
+    PlanSchema.parse({
+      contract: "codeplant/0.1",
+      approach: "x",
+      steps: [{ id: "S1", description: "d", files: ["src/math.mjs", "+src/new.mjs"], covers: ["AC-1", "AC-2"] }],
+      size: { files: 2, est_lines: 20 },
+      ...overrides,
+    });
+
+  it("accepts a covering plan with no triggers", () => {
+    expect(checkPlan(spec, plan(), dir, recipe, project)).toEqual({ errors: [], triggers: [] });
+  });
+
+  it("reports uncovered criteria, unknown criteria and bad paths as errors", () => {
+    const r = checkPlan(
+      spec,
+      plan({ steps: [{ id: "S1", description: "d", files: ["src/missing.mjs", "+src/math.mjs"], covers: ["AC-1", "AC-9"] }] }),
+      dir,
+      recipe,
+      project,
+    );
+    expect(r.errors).toEqual([
+      "AC-2 is not covered by any plan step",
+      "plan references AC-9, which is not in the spec",
+      'src/missing.mjs does not exist (prefix new files with "+")',
+      "src/math.mjs is marked new (+) but already exists",
+    ]);
+  });
+
+  it("raises human-review triggers for size, protected paths and assumptions", () => {
+    const r = checkPlan(
+      spec,
+      plan({
+        steps: [{ id: "S1", description: "d", files: ["db/schema.sql"], covers: ["AC-1", "AC-2"] }],
+        size: { files: 99, est_lines: 5000 },
+        assumptions: ["the API is stable"],
+      }),
+      dir,
+      recipe,
+      project,
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.triggers).toHaveLength(3);
+  });
+});
+
+describe("guardrails", () => {
+  const plan = PlanSchema.parse({
+    contract: "codeplant/0.1",
+    approach: "x",
+    steps: [{ id: "S1", description: "d", files: ["src/a.ts"], covers: ["AC-1"] }],
+    size: { files: 1, est_lines: 1 },
+  });
+  it("flags config, CI, deleted tests and unplanned protected paths", () => {
+    const v = checkGuardrails(
+      [
+        { status: "M", path: ".codeplant/recipe.yml" },
+        { status: "M", path: ".github/workflows/ci.yml" },
+        { status: "D", path: "src/a.test.ts" },
+        { status: "M", path: "db/migrations/1.sql" },
+        { status: "M", path: "src/a.ts" },
+      ],
+      plan,
+      recipe,
+    );
+    expect(v).toHaveLength(4);
+  });
+});
+
+describe("globs", () => {
+  it("matches ** and *", () => {
+    expect(globToRegExp("db/**").test("db/a/b.sql")).toBe(true);
+    expect(globToRegExp("src/*.ts").test("src/a/b.ts")).toBe(false);
+    expect(globToRegExp("**/*.test.ts").test("a.test.ts")).toBe(true);
+  });
+});
+
+describe("verify", () => {
+  it("fails closed when the recipe omits a basic check", async () => {
+    const { local } = await makeRepo(tempDir(), {
+      ...SAMPLE_REPO,
+      ".codeplant/recipe.yml": "contract: codeplant/0.1\ncommands:\n  test: node test/run.mjs\n",
+    });
+    const report = await runVerify(local);
+    expect(report.result).toBe("misconfigured");
+    expect(report.checks.map((c) => c.id)).toEqual(["basics.install", "basics.build", "basics.typecheck", "basics.lint", "basics.format_check"]);
+  });
+
+  it("passes on a healthy repo and fails with a stable signature on a broken one", async () => {
+    const { local } = await makeRepo(tempDir(), SAMPLE_REPO);
+    expect((await runVerify(local)).result).toBe("pass");
+    writeFiles(local, { "src/math.mjs": "export function add(a, b) { return a - b; }\n" });
+    const a = await runVerify(local);
+    const b = await runVerify(local);
+    expect(a.result).toBe("fail");
+    expect(a.signature).toBe(b.signature);
+  });
+
+  it("normalizes volatile output", () => {
+    expect(normalizeFailure("failed in 120ms at line 42")).toBe(normalizeFailure("failed in 98ms at line 43"));
+    expect(signature("x", "a")).not.toBe(signature("y", "a"));
+  });
+});
+
+describe("baseline", () => {
+  it("detects GitHub reverts and computes revert rates per group", () => {
+    expect(detectRevert('Revert "Add thing"', "Reverts acme/app#12")).toEqual({ isRevert: true, revertsNumber: 12 });
+    expect(detectRevert("Add thing", "")).toEqual({ isRevert: false, revertsNumber: null });
+    const row = (number: number, extra: Partial<Parameters<typeof summarizeBaseline>[0][number]> = {}) => ({
+      project_id: "app",
+      number,
+      title: "t",
+      author: "a",
+      merged_at: "2026-12-01",
+      head_ref: "feature",
+      is_factory: false,
+      is_revert: false,
+      reverts_number: null,
+      ...extra,
+    });
+    const s = summarizeBaseline([row(1), row(2), row(3, { is_revert: true, reverts_number: 1 }), row(4, { is_factory: true, head_ref: "codeplant/9" })]);
+    expect(s).toEqual([
+      { group: "human", merged: 2, reverted: 1, revertRate: 0.5 },
+      { group: "factory", merged: 1, reverted: 0, revertRate: 0 },
+    ]);
+  });
+});
+
+describe("claude-code driver", async () => {
+  const { ClaudeCodeDriver } = await import("../src/drivers/claude-code.js");
+  const base = { workspace: "/w", timeoutMs: 1000, logPath: "/l" };
+  it("restricts read-only stations and points the agent at the brief", () => {
+    const args = new ClaudeCodeDriver({ model: "m" }).buildArgs({ ...base, station: "plan", readOnly: true, budgetUsd: 2 });
+    expect(args[0]).toBe("-p");
+    expect(args[1]).toContain(".codeplant/in/brief.md");
+    expect(args).toEqual(expect.arrayContaining(["--permission-mode", "default", "--model", "m", "--max-budget-usd", "2"]));
+    expect(args.at(-1)).toBe("Read,Glob,Grep,Write");
+  });
+  it("lets Implement edit and use the configured tools", () => {
+    const args = new ClaudeCodeDriver({ implementAllowedTools: ["Read", "Edit", "Bash(pnpm test:*)"] }).buildArgs({
+      ...base,
+      station: "implement",
+      readOnly: false,
+    });
+    expect(args).toEqual(expect.arrayContaining(["--permission-mode", "acceptEdits"]));
+    expect(args.at(-1)).toBe("Read,Edit,Bash(pnpm test:*)");
+  });
+});
