@@ -1,0 +1,145 @@
+import { createHmac } from "node:crypto";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseConfig } from "../src/config.js";
+import { Engine } from "../src/engine/engine.js";
+import { EnvSecretProvider } from "../src/secrets.js";
+import { Sessions } from "../src/server/auth.js";
+import { CodeplantServer } from "../src/server/server.js";
+import { SqliteStore } from "../src/store/sqlite.js";
+import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
+
+const SECRET = "hook-secret";
+
+describe("codeplant serve", () => {
+  let server: CodeplantServer;
+  let store: SqliteStore;
+  let forge: FakeForge;
+  let base: string;
+  let engine: Engine;
+
+  async function start(extra: Record<string, unknown> = {}, env: Record<string, string> = {}) {
+    const root = tempDir();
+    const config = parseConfig({
+      data_dir: join(root, "data"),
+      poll_interval_seconds: 3600,
+      server: { admins: [], operators: { app: ["olivia"] }, ...extra },
+      projects: [{ id: "app", repo: "acme/app", local_path: root, trigger_allowlist: ["alice"], approvers: ["alice"] }],
+    });
+    store = new SqliteStore(":memory:");
+    forge = new FakeForge();
+    const secrets = new EnvSecretProvider({ CODEPLANT_APP_WEBHOOK_SECRET: SECRET, ...env });
+    // The grill agent never finishes in these tests: intake is what we observe.
+    const driver = new ScriptedDriver({ grill: () => {} });
+    let s: CodeplantServer | null = null;
+    engine = new Engine({ config, store, forge: () => forge, driver: () => driver, onEvent: () => void s?.publish() });
+    engine.runUntilIdle = async () => 0;
+    s = server = new CodeplantServer({ config, store, engine, secrets, dashboardDir: join(root, "none") });
+    const { port } = await server.start(0, "127.0.0.1");
+    base = `http://127.0.0.1:${port}`;
+  }
+
+  afterEach(async () => {
+    await server.stop();
+  });
+
+  describe("without OAuth (local)", () => {
+    beforeEach(() => start());
+
+    it("serves health, me, projects and jobs to loopback callers as admin", async () => {
+      expect(await (await fetch(`${base}/healthz`)).json()).toEqual({ ok: true });
+      expect(await (await fetch(`${base}/api/me`)).json()).toMatchObject({ login: "local", role: "admin" });
+      expect(await (await fetch(`${base}/api/projects`)).json()).toEqual([{ id: "app", repo: "acme/app", forge: "github" }]);
+      await store.createJob("app", 7);
+      const jobs = (await (await fetch(`${base}/api/jobs`)).json()) as { id: string }[];
+      expect(jobs.map((j) => j.id)).toEqual(["app-7"]);
+      const detail = (await (await fetch(`${base}/api/jobs/app-7`)).json()) as { job: { id: string }; runs: unknown[] };
+      expect(detail.job.id).toBe("app-7");
+      expect(detail.runs).toEqual([]);
+      expect((await fetch(`${base}/api/jobs/nope`)).status).toBe(404);
+    });
+
+    it("rejects webhooks with a bad signature and starts jobs from good ones", async () => {
+      forge.addTicket(3, "Do it", "body", null, "other");
+      const body = JSON.stringify({ action: "labeled", label: { name: "codeplant" }, issue: { number: 3 }, sender: { login: "alice" } });
+      const bad = await fetch(`${base}/webhooks/app`, { method: "POST", body, headers: { "x-github-event": "issues", "x-hub-signature-256": "sha256=00" } });
+      expect(bad.status).toBe(401);
+      const sig = "sha256=" + createHmac("sha256", SECRET).update(body).digest("hex");
+      const ok = await fetch(`${base}/webhooks/app`, { method: "POST", body, headers: { "x-github-event": "issues", "x-hub-signature-256": sig } });
+      expect(ok.status).toBe(202);
+      expect((await store.getJob("app-3"))?.state).toBe("grilling");
+      expect((await fetch(`${base}/webhooks/zzz`, { method: "POST", body })).status).toBe(404);
+    });
+
+    it("starts a job from a /codeplant comment by an allowlisted user only", async () => {
+      forge.addTicket(4, "Do it", "body", null, "other");
+      await server.onForgeEvent(server.config.projects[0]!, { kind: "ticket_comment", ticket: 4, comment: { id: 1, author: "mallory", body: "/codeplant", createdAt: "" } });
+      expect(await store.getJob("app-4")).toBeUndefined();
+      await server.onForgeEvent(server.config.projects[0]!, { kind: "ticket_comment", ticket: 4, comment: { id: 2, author: "alice", body: "/codeplant", createdAt: "" } });
+      expect((await store.getJob("app-4"))?.state).toBe("grilling");
+    });
+
+    it("streams events over SSE and replays after Last-Event-ID", async () => {
+      const job = await store.createJob("app", 9);
+      await engine.ctx.event(job, "intake", { ticket: "x" });
+      const ctrl = new AbortController();
+      const res = await fetch(`${base}/api/stream`, { headers: { "last-event-id": "0" }, signal: ctrl.signal });
+      const reader = res.body!.getReader();
+      let text = "";
+      const until = async (needle: string) => {
+        while (!text.includes(needle)) text += new TextDecoder().decode((await reader.read()).value);
+      };
+      await until('"type":"intake"');
+      expect(text).toContain("event: hello");
+      await engine.ctx.transition(job, "planning");
+      await until('"to":"planning"');
+      expect(text).toMatch(/event: job_event\nid: 2\n/);
+      ctrl.abort();
+    });
+
+    it("lets operators cancel and replay jobs", async () => {
+      const job = await store.createJob("app", 11, { approved_spec_hash: "h", state: "escalated" });
+      const replay = await fetch(`${base}/api/jobs/${job.id}/replay`, { method: "POST", body: JSON.stringify({ from: "implement" }) });
+      expect(replay.status).toBe(200);
+      expect((await store.getJob(job.id))?.state).toBe("implementing");
+      expect((await fetch(`${base}/api/jobs/${job.id}/replay`, { method: "POST", body: "{}" })).status).toBe(400);
+      await fetch(`${base}/api/jobs/${job.id}/cancel`, { method: "POST" });
+      expect((await store.getJob(job.id))?.state).toBe("abandoned");
+      expect((await fetch(`${base}/api/jobs/${job.id}/cancel`, { method: "POST" })).status).toBe(409);
+    });
+
+    it("serves the ledger and station stats", async () => {
+      const ledger = (await (await fetch(`${base}/api/ledger?project=app`)).json()) as { groups: unknown[] };
+      expect(ledger.groups).toHaveLength(2);
+      const stations = (await (await fetch(`${base}/api/stations`)).json()) as { station: string }[];
+      expect(stations.map((s) => s.station)).toContain("merge_queue");
+    });
+  });
+
+  describe("with OAuth", () => {
+    beforeEach(() =>
+      start({ oauth: { provider: "github", client_id: "cid" } }, { CODEPLANT_OAUTH_CLIENT_SECRET: "cs", CODEPLANT_SESSION_SECRET: "ss" }),
+    );
+
+    it("requires a session, scopes projects and enforces operator roles", async () => {
+      expect((await fetch(`${base}/api/me`)).status).toBe(401);
+      const login = await fetch(`${base}/auth/login`, { redirect: "manual" });
+      expect(login.headers.get("location")).toContain("github.com/login/oauth/authorize?client_id=cid");
+
+      const sessions = new Sessions("ss");
+      const viewer = `codeplant_session=${sessions.issue("victor", ["app"])}`;
+      const operator = `codeplant_session=${sessions.issue("olivia", ["app"])}`;
+      const outsider = `codeplant_session=${sessions.issue("eve", [])}`;
+      expect(await (await fetch(`${base}/api/me`, { headers: { cookie: viewer } })).json()).toMatchObject({ login: "victor", role: "viewer" });
+      expect(await (await fetch(`${base}/api/projects`, { headers: { cookie: outsider } })).json()).toEqual([]);
+
+      const job = await store.createJob("app", 5);
+      expect((await fetch(`${base}/api/jobs/${job.id}`, { headers: { cookie: outsider } })).status).toBe(404);
+      expect((await fetch(`${base}/api/jobs/${job.id}/cancel`, { method: "POST", headers: { cookie: viewer } })).status).toBe(403);
+      expect((await fetch(`${base}/api/jobs/${job.id}/cancel`, { method: "POST", headers: { cookie: operator } })).status).toBe(200);
+
+      const forged = `codeplant_session=${sessions.issue("victor", ["app"]).replace(/\.[^.]+$/, ".bad")}`;
+      expect((await fetch(`${base}/api/me`, { headers: { cookie: forged } })).status).toBe(401);
+    });
+  });
+});

@@ -1,0 +1,66 @@
+import type { JobDetail, JobEvent, JobSummary, Ledger, Me, Project, ReplayFrom, StationStats } from "./types.ts";
+
+/** Thrown for any 401 so the app can show the forge sign-in button. */
+export class UnauthorizedError extends Error {
+  constructor() {
+    super("unauthenticated");
+    this.name = "UnauthorizedError";
+  }
+}
+
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(path, { credentials: "same-origin", ...init });
+  if (res.status === 401) {
+    onUnauthorized();
+    throw new UnauthorizedError();
+  }
+  if (!res.ok) throw new Error(`${init?.method ?? "GET"} ${path}: ${res.status}`);
+  return res;
+}
+
+async function json<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await request(path, init)).json() as Promise<T>;
+}
+
+let unauthorizedListener: () => void = () => {};
+export function setUnauthorizedListener(fn: () => void): void {
+  unauthorizedListener = fn;
+}
+function onUnauthorized(): void {
+  unauthorizedListener();
+}
+
+const enc = encodeURIComponent;
+
+export const api = {
+  me: () => json<Me>("/api/me"),
+  projects: () => json<Project[]>("/api/projects"),
+  jobs: (all = true) => json<JobSummary[]>(`/api/jobs${all ? "?all=1" : ""}`),
+  job: (id: string) => json<JobDetail>(`/api/jobs/${enc(id)}`),
+  runFile: async (id: string, run: string, file: string) =>
+    (await request(`/api/jobs/${enc(id)}/runs/${enc(run)}/${file.split("/").map(enc).join("/")}`)).text(),
+  events: (after: number, limit = 5000) => json<JobEvent[]>(`/api/events?after=${after}&limit=${limit}`),
+  ledger: (projectId: string) => json<Ledger>(`/api/ledger?project=${enc(projectId)}`),
+  stations: () => json<StationStats[]>("/api/stations"),
+  cancel: (id: string) => json<{ ok: boolean }>(`/api/jobs/${enc(id)}/cancel`, { method: "POST" }),
+  replay: (id: string, from: ReplayFrom) =>
+    json<{ ok: boolean }>(`/api/jobs/${enc(id)}/replay`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ from }),
+    }),
+};
+
+/** Fetch the whole replay feed, page by page. */
+export async function fetchAllEvents(limit = 5000, onPage?: (n: number) => void): Promise<JobEvent[]> {
+  const all: JobEvent[] = [];
+  let after = 0;
+  for (;;) {
+    const page = await api.events(after, limit);
+    all.push(...page);
+    onPage?.(all.length);
+    if (page.length < limit) break;
+    after = page[page.length - 1]!.seq;
+  }
+  return all;
+}

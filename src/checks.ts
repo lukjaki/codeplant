@@ -2,9 +2,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Project } from "./config.js";
 import type { Plan, Spec } from "./contract/schemas.js";
+import { TEST_FILE } from "./diff.js";
 import type { Recipe } from "./recipe.js";
 import { matchesAny } from "./util/glob.js";
-import type { ChangedFile } from "./workspace.js";
+export interface ChangedFile {
+  status: string;
+  path: string;
+}
 
 export interface PlanCheckResult {
   /** The plan is invalid: the Plan station must try again. */
@@ -42,18 +46,22 @@ export function checkPlan(spec: Spec, plan: Plan, workspace: string, recipe: Rec
   const protectedHits = files.filter((f) => matchesAny(f.path, recipe.protected_paths)).map((f) => f.path);
   if (protectedHits.length) triggers.push(`touches protected paths: ${protectedHits.join(", ")}`);
   if (plan.assumptions.length) triggers.push(`${plan.assumptions.length} unresolved assumption(s)`);
-  if (plan.split.length) triggers.push("proposes splitting into several change requests (automatic splitting arrives in M3)");
   return { errors, triggers };
 }
 
 const CI_PATHS = [".github/workflows/**", ".gitlab-ci.yml", ".circleci/**", "Jenkinsfile", "azure-pipelines.yml"];
-const TEST_FILE = /(^|\/)(__tests__|tests?|spec)\/|\.(test|spec)\.[^/]+$/;
 
 /** Diff guardrails for Implement (design §2.5). */
-export function checkGuardrails(changes: ChangedFile[], plan: Plan, recipe: Recipe): string[] {
+export function checkGuardrails(
+  changes: ChangedFile[],
+  plan: Plan,
+  recipe: Recipe,
+  opts: { allowKnowledge?: boolean } = {},
+): string[] {
   const violations: string[] = [];
   const planned = new Set(plan.steps.flatMap((s) => s.files).map((f) => planPath(f).path));
   for (const c of changes) {
+    if (opts.allowKnowledge && c.path.startsWith(".codeplant/knowledge/")) continue;
     if (c.path.startsWith(".codeplant/")) violations.push(`modified codeplant config ${c.path}`);
     else if (matchesAny(c.path, CI_PATHS)) violations.push(`modified CI config ${c.path}`);
     else if (c.status === "D" && TEST_FILE.test(c.path)) violations.push(`deleted test file ${c.path}`);

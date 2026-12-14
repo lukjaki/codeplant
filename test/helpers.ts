@@ -2,7 +2,17 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentDriver, AgentRunRequest, AgentRunResult, StationName } from "../src/drivers/types.js";
-import type { ChangeRequest, Comment, Forge, MergedChangeRequest, Ticket, TriggeredTicket } from "../src/forge/types.js";
+import type {
+  ChangeRequest,
+  ChangeRequestInfo,
+  Comment,
+  Forge,
+  LabelTarget,
+  MergedChangeRequest,
+  MergeResult,
+  Ticket,
+  TriggeredTicket,
+} from "../src/forge/types.js";
 import { git } from "../src/util/exec.js";
 
 export function tempDir(prefix = "codeplant-test-"): string {
@@ -40,6 +50,8 @@ commands:
   lint: false
   format_check: false
   test: node test/run.mjs
+  test_select: node test/run.mjs {tag}
+  coverage: false
 protected_paths: ["db/**"]
 `;
 
@@ -48,43 +60,76 @@ export const SAMPLE_REPO: Record<string, string> = {
   "README.md": "# sample\n",
   "src/math.mjs": "export function add(a, b) {\n  return a + b;\n}\n",
   "test/add.test.mjs": 'import { add } from "../src/math.mjs";\nif (add(2, 3) !== 5) throw new Error("add is broken");\n',
-  "test/run.mjs": `import { readdirSync } from "node:fs";
+  "test/run.mjs": `import { readdirSync, readFileSync } from "node:fs";
 let failed = 0;
-for (const f of readdirSync(new URL(".", import.meta.url)).filter((f) => f.endsWith(".test.mjs")).sort()) {
+const tag = process.argv[2];
+const dir = new URL(".", import.meta.url);
+const files = readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".test.mjs")).sort();
+let ran = 0;
+for (const f of files) {
+  if (tag && !readFileSync(new URL(f, dir), "utf8").includes(tag)) continue;
+  ran++;
   try {
-    await import(new URL(f, import.meta.url));
+    await import(new URL(f, dir));
     console.log("ok", f);
   } catch (e) {
     failed++;
     console.log("FAIL", f, e.message);
   }
 }
+if (tag && !ran) {
+  console.log("no tests match", tag);
+  process.exit(1);
+}
 process.exit(failed ? 1 : 0);
 `,
 };
 
 interface FakeTicket extends Ticket {
-  labels: string[];
   labeledBy: string | null;
 }
 
-/** In-memory forge with the same contract as the GitHub adapter. */
+export interface FakeChangeRequest {
+  number: number;
+  head: string;
+  base: string;
+  title: string;
+  body: string;
+  state: "open" | "closed" | "merged";
+  labels: string[];
+  mergedSha?: string;
+}
+
+/** In-memory forge with the same contract as the real adapters. Pass `origin` to resolve head SHAs from a bare repo. */
 export class FakeForge implements Forge {
+  readonly kind = "github" as const;
   readonly tickets = new Map<number, FakeTicket>();
   readonly comments: (Comment & { ticket: number })[] = [];
-  readonly changeRequests: { number: number; head: string; base: string; title: string; body: string }[] = [];
+  readonly crComments: (Comment & { cr: number })[] = [];
+  readonly changeRequests: FakeChangeRequest[] = [];
   readonly merged: MergedChangeRequest[] = [];
+  readonly mergeCalls: { number: number; expectedHeadSha: string }[] = [];
+  commitToCr = new Map<string, number[]>();
   private nextId = 100;
 
-  constructor(private readonly repo = "acme/app") {}
+  constructor(
+    private readonly repo = "acme/app",
+    readonly origin?: string,
+  ) {}
 
-  addTicket(number: number, title: string, body: string, labeledBy: string | null, label = "codeplant"): void {
-    this.tickets.set(number, { number, title, body, author: "reporter", url: `https://example.test/${number}`, labels: [label], labeledBy });
+  addTicket(number: number, title: string, body: string, labeledBy: string | null, label = "codeplant", extraLabels: string[] = []): void {
+    this.tickets.set(number, { number, title, body, author: "reporter", url: `https://example.test/${number}`, labels: [label, ...extraLabels], labeledBy });
   }
 
   comment(ticket: number, author: string, body: string): number {
     const id = this.nextId++;
     this.comments.push({ id, ticket, author, body, createdAt: new Date().toISOString() });
+    return id;
+  }
+
+  crComment(cr: number, author: string, body: string): number {
+    const id = this.nextId++;
+    this.crComments.push({ id, cr, author, body, createdAt: new Date().toISOString() });
     return id;
   }
 
@@ -103,7 +148,7 @@ export class FakeForge implements Forge {
   async getTicket(number: number): Promise<Ticket> {
     const t = this.tickets.get(number);
     if (!t) throw new Error(`no ticket ${number}`);
-    return { number: t.number, title: t.title, body: t.body, author: t.author, url: t.url };
+    return { number: t.number, title: t.title, body: t.body, author: t.author, url: t.url, labels: [...t.labels] };
   }
 
   async listComments(number: number, afterId: number): Promise<Comment[]> {
@@ -118,17 +163,91 @@ export class FakeForge implements Forge {
 
   async openChangeRequest(input: { head: string; base: string; title: string; body: string }): Promise<ChangeRequest> {
     const number = 500 + this.changeRequests.length;
-    this.changeRequests.push({ number, ...input });
+    this.changeRequests.push({ number, ...input, state: "open", labels: [] });
     return { number, url: `https://example.test/pull/${number}` };
+  }
+
+  cr(number: number): FakeChangeRequest {
+    const cr = this.changeRequests.find((c) => c.number === number);
+    if (!cr) throw new Error(`no change request ${number}`);
+    return cr;
+  }
+
+  private async headOf(cr: FakeChangeRequest): Promise<string> {
+    if (!this.origin) return "0".repeat(40);
+    return git(this.origin, "rev-parse", `refs/heads/${cr.head}`);
+  }
+
+  async getChangeRequest(number: number): Promise<ChangeRequestInfo> {
+    const cr = this.cr(number);
+    return {
+      number,
+      url: `https://example.test/pull/${number}`,
+      state: cr.state,
+      headSha: await this.headOf(cr),
+      headRef: cr.head,
+      baseRef: cr.base,
+      author: "codeplant-bot",
+      title: cr.title,
+    };
+  }
+
+  async updateChangeRequestBody(number: number, body: string): Promise<void> {
+    this.cr(number).body = body;
+  }
+
+  async listChangeRequestComments(number: number, afterId: number): Promise<Comment[]> {
+    return this.crComments.filter((c) => c.cr === number && c.id > afterId).map(({ cr: _c, ...c }) => c);
+  }
+
+  async postChangeRequestComment(number: number, body: string): Promise<number> {
+    return this.crComment(number, "codeplant-bot", body);
+  }
+
+  /** Merges for real in the bare origin (via a temp clone) so later batches see the new base. */
+  async mergeChangeRequest(number: number, opts: { expectedHeadSha: string; method: "merge" | "squash" | "rebase" }): Promise<MergeResult> {
+    this.mergeCalls.push({ number, expectedHeadSha: opts.expectedHeadSha });
+    const cr = this.cr(number);
+    if (cr.state !== "open") return { merged: false, message: `change request is ${cr.state}` };
+    const head = await this.headOf(cr);
+    if (this.origin && head !== opts.expectedHeadSha) return { merged: false, message: "head moved" };
+    let sha: string | undefined;
+    if (this.origin) {
+      const tmp = tempDir("codeplant-merge-");
+      await git(tmp, "clone", "--quiet", this.origin, "w");
+      const w = join(tmp, "w");
+      await git(w, ...ID, "merge", "--no-ff", "--no-edit", `origin/${cr.head}`);
+      await git(w, "push", "--quiet", "origin", `HEAD:${cr.base}`);
+      sha = await git(w, "rev-parse", "HEAD");
+    }
+    cr.state = "merged";
+    cr.mergedSha = sha;
+    this.merged.push({ number, title: cr.title, body: cr.body, author: "codeplant-bot", mergedAt: new Date().toISOString(), headRef: cr.head, mergeSha: sha ?? null });
+    return { merged: true, sha };
+  }
+
+  async changeRequestsForCommit(sha: string): Promise<number[]> {
+    return this.commitToCr.get(sha) ?? [];
   }
 
   async listMergedChangeRequests(since: Date): Promise<MergedChangeRequest[]> {
     return this.merged.filter((m) => new Date(m.mergedAt) >= since);
   }
+
+  async addLabels(target: LabelTarget, labels: string[]): Promise<void> {
+    const list = target.kind === "ticket" ? this.tickets.get(target.number)?.labels : this.cr(target.number).labels;
+    for (const l of labels) if (list && !list.includes(l)) list.push(l);
+  }
+
+  async removeLabel(target: LabelTarget, label: string): Promise<void> {
+    const list = target.kind === "ticket" ? this.tickets.get(target.number)?.labels : this.cr(target.number).labels;
+    if (list?.includes(label)) list.splice(list.indexOf(label), 1);
+  }
 }
 
 export interface ScriptContext {
   workspace: string;
+  station: StationName;
   brief: string;
   /** 1-based count of runs of this station so far. */
   run: number;
@@ -149,6 +268,7 @@ export class ScriptedDriver implements AgentDriver {
     const brief = readFileSync(join(req.workspace, ".codeplant/in/brief.md"), "utf8");
     handler({
       workspace: req.workspace,
+      station: req.station,
       brief,
       run: this.calls.filter((s) => s === req.station).length,
       write: (path, content) => writeFiles(req.workspace, { [path]: content }),

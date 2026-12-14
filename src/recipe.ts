@@ -26,13 +26,19 @@ export const RecipeSchema = z.object({
       lint: optionalStep,
       format_check: optionalStep,
       test: z.string().trim().min(1).optional(),
+      /** Runs only tests whose name contains {tag} (e.g. "AC-3"). Required when the spec has automated ACs. */
       test_select: z.string().optional(),
-      coverage: z.string().optional(),
+      /** Produces an lcov report at coverage_report; `false` opts out of the diff-coverage gate explicitly. */
+      coverage: optionalStep,
       run: z.string().optional(),
       preview: z.string().optional(),
       e2e: z.string().optional(),
     })
     .strict(),
+  coverage_report: z.string().default("coverage/lcov.info"),
+  diff_coverage_threshold: z.number().min(0).max(1).default(0.8),
+  /** New dependencies outside this list are flagged for human attention. */
+  dependency_allowlist: z.array(z.string()).default([]),
   protected_paths: z.array(z.string()).default([]),
   timeouts: z.object({ command_seconds: z.number().positive().default(900) }).default({}),
 });

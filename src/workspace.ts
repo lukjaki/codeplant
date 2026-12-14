@@ -7,11 +7,8 @@ export const IN_DIR = ".codeplant/in";
 export const OUT_DIR = ".codeplant/out";
 const EXCLUDES = ["/.codeplant/in/", "/.codeplant/out/"];
 
-export interface ChangedFile {
-  /** git name-status letter: A, M, D, R…, or "?" for untracked. */
-  status: string;
-  path: string;
-}
+import type { ChangedFile } from "./checks.js";
+export type { ChangedFile };
 
 /**
  * Create (or reuse) the job's git worktree on branch codeplant/<ticket>, based on the
@@ -21,10 +18,9 @@ export async function ensureWorktree(
   project: Project,
   dataDir: string,
   jobId: string,
-  ticketNumber: number,
+  branch: string,
 ): Promise<{ path: string; branch: string; baseSha: string }> {
   const path = join(dataDir, "worktrees", jobId);
-  const branch = `codeplant/${ticketNumber}`;
   const repo = project.local_path;
   await exec("git", ["fetch", project.remote, project.base_branch], { cwd: repo, timeoutMs: 120_000 });
   const remoteRef = `${project.remote}/${project.base_branch}`;
@@ -116,4 +112,28 @@ export function archiveRun(workspace: string, archiveDir: string): void {
     const src = join(workspace, dir);
     if (existsSync(src)) cpSync(src, join(archiveDir, dir.split("/").pop()!), { recursive: true });
   }
+}
+
+/** Bring the job branch up to date with the latest base (after review feedback or queue ejection). */
+export async function rebaseOnBase(workspace: string, project: Project): Promise<{ ok: true } | { ok: false; error: string }> {
+  await exec("git", ["fetch", project.remote, project.base_branch], { cwd: workspace, timeoutMs: 120_000 });
+  const r = await exec(
+    "git",
+    ["-c", "user.name=codeplant", "-c", "user.email=codeplant@users.noreply.github.com", "rebase", `${project.remote}/${project.base_branch}`],
+    { cwd: workspace },
+  );
+  if (r.code === 0) return { ok: true };
+  await exec("git", ["rebase", "--abort"], { cwd: workspace });
+  return { ok: false, error: (r.stderr || r.stdout).trim() };
+}
+
+/** Make the worktree match the remote job branch (someone else pushed to it). */
+export async function resetToRemoteBranch(workspace: string, project: Project, branch: string): Promise<string> {
+  await git(workspace, "fetch", project.remote, branch);
+  await git(workspace, "reset", "--hard", "--quiet", `${project.remote}/${branch}`);
+  return git(workspace, "rev-parse", "HEAD");
+}
+
+export async function headSha(workspace: string): Promise<string> {
+  return git(workspace, "rev-parse", "HEAD");
 }

@@ -6,28 +6,60 @@ import { z } from "zod";
 import { formatIssues } from "./contract/validate.js";
 
 /**
- * Server-side ("governance") configuration. In local mode it lives in
- * ~/.codeplant/config.yml. Approvers, allowlists and budgets live here, never in
- * the repo (ADR-0013).
+ * Governance configuration (ADR-0013). Local mode reads ~/.codeplant/config.yml; the team
+ * server reads its own file. Approvers, allowlists, agents, budgets and secrets live here,
+ * never in the repo.
  */
+
+export const AgentSpecSchema = z.object({
+  driver: z.enum(["claude-code", "codex", "acp"]).default("claude-code"),
+  command: z.string().optional(),
+  args: z.array(z.string()).default([]),
+  model: z.string().optional(),
+  implement_allowed_tools: z.array(z.string()).optional(),
+});
+export type AgentSpec = z.infer<typeof AgentSpecSchema>;
+
+const STATION_AGENT_KEYS = ["grill", "reproduce", "plan", "holdout", "implement", "review", "init"] as const;
+
 export const ProjectSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "lowercase letters, digits and dashes"),
-  forge: z.literal("github"),
-  repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, "owner/name"),
+  forge: z.enum(["github", "gitlab"]).default("github"),
+  repo: z.string().regex(/^[^/\s]+(\/[^/\s]+)+$/, "owner/name (GitLab: group/subgroup/name)"),
+  gitlab_base_url: z.string().url().default("https://gitlab.com"),
   local_path: z.string().min(1),
   base_branch: z.string().default("main"),
   remote: z.string().default("origin"),
   trigger_label: z.string().default("codeplant"),
   trigger_allowlist: z.array(z.string()).min(1),
   approvers: z.array(z.string()).min(1),
-  agent: z
+  /** Who may `/merge`; defaults to the approvers. */
+  mergers: z.array(z.string()).optional(),
+  /** Secret names (resolved through the secret provider). */
+  token_secret: z.string().default("forge_token"),
+  webhook_secret: z.string().default("webhook_secret"),
+  /** Secrets injected as env vars into agent runs only (e.g. ANTHROPIC_API_KEY). Never the forge token. */
+  agent_env_secrets: z.array(z.string()).default([]),
+  agent: AgentSpecSchema.default({}),
+  agents: z.object(Object.fromEntries(STATION_AGENT_KEYS.map((k) => [k, AgentSpecSchema.optional()])) as Record<
+    (typeof STATION_AGENT_KEYS)[number],
+    z.ZodOptional<typeof AgentSpecSchema>
+  >).default({}),
+  review: z
+    .object({ lenses: z.array(z.enum(["spec", "standards", "security"])).min(1).default(["spec", "standards", "security"]) })
+    .default({}),
+  holdout: z.object({ enabled: z.boolean().default(true) }).default({}),
+  /** Best-of-N implementation (opt-in, ADR-0015). */
+  best_of: z.number().int().min(1).max(4).default(1),
+  merge: z
     .object({
-      driver: z.literal("claude-code").default("claude-code"),
-      command: z.string().default("claude"),
-      model: z.string().optional(),
-      implement_allowed_tools: z.array(z.string()).default(["Read", "Glob", "Grep", "Edit", "Write", "Bash"]),
+      mode: z.enum(["queue", "label-only"]).default("queue"),
+      method: z.enum(["merge", "squash", "rebase"]).default("merge"),
+      batch_size: z.number().int().min(1).max(16).default(4),
     })
     .default({}),
+  triage: z.object({ exclude_labels: z.array(z.string()).default(["wontfix", "question", "duplicate"]) }).default({}),
+  egress_allowlist: z.array(z.string()).default([]),
   limits: z
     .object({
       station_timeout_seconds: z.number().positive().default(1800),
@@ -36,14 +68,51 @@ export const ProjectSchema = z.object({
       repair_retries: z.number().int().min(0).default(3),
       max_plan_files: z.number().int().positive().default(15),
       max_plan_lines: z.number().int().positive().default(400),
+      review_queue_cap: z.number().int().positive().default(5),
+      max_concurrent: z.number().int().positive().default(2),
+      monthly_budget_usd: z.number().positive().optional(),
+      stall_minutes: z.number().positive().default(120),
+      attribution_window_days: z.number().int().positive().default(90),
     })
     .default({}),
 });
 export type Project = z.infer<typeof ProjectSchema>;
+export type StationAgentKey = (typeof STATION_AGENT_KEYS)[number];
 
 export const ConfigSchema = z.object({
   data_dir: z.string().default("~/.codeplant/data"),
   poll_interval_seconds: z.number().positive().default(60),
+  /** Postgres for `serve`; SQLite in data_dir when absent. */
+  database_url: z.string().optional(),
+  sandbox: z.enum(["host", "docker"]).default("host"),
+  docker_image: z.string().default("node:22-bookworm"),
+  egress_proxy: z.string().optional(),
+  max_concurrent_jobs: z.number().int().positive().default(4),
+  secrets: z
+    .object({
+      provider: z.enum(["file", "env"]).default("file"),
+      file: z.string().optional(),
+    })
+    .default({}),
+  server: z
+    .object({
+      host: z.string().default("127.0.0.1"),
+      port: z.number().int().positive().default(7420),
+      base_url: z.string().url().optional(),
+      /** Without oauth the server only accepts loopback requests and treats everyone as admin. */
+      oauth: z
+        .object({
+          provider: z.enum(["github", "gitlab"]),
+          client_id: z.string(),
+          client_secret_secret: z.string().default("oauth_client_secret"),
+          gitlab_base_url: z.string().url().default("https://gitlab.com"),
+        })
+        .optional(),
+      session_secret_secret: z.string().default("session_secret"),
+      admins: z.array(z.string()).default([]),
+      operators: z.record(z.array(z.string())).default({}),
+    })
+    .default({}),
   projects: z.array(ProjectSchema).min(1),
 });
 export type Config = z.infer<typeof ConfigSchema>;
@@ -65,6 +134,7 @@ export function parseConfig(data: unknown): Config {
     p.local_path = resolve(expandHome(p.local_path));
   }
   cfg.data_dir = resolve(expandHome(cfg.data_dir));
+  if (cfg.secrets.file) cfg.secrets.file = resolve(expandHome(cfg.secrets.file));
   return cfg;
 }
 
@@ -75,23 +145,39 @@ export function loadConfig(path = DEFAULT_CONFIG_PATH): Config {
   return parseConfig(parseYaml(readFileSync(path, "utf8")));
 }
 
-export const EXAMPLE_CONFIG = `# codeplant local config (governance settings; never commit this to a repo)
+/** The agent spec for a station: per-station override, else the project default. */
+export function agentFor(project: Project, station: StationAgentKey): AgentSpec {
+  return project.agents[station] ?? project.agent;
+}
+
+export function mergersOf(project: Project): string[] {
+  return project.mergers ?? project.approvers;
+}
+
+export const EXAMPLE_CONFIG = `# codeplant config (governance settings; never commit this to a repo)
 data_dir: ~/.codeplant/data
 poll_interval_seconds: 60
+sandbox: host                      # docker for one container per job (serve mode)
+# database_url: postgres://…       # serve mode; SQLite in data_dir otherwise
+server:
+  port: 7420
+  # oauth: { provider: github, client_id: Iv1.xxx }   # secret "oauth_client_secret"
+  admins: [your-login]
 projects:
   - id: my-app
-    forge: github
-    repo: owner/my-app              # GitHub owner/name
-    local_path: ~/projects/my-app   # a local clone; codeplant adds worktrees next to it
+    forge: github                  # or gitlab (+ gitlab_base_url for self-hosted)
+    repo: owner/my-app
+    local_path: ~/projects/my-app  # a local clone; codeplant adds worktrees next to it
     base_branch: main
-    trigger_label: codeplant        # adding this label (by an allowlisted user) starts a job
-    trigger_allowlist: [your-github-login]
-    approvers: [your-github-login]  # may /approve-spec, /approve-plan, /retry, /abandon
-    agent:
-      driver: claude-code
-      # model: claude-opus-5-5
+    trigger_label: codeplant
+    trigger_allowlist: [your-login]
+    approvers: [your-login]        # /approve-spec, /approve-plan, /confirm-repro, /retry, /abandon, /attribute
+    agent: { driver: claude-code } # or codex, or acp (+ command/args)
+    agents:
+      review: { driver: claude-code, model: claude-sonnet-5-5 }   # independent reviewer model
+    merge: { mode: queue, method: merge, batch_size: 4 }
     limits:
-      station_timeout_seconds: 1800
-      # station_budget_usd: 5
       repair_retries: 3
+      review_queue_cap: 5
+      # monthly_budget_usd: 200
 `;

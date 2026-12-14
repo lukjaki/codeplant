@@ -1,0 +1,662 @@
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { loadSkill, renderBrief, type UntrustedBlock } from "../brief.js";
+import { checkGuardrails, checkPlan } from "../checks.js";
+import { isCodeplantComment } from "../commands.js";
+import {
+  DeclineSchema,
+  type Holdout,
+  HoldoutSchema,
+  type ImplementReport,
+  ImplementReportSchema,
+  PlanSchema,
+  type Repro,
+  ReproSchema,
+  type ReviewFinding,
+  ReviewFindingsSchema,
+  RoundSchema,
+  SpecSchema,
+  type VerifyReport,
+} from "../contract/schemas.js";
+import { validateFile } from "../contract/validate.js";
+import { TEST_FILE } from "../diff.js";
+import type { StationName } from "../drivers/types.js";
+import { loadRecipe } from "../recipe.js";
+import {
+  renderChangeRequestBody,
+  renderDecline,
+  renderNotice,
+  renderPlan,
+  renderRepro,
+  renderRound,
+  renderSpecForApproval,
+} from "../render.js";
+import type { Job } from "../store/types.js";
+import { exec, git, tail } from "../util/exec.js";
+import { runFullVerify, signature } from "../verify.js";
+import { changedFiles, commitAll, discardUncommitted, headSha, rebaseOnBase, resetIO, uncommittedFiles } from "../workspace.js";
+import { proposeAttribution } from "./attribution.js";
+import { type Ctx, READ_ONLY_ROLE, sha256 } from "./ctx.js";
+
+const KNOWLEDGE_HINT = "Read .codeplant/knowledge/ (glossary, ADRs, conventions, examples) if it exists, and follow it.";
+
+// ── Grill ──────────────────────────────────────────────────────────────────
+
+export async function grill(ctx: Ctx, job: Job): Promise<boolean> {
+  const project = ctx.project(job);
+  const forge = ctx.forge(job);
+  const ws = await ctx.workspace(job);
+  const ticket = await forge.getTicket(job.ticket_number);
+  const comments = await forge.listComments(job.ticket_number, 0);
+  const maxSeen = comments.reduce((m, c) => Math.max(m, c.id), job.last_comment_id);
+  const allowed = (a: string) => project.approvers.includes(a) || project.trigger_allowlist.includes(a);
+
+  const untrusted: UntrustedBlock[] = [{ source: `ticket #${ticket.number}`, author: ticket.author, content: `# ${ticket.title}\n\n${ticket.body}` }];
+  for (const c of comments) {
+    if (isCodeplantComment(c.body)) untrusted.push({ source: "earlier codeplant comment", author: "codeplant", content: c.body });
+    else if (allowed(c.author)) untrusted.push({ source: `reply (comment ${c.id})`, author: c.author, content: c.body });
+  }
+
+  const { outDir } = resetIO(ws.path);
+  const nextRound = job.round + 1;
+  const ref = forge.ticketRef(job.ticket_number);
+  const brief = renderBrief({
+    station: "grill",
+    jobId: job.id,
+    attempt: job.station_attempt + 1,
+    role: [...READ_ONLY_ROLE, `This ticket is ${ref}. Rounds already posted: ${job.round}.`, KNOWLEDGE_HINT],
+    skill: loadSkill("grill"),
+    inputs: [],
+    outputs: [
+      { file: ".codeplant/out/round.md", description: `if decisions remain: frontmatter with \`contract: codeplant/0.1\`, \`round: ${nextRound}\`, \`self_answered\`, \`questions\`.` },
+      { file: ".codeplant/out/spec.md", description: `if nothing is left to decide: the spec frontmatter with \`ticket: "${ref}"\`, \`work_type\`, \`intent\`, scope, \`decisions\`, \`acceptance_criteria\` (and \`repro\` for bugs).` },
+      { file: ".codeplant/out/decline.json", description: 'only if the ticket clearly does not fit an automated factory (far too large, needs access you lack, not a code change): {"contract":"codeplant/0.1","reasons":[…]}.' },
+    ],
+    doneWhen: ["Exactly one of round.md, spec.md or decline.json exists in .codeplant/out/ and matches the contract."],
+    notes: ctx.notes(job),
+    untrusted,
+  });
+  const run = await ctx.runAgent(job, "grill", ws.path, brief, { readOnly: true });
+  if (run.violation) return ctx.rejectOutput(job, "grill", run.violation);
+
+  const outputs = ["round.md", "spec.md", "decline.json"].filter((f) => existsSync(join(outDir, f)));
+  if (outputs.length !== 1) return ctx.rejectOutput(job, "grill", ["write exactly one of round.md, spec.md or decline.json"]);
+
+  if (outputs[0] === "decline.json") {
+    const v = validateFile(join(outDir, "decline.json"), DeclineSchema, "json");
+    if (!v.ok) return ctx.rejectOutput(job, "grill", v.errors);
+    await forge.postComment(job.ticket_number, renderDecline(v.value.reasons));
+    await ctx.transition(job, "declined", { escalation_reason: v.value.reasons.join("; ") });
+    return true;
+  }
+  if (outputs[0] === "round.md") {
+    const v = validateFile(join(outDir, "round.md"), RoundSchema, "markdown");
+    if (!v.ok) return ctx.rejectOutput(job, "grill", v.errors);
+    if (v.value.round !== nextRound) return ctx.rejectOutput(job, "grill", [`round must be ${nextRound}`]);
+    await forge.postComment(job.ticket_number, renderRound(v.value));
+    await ctx.transition(job, "awaiting_reply", { round: nextRound, last_comment_id: maxSeen, station_attempt: 0, note: null });
+    return true;
+  }
+  const v = validateFile(join(outDir, "spec.md"), SpecSchema, "markdown");
+  if (!v.ok) return ctx.rejectOutput(job, "grill", v.errors);
+  if (v.value.ticket !== ref) return ctx.rejectOutput(job, "grill", [`ticket must be "${ref}"`]);
+  const hash = sha256(v.raw);
+  writeFileSync(join(ctx.specDir(job), "spec.md"), v.raw);
+  const gate = await forge.postComment(job.ticket_number, renderSpecForApproval(v.value, hash, project.approvers));
+  await ctx.transition(job, "awaiting_approval", {
+    spec_hash: hash,
+    approved_spec_hash: null,
+    work_type: v.value.work_type,
+    gate_comment_id: gate,
+    last_comment_id: maxSeen,
+    station_attempt: 0,
+    note: null,
+  });
+  return true;
+}
+
+// ── Reproduce (bugs) ───────────────────────────────────────────────────────
+
+export async function reproduce(ctx: Ctx, job: Job): Promise<boolean> {
+  const forge = ctx.forge(job);
+  const ws = await ctx.workspace(job);
+  const spec = ctx.approvedSpec(job);
+  const recipe = loadRecipe(ws.path);
+  if (!recipe.ok) return ctx.escalate(job, "The repo's codeplant recipe is MISCONFIGURED.", recipe.errors, "reproducing");
+  if (!recipe.recipe.commands.test_select) {
+    return ctx.escalate(job, "Reproduce needs commands.test_select in the recipe (fails closed).", [], "reproducing");
+  }
+
+  const { inDir, outDir } = resetIO(ws.path);
+  copyFileSync(join(ctx.specDir(job), "spec.md"), join(inDir, "spec.md"));
+  const brief = renderBrief({
+    station: "reproduce",
+    jobId: job.id,
+    attempt: job.station_attempt + 1,
+    role: ["You may add or change test files only. Never change production code.", KNOWLEDGE_HINT],
+    skill: loadSkill("reproduce"),
+    inputs: [{ file: ".codeplant/in/spec.md", description: "the approved bug spec, including its repro section" }],
+    outputs: [
+      {
+        file: ".codeplant/out/repro.json",
+        description: `{"contract":"codeplant/0.1","mode":"automated","ac":"AC-n","test":{"file":"…","name":"AC-n …","expected_failure":"text that appears in the failure output"}} — or mode "manual" with {"manual":{"steps":[…],"hypothesis":"…"}} only if an automated test is truly impractical.`,
+      },
+      { file: "(test file)", description: "for automated mode, the failing test itself, at the path given in repro.json" },
+    ],
+    doneWhen: ["The test fails on the current code, for the reason described in the spec."],
+    notes: ctx.notes(job),
+  });
+  await ctx.runAgent(job, "reproduce", ws.path, brief, { readOnly: false });
+
+  const v = validateFile(join(outDir, "repro.json"), ReproSchema, "json");
+  if (!v.ok) {
+    await discardUncommitted(ws.path);
+    return ctx.rejectOutput(job, "reproduce", v.errors);
+  }
+  const repro = v.value;
+  if (!spec.acceptance_criteria.some((a) => a.id === repro.ac)) {
+    await discardUncommitted(ws.path);
+    return ctx.rejectOutput(job, "reproduce", [`${repro.ac} is not in the spec`]);
+  }
+  const touched = await uncommittedFiles(ws.path);
+  const nonTest = touched.filter((f) => !TEST_FILE.test(f));
+  if (nonTest.length) {
+    await discardUncommitted(ws.path);
+    return ctx.rejectOutput(job, "reproduce", [`only test files may change; also changed: ${nonTest.join(", ")}`]);
+  }
+
+  if (repro.mode === "manual") {
+    await discardUncommitted(ws.path);
+    writeFileSync(join(ctx.jobDir(job), "repro.json"), v.raw);
+    const gate = await forge.postComment(job.ticket_number, renderRepro(repro));
+    await ctx.transition(job, "awaiting_repro_confirmation", { gate_comment_id: gate, station_attempt: 0, note: null });
+    return true;
+  }
+
+  const cmd = recipe.recipe.commands.test_select.replaceAll("{tag}", repro.ac);
+  const run = await ctx.shellRun(job);
+  if (recipe.recipe.commands.install) await run(recipe.recipe.commands.install, ws.path, recipe.recipe.timeouts.command_seconds * 1000, "egress");
+  const r = await run(cmd, ws.path, recipe.recipe.timeouts.command_seconds * 1000, "none");
+  const output = `${r.stdout}\n${r.stderr}`;
+  if (r.code === 0) {
+    await discardUncommitted(ws.path);
+    return ctx.rejectOutput(job, "reproduce", [`the test passes on the current code, so it does not reproduce the bug (\`${cmd}\`)`]);
+  }
+  if (!output.includes(repro.test!.expected_failure)) {
+    await discardUncommitted(ws.path);
+    return ctx.rejectOutput(job, "reproduce", [
+      `the test fails, but not for the expected reason: "${repro.test!.expected_failure}" does not appear in the output`,
+      `output tail: ${tail(output.trim(), 15)}`,
+    ]);
+  }
+  await commitAll(ws.path, `codeplant(reproduce): failing test for #${job.ticket_number}`);
+  writeFileSync(join(ctx.jobDir(job), "repro.json"), v.raw);
+  await forge.postComment(job.ticket_number, renderRepro(repro));
+  try {
+    await proposeAttribution(ctx, job, ws.path, repro, recipe.recipe);
+  } catch (e) {
+    await ctx.event(job, "attribution", { status: "failed", error: (e as Error).message });
+  }
+  await ctx.transition(job, "planning", { station_attempt: 0, note: null });
+  return true;
+}
+
+// ── Plan ───────────────────────────────────────────────────────────────────
+
+export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
+  const project = ctx.project(job);
+  const forge = ctx.forge(job);
+  const ws = await ctx.workspace(job);
+  const spec = ctx.approvedSpec(job);
+  const recipe = loadRecipe(ws.path);
+  if (!recipe.ok) return ctx.escalate(job, "The repo's codeplant recipe is MISCONFIGURED.", recipe.errors, "planning");
+  const acIds = ctx.acIds(job, spec);
+
+  const { inDir, outDir } = resetIO(ws.path);
+  copyFileSync(join(ctx.specDir(job), "spec.md"), join(inDir, "spec.md"));
+  const scope = job.ac_ids ? [`Plan ONLY for ${acIds.join(", ")}; other criteria are handled by sibling change requests. Do not propose a split.`] : [];
+  const brief = renderBrief({
+    station: "plan",
+    jobId: job.id,
+    attempt: job.station_attempt + 1,
+    role: [...READ_ONLY_ROLE, KNOWLEDGE_HINT, ...scope],
+    skill: loadSkill("plan"),
+    inputs: [{ file: ".codeplant/in/spec.md", description: "the approved spec" }],
+    outputs: [{ file: ".codeplant/out/plan.md", description: "frontmatter: `contract`, `approach`, `steps` (id, description, files, covers, tests), `risks`, `assumptions`, `size`, optional `split`." }],
+    doneWhen: [`Every acceptance criterion in scope (${acIds.join(", ")}) is covered by a step.`],
+    notes: ctx.notes(job),
+  });
+  const run = await ctx.runAgent(job, "plan", ws.path, brief, { readOnly: true });
+  if (run.violation) return ctx.rejectOutput(job, "plan", run.violation);
+
+  const v = validateFile(join(outDir, "plan.md"), PlanSchema, "markdown");
+  if (!v.ok) return ctx.rejectOutput(job, "plan", v.errors);
+  const scopedSpec = { ...spec, acceptance_criteria: spec.acceptance_criteria.filter((a) => acIds.includes(a.id)) };
+  const { errors, triggers } = checkPlan(scopedSpec, v.value, ws.path, recipe.recipe, project);
+  if (job.ac_ids && v.value.split.length) errors.push("split jobs must not split again");
+  if (v.value.split.length) {
+    const grouped = v.value.split.flatMap((g) => g.acs);
+    const missing = acIds.filter((a) => !grouped.includes(a));
+    const dup = grouped.filter((a, i) => grouped.indexOf(a) !== i);
+    if (missing.length) errors.push(`split does not assign ${missing.join(", ")}`);
+    if (dup.length) errors.push(`split assigns ${[...new Set(dup)].join(", ")} more than once`);
+    v.value.split.forEach((g, i) => g.depends_on.forEach((d) => (d < 0 || d >= i) && errors.push(`split group ${i} depends on invalid group ${d}`)));
+  }
+  if (errors.length) return ctx.rejectOutput(job, "plan", errors);
+  writeFileSync(join(ctx.jobDir(job), "plan.md"), v.raw);
+
+  if (v.value.split.length > 1 && !triggers.length) return split(ctx, job, v.value.split);
+  const commentId = await forge.postComment(job.ticket_number, renderPlan(v.value, triggers));
+  await ctx.transition(job, triggers.length ? "awaiting_plan_approval" : "implementing", {
+    gate_comment_id: triggers.length ? commentId : job.gate_comment_id,
+    station_attempt: 0,
+    note: null,
+  });
+  return true;
+}
+
+/** Split one job into sibling change requests (ADR-0015); independent ones run in parallel. */
+async function split(ctx: Ctx, job: Job, groups: { acs: string[]; depends_on: number[] }[]): Promise<boolean> {
+  const ids = groups.map((_, i) => `${job.id}-${String.fromCharCode(97 + i)}`);
+  for (const [i, g] of groups.entries()) {
+    await ctx.store.createJob(job.project_id, job.ticket_number, {
+      id: ids[i],
+      state: "planning",
+      work_type: job.work_type,
+      parent_job_id: job.id,
+      ac_ids: g.acs,
+      depends_on: g.depends_on.map((d) => ids[d]!),
+      spec_hash: job.spec_hash,
+      approved_spec_hash: job.approved_spec_hash,
+      last_comment_id: job.last_comment_id,
+      branch: `codeplant/${job.ticket_number}-${String.fromCharCode(97 + i)}`,
+    });
+  }
+  await ctx.event(job, "split", { children: ids });
+  await ctx.forge(job).postComment(
+    job.ticket_number,
+    renderNotice(
+      ["### codeplant · split into separate change requests", "", ...groups.map((g, i) => `- \`${ids[i]}\`: ${g.acs.join(", ")}${g.depends_on.length ? ` (after ${g.depends_on.map((d) => ids[d]).join(", ")})` : ""}`)].join("\n"),
+    ),
+  );
+  await ctx.transition(job, "done", { note: null });
+  return true;
+}
+
+// ── Holdout tests ──────────────────────────────────────────────────────────
+
+async function writeHoldout(ctx: Ctx, job: Job): Promise<boolean> {
+  const ws = await ctx.workspace(job);
+  const dir = ctx.scratch(job, "holdout");
+  await exec("git", ["worktree", "remove", "--force", dir], { cwd: ws.path });
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dirname(dir), { recursive: true });
+  await git(ws.path, "worktree", "add", "--detach", "--force", dir, ws.baseSha);
+  try {
+    const { inDir, outDir } = resetIO(dir);
+    copyFileSync(join(ctx.specDir(job), "spec.md"), join(inDir, "spec.md"));
+    copyFileSync(join(ctx.jobDir(job), "plan.md"), join(inDir, "plan.md"));
+    const spec = ctx.approvedSpec(job);
+    const acIds = ctx.acIds(job, spec).filter((id) => spec.acceptance_criteria.find((a) => a.id === id)?.verification !== "review-only");
+    const brief = renderBrief({
+      station: "holdout",
+      jobId: job.id,
+      attempt: job.station_attempt + 1,
+      role: [...READ_ONLY_ROLE, "Write tests into .codeplant/out/holdout/ at the repo-relative path each test should have."],
+      skill: loadSkill("holdout"),
+      inputs: [
+        { file: ".codeplant/in/spec.md", description: "the approved spec" },
+        { file: ".codeplant/in/plan.md", description: "the approved plan (for file and API names)" },
+      ],
+      outputs: [
+        { file: ".codeplant/out/holdout.json", description: `{"contract":"codeplant/0.1","tests":[{"ac":"AC-n","file":"<repo-relative path>","name":"AC-n …"}]} covering ${acIds.join(", ")}` },
+        { file: ".codeplant/out/holdout/<path>", description: "each test file, mirrored under holdout/" },
+      ],
+      doneWhen: ["Every in-scope automated criterion has at least one holdout test."],
+      notes: ctx.notes(job),
+    });
+    const run = await ctx.runAgent(job, "holdout", dir, brief, { readOnly: true });
+    if (run.violation) return ctx.rejectOutput(job, "holdout", run.violation);
+    const v = validateFile(join(outDir, "holdout.json"), HoldoutSchema, "json");
+    if (!v.ok) return ctx.rejectOutput(job, "holdout", v.errors);
+    const missing = v.value.tests.filter((t) => !existsSync(join(outDir, "holdout", t.file))).map((t) => t.file);
+    if (missing.length) return ctx.rejectOutput(job, "holdout", [`missing holdout files: ${missing.join(", ")}`]);
+    const target = join(ctx.jobDir(job), "holdout");
+    rmSync(target, { recursive: true, force: true });
+    cpSync(join(outDir, "holdout"), target, { recursive: true });
+    writeFileSync(join(ctx.jobDir(job), "holdout.json"), v.raw);
+    await ctx.event(job, "holdout", { tests: v.value.tests.length });
+    await ctx.store.updateJob(job.id, { station_attempt: 0, note: job.note });
+    return true;
+  } finally {
+    await exec("git", ["worktree", "remove", "--force", dir], { cwd: ws.path });
+  }
+}
+
+// ── Implement ──────────────────────────────────────────────────────────────
+
+export async function implement(ctx: Ctx, job: Job): Promise<boolean> {
+  const project = ctx.project(job);
+  // Holdout tests are written first, in a separate worktree Implement never sees.
+  if (project.holdout.enabled && !existsSync(join(ctx.jobDir(job), "holdout.json"))) return writeHoldout(ctx, job);
+
+  // The review-queue cap is enforced by the scheduler (Engine.runnable).
+  const ws = await ctx.workspace(job);
+  if (job.cr_number) {
+    const rebased = await rebaseOnBase(ws.path, project);
+    if (!rebased.ok) return ctx.escalate(job, "The job branch no longer rebases cleanly onto the base branch.", [rebased.error], "implementing");
+    // Verify diffs against the base the branch now sits on.
+    const base = await git(ws.path, "rev-parse", `${project.remote}/${project.base_branch}`);
+    if (base !== job.base_sha) job = await ctx.store.updateJob(job.id, { base_sha: base });
+  }
+  if (project.best_of > 1 && job.implement_runs === 0) return bestOf(ctx, job, project.best_of);
+
+  const result = await implementOnce(ctx, job, ws.path);
+  if (result.kind === "rejected") return result.handled;
+  await ctx.transition(await ctx.reload(job), "verifying", { station_attempt: 0, note: null });
+  return true;
+}
+
+type ImplementOutcome = { kind: "ok"; report: ImplementReport } | { kind: "rejected"; handled: boolean };
+
+async function implementOnce(ctx: Ctx, job: Job, dir: string, label = ""): Promise<ImplementOutcome> {
+  const plan = ctx.storedPlan(job);
+  const recipe = loadRecipe(dir);
+  if (!recipe.ok) return { kind: "rejected", handled: await ctx.escalate(job, "The repo's codeplant recipe is MISCONFIGURED.", recipe.errors, "implementing") };
+  const { inDir, outDir } = resetIO(dir);
+  const jobDir = ctx.jobDir(job);
+  copyFileSync(join(ctx.specDir(job), "spec.md"), join(inDir, "spec.md"));
+  copyFileSync(join(jobDir, "plan.md"), join(inDir, "plan.md"));
+  const inputs = [
+    { file: ".codeplant/in/spec.md", description: "the approved spec" },
+    { file: ".codeplant/in/plan.md", description: "the approved plan; implement it step by step" },
+  ];
+  const lastVerify = ctx.readJson<VerifyReport>(join(jobDir, "verify-report.json"));
+  if (lastVerify && lastVerify.result !== "pass") {
+    copyFileSync(join(jobDir, "verify-report.json"), join(inDir, "verify-report.json"));
+    inputs.push({ file: ".codeplant/in/verify-report.json", description: "why the previous attempt failed Verify; fix this first" });
+  }
+  if (existsSync(join(jobDir, "review-blocking.json"))) {
+    copyFileSync(join(jobDir, "review-blocking.json"), join(inDir, "review-findings.json"));
+    inputs.push({ file: ".codeplant/in/review-findings.json", description: "blocking review findings; resolve every one" });
+  }
+  const spec = ctx.approvedSpec(job);
+  const runs = job.implement_runs + 1;
+  const brief = renderBrief({
+    station: "implement",
+    jobId: job.id,
+    attempt: runs,
+    role: [
+      "You may change repository files to implement the plan.",
+      "Never change anything under .codeplant/ (write knowledge proposals to .codeplant/out/knowledge/ instead), CI configuration, or protected paths outside the plan.",
+      "Never delete, skip or weaken existing tests.",
+      `Your acceptance criteria: ${ctx.acIds(job, spec).join(", ")}.`,
+      KNOWLEDGE_HINT,
+    ],
+    skill: loadSkill("implement"),
+    inputs,
+    outputs: [
+      { file: ".codeplant/out/implement.json", description: '{"contract":"codeplant/0.1","steps_done":["S1",…],"tests":[{"ac":"AC-1","file":"…","name":"AC-1 …"}],"notes":"…"}' },
+      { file: ".codeplant/out/knowledge/<name>.md", description: "optional: proposed additions to .codeplant/knowledge/ (a new convention, glossary term or ADR you discovered). Humans review them separately." },
+    ],
+    doneWhen: ["All plan steps are implemented, every automated criterion has a tagged test, and the full test suite passes."],
+    notes: ctx.notes(job),
+  });
+  await ctx.runAgent(job, "implement", dir, brief, { readOnly: false });
+  await ctx.store.updateJob(job.id, { implement_runs: runs });
+  const fresh = await ctx.reload(job);
+
+  const report = validateFile(join(outDir, "implement.json"), ImplementReportSchema, "json");
+  if (!report.ok) return { kind: "rejected", handled: await ctx.rejectOutput(fresh, "implement", report.errors) };
+  const baseSha = fresh.base_sha!;
+  const changes = await changedFiles(dir, baseSha);
+  if (!changes.length) return { kind: "rejected", handled: await ctx.rejectOutput(fresh, "implement", ["no repository changes were made"]) };
+  const violations = checkGuardrails(changes, plan, recipe.recipe);
+  if (violations.length) {
+    await discardUncommitted(dir);
+    return { kind: "rejected", handled: await ctx.escalate(fresh, "Implement broke codeplant's guardrails; its uncommitted changes were discarded.", violations, "implementing") };
+  }
+  writeFileSync(join(jobDir, `implement${label}.json`), report.raw);
+  await commitAll(dir, `codeplant(implement): #${job.ticket_number} run ${runs}`);
+
+  // Knowledge proposals go in their own commit so reviewers can judge them separately.
+  const kDir = join(outDir, "knowledge");
+  if (existsSync(kDir)) {
+    const files = readdirSync(kDir).filter((f) => f.endsWith(".md"));
+    for (const f of files) {
+      mkdirSync(join(dir, ".codeplant", "knowledge"), { recursive: true });
+      copyFileSync(join(kDir, f), join(dir, ".codeplant", "knowledge", f));
+    }
+    if (files.length && (await commitAll(dir, `codeplant(knowledge): proposals from #${job.ticket_number}`))) {
+      await ctx.event(fresh, "knowledge_proposed", { files });
+    }
+  }
+  return { kind: "ok", report: report.value };
+}
+
+/** Best-of-N (opt-in): N candidates in separate worktrees; the smallest passing one wins. */
+async function bestOf(ctx: Ctx, job: Job, n: number): Promise<boolean> {
+  const ws = await ctx.workspace(job);
+  const start = await headSha(ws.path);
+  const candidates: { sha: string; churn: number; pass: boolean; label: string }[] = [];
+  for (let i = 1; i <= n; i++) {
+    const dir = ctx.scratch(job, `candidate-${i}`);
+    await exec("git", ["worktree", "remove", "--force", dir], { cwd: ws.path });
+    mkdirSync(dirname(dir), { recursive: true });
+    await git(ws.path, "worktree", "add", "--detach", "--force", dir, start);
+    try {
+      const current = await ctx.reload(job);
+      const result = await implementOnce(ctx, current, dir, `-candidate-${i}`);
+      if (result.kind === "rejected") {
+        if ((await ctx.reload(job)).state === "escalated") return true;
+        continue;
+      }
+      const sha = await headSha(dir);
+      const report = await verifyAt(ctx, await ctx.reload(job), sha, result.report);
+      const stat = await git(dir, "diff", "--shortstat", start, sha);
+      const churn = [...stat.matchAll(/(\d+) (insertion|deletion)/g)].reduce((s, m) => s + Number(m[1]), 0);
+      candidates.push({ sha, churn, pass: report.result === "pass", label: `-candidate-${i}` });
+    } finally {
+      await exec("git", ["worktree", "remove", "--force", dir], { cwd: ws.path });
+    }
+  }
+  if (!candidates.length) return ctx.rejectOutput(await ctx.reload(job), "implement", [`none of ${n} candidates produced valid output`]);
+  const best = [...candidates].sort((a, b) => Number(b.pass) - Number(a.pass) || a.churn - b.churn)[0]!;
+  await git(ws.path, "reset", "--hard", "--quiet", best.sha);
+  copyFileSync(join(ctx.jobDir(job), `implement${best.label}.json`), join(ctx.jobDir(job), "implement.json"));
+  await ctx.event(job, "best_of", { candidates: candidates.map((c) => ({ pass: c.pass, churn: c.churn })), chosen: best.label });
+  await ctx.transition(await ctx.reload(job), "verifying", { station_attempt: 0, note: null });
+  return true;
+}
+
+// ── Verify ─────────────────────────────────────────────────────────────────
+
+async function verifyAt(ctx: Ctx, job: Job, sha: string, implementReport?: ImplementReport): Promise<VerifyReport> {
+  const ws = await ctx.workspace(job);
+  const jobDir = ctx.jobDir(job);
+  const spec = ctx.approvedSpec(job);
+  const holdoutReport = ctx.readJson<unknown>(join(jobDir, "holdout.json"));
+  const repro = ctx.readJson<Repro>(join(jobDir, "repro.json"));
+  const implementData = implementReport ?? ImplementReportSchema.parse(ctx.readJson(join(jobDir, "implement.json")));
+  return runFullVerify({
+    repo: ws.path,
+    baseSha: ws.baseSha,
+    headSha: sha,
+    spec,
+    plan: ctx.storedPlan(job),
+    implement: implementData,
+    acIds: ctx.acIds(job, spec),
+    holdout: holdoutReport ? { report: HoldoutSchema.parse(holdoutReport) as Holdout, dir: join(jobDir, "holdout") } : undefined,
+    reproTest: repro?.mode === "automated" && repro.test ? { ac: repro.ac, file: repro.test.file, name: repro.test.name } : undefined,
+    scratch: ctx.scratch(job, "verify"),
+    run: await ctx.shellRun(job),
+  });
+}
+
+/** Shared repair-loop decision for Verify and Review failures. */
+async function repairOrEscalate(ctx: Ctx, job: Job, sig: string | undefined, details: string[], note: string): Promise<boolean> {
+  const project = ctx.project(job);
+  if (sig && sig === job.last_failure_signature) return ctx.escalate(job, "No progress: the same failure happened twice in a row.", details, "implementing");
+  if (job.repair_attempts >= project.limits.repair_retries) {
+    return ctx.escalate(job, `Still failing after ${job.repair_attempts} repair attempt(s).`, details, "implementing");
+  }
+  await ctx.transition(job, "implementing", { repair_attempts: job.repair_attempts + 1, last_failure_signature: sig ?? null, note });
+  return true;
+}
+
+export async function verify(ctx: Ctx, job: Job): Promise<boolean> {
+  const ws = await ctx.workspace(job);
+  const sha = await headSha(ws.path);
+  const report = await verifyAt(ctx, job, sha);
+  writeFileSync(join(ctx.jobDir(job), "verify-report.json"), JSON.stringify(report, null, 2));
+  await ctx.event(job, "verify", { result: report.result, head: sha, checks: report.checks.map((c) => ({ id: c.id, result: c.result })) });
+  const details = report.checks.filter((c) => c.result === "fail" || c.result === "misconfigured").map((c) => `${c.id}: ${c.summary}`);
+  if (report.result === "pass") {
+    rmSync(join(ctx.jobDir(job), "review-blocking.json"), { force: true });
+    await ctx.transition(job, "reviewing");
+    return true;
+  }
+  if (report.result === "misconfigured") {
+    return ctx.escalate(job, "Verify is MISCONFIGURED: the recipe does not declare everything the gates need, so it fails closed.", details, "verifying");
+  }
+  return repairOrEscalate(ctx, job, report.signature, details, `Verify failed (${details.join("; ")}). See .codeplant/in/verify-report.json.`);
+}
+
+// ── Review ─────────────────────────────────────────────────────────────────
+
+export async function review(ctx: Ctx, job: Job): Promise<boolean> {
+  const project = ctx.project(job);
+  const ws = await ctx.workspace(job);
+  const sha = await headSha(ws.path);
+  const jobDir = ctx.jobDir(job);
+  const diff = (await exec("git", ["diff", "--no-color", ws.baseSha, sha], { cwd: ws.path, maxOutput: 4_000_000 })).stdout;
+
+  const runLens = async (lens: "spec" | "standards" | "security"): Promise<{ lens: string; findings: ReviewFinding[]; errors?: string[] }> => {
+    const dir = ctx.scratch(job, `review-${lens}`);
+    await exec("git", ["worktree", "remove", "--force", dir], { cwd: ws.path });
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dirname(dir), { recursive: true });
+    await git(ws.path, "worktree", "add", "--detach", "--force", dir, sha);
+    try {
+      const { inDir, outDir } = resetIO(dir);
+      copyFileSync(join(ctx.specDir(job), "spec.md"), join(inDir, "spec.md"));
+      copyFileSync(join(jobDir, "plan.md"), join(inDir, "plan.md"));
+      copyFileSync(join(jobDir, "verify-report.json"), join(inDir, "verify-report.json"));
+      writeFileSync(join(inDir, "diff.patch"), diff);
+      const brief = renderBrief({
+        station: "review",
+        jobId: job.id,
+        attempt: job.repair_attempts + 1,
+        role: [...READ_ONLY_ROLE, `Your lens: **${lens}**.`, "You have not seen how this change was written. Judge only the artifacts.", KNOWLEDGE_HINT],
+        skill: loadSkill("review"),
+        inputs: [
+          { file: ".codeplant/in/spec.md", description: "the approved spec" },
+          { file: ".codeplant/in/plan.md", description: "the approved plan" },
+          { file: ".codeplant/in/diff.patch", description: "the full change against the base" },
+          { file: ".codeplant/in/verify-report.json", description: "the deterministic Verify results (all passed)" },
+        ],
+        outputs: [{ file: ".codeplant/out/review-findings.json", description: `{"contract":"codeplant/0.1","lens":"${lens}","findings":[{"id":"F1","severity":"blocking|should-fix|nit","file":"…","line":0,"ref":"AC-n or CONV-n","summary":"…","suggestion":"…"}]}` }],
+        doneWhen: ["review-findings.json lists every real problem for your lens; an empty list is fine when there are none."],
+      });
+      const run = await ctx.runAgent(job, "review", dir, brief, { readOnly: true });
+      if (run.violation) return { lens, findings: [], errors: run.violation };
+      const v = validateFile(join(outDir, "review-findings.json"), ReviewFindingsSchema, "json");
+      if (!v.ok) return { lens, findings: [], errors: v.errors };
+      if (v.value.lens !== lens) return { lens, findings: [], errors: [`lens must be "${lens}"`] };
+      return { lens, findings: v.value.findings };
+    } finally {
+      await exec("git", ["worktree", "remove", "--force", dir], { cwd: ws.path });
+    }
+  };
+
+  const results = await Promise.all(project.review.lenses.map((l) => runLens(l)));
+  const errors = results.flatMap((r) => (r.errors ?? []).map((e) => `${r.lens}: ${e}`));
+  if (errors.length) return ctx.rejectOutput(job, "review", errors);
+
+  // Merge and de-duplicate findings across lenses.
+  const seen = new Set<string>();
+  const findings: (ReviewFinding & { lens: string })[] = [];
+  for (const r of results) {
+    for (const f of r.findings) {
+      const key = `${f.file}:${f.line}:${f.summary.toLowerCase().replace(/\W+/g, " ").trim()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      findings.push({ ...f, lens: r.lens });
+    }
+  }
+  const blocking = findings.filter((f) => f.severity === "blocking");
+  for (const r of results) {
+    await ctx.event(job, "review", { lens: r.lens, blocking: r.findings.filter((f) => f.severity === "blocking").length, other: r.findings.filter((f) => f.severity !== "blocking").length });
+  }
+  writeFileSync(join(jobDir, "review.json"), JSON.stringify(findings.filter((f) => f.severity !== "blocking"), null, 2));
+  if (blocking.length) {
+    writeFileSync(join(jobDir, "review-blocking.json"), JSON.stringify({ contract: "codeplant/0.1", findings: blocking }, null, 2));
+    const sig = signature("review", blocking.map((f) => `${f.file}:${f.summary}`).sort().join("\n"));
+    return repairOrEscalate(ctx, job, sig, blocking.map((f) => `[${f.lens}] ${f.summary}`), `Review found ${blocking.length} blocking issue(s). See .codeplant/in/review-findings.json.`);
+  }
+  await ctx.transition(job, "shipping", { station_attempt: 0 });
+  return true;
+}
+
+// ── Ship ───────────────────────────────────────────────────────────────────
+
+export async function ship(ctx: Ctx, job: Job): Promise<boolean> {
+  const project = ctx.project(job);
+  const forge = ctx.forge(job);
+  const ws = await ctx.workspace(job);
+  const jobDir = ctx.jobDir(job);
+  const spec = ctx.approvedSpec(job);
+  const sha = await headSha(ws.path);
+  const verifyReport = ctx.readJson<VerifyReport>(join(jobDir, "verify-report.json"))!;
+  const ticket = await forge.getTicket(job.ticket_number);
+  const knowledge = (await git(ws.path, "diff", "--name-only", ws.baseSha, sha)).split("\n").filter((f) => f.startsWith(".codeplant/knowledge/"));
+
+  await git(ws.path, "push", "--quiet", "--force-with-lease", "-u", project.remote, `${ws.branch}:${ws.branch}`);
+  const body = renderChangeRequestBody({
+    ticketNumber: job.ticket_number,
+    spec,
+    specHash: job.approved_spec_hash!,
+    acIds: ctx.acIds(job, spec),
+    plan: ctx.storedPlan(job),
+    implement: ImplementReportSchema.parse(ctx.readJson(join(jobDir, "implement.json"))),
+    verify: verifyReport,
+    findings: ctx.readJson<ReviewFinding[]>(join(jobDir, "review.json")) ?? [],
+    knowledge,
+    headSha: sha,
+    repairAttempts: job.repair_attempts,
+    costUsd: job.cost_usd,
+  });
+  let number = job.cr_number;
+  let url = job.cr_url;
+  if (number) {
+    await forge.updateChangeRequestBody(number, body);
+    await forge.postChangeRequestComment(number, renderNotice(`codeplant: updated and re-verified at \`${sha.slice(0, 12)}\`.`));
+  } else {
+    const suffix = job.ac_ids ? ` [${job.ac_ids.join(", ")}]` : "";
+    const cr = await forge.openChangeRequest({ head: ws.branch, base: project.base_branch, title: `${ticket.title}${suffix} (codeplant #${job.ticket_number})`, body });
+    number = cr.number;
+    url = cr.url;
+    await forge.postComment(job.ticket_number, renderNotice(`### codeplant · change request ready for review\n\n${cr.url}`));
+  }
+  const flagged = verifyReport.checks.some((c) => c.result === "flag");
+  if (flagged) await forge.addLabels({ kind: "change_request", number }, ["codeplant:needs-attention"]);
+  await ctx.transition(job, "in_review", { cr_number: number, cr_url: url, verified_head_sha: sha, repair_attempts: 0, last_failure_signature: null, note: null });
+  return true;
+}
+
+export const STATIONS: Partial<Record<Job["state"], (ctx: Ctx, job: Job) => Promise<boolean>>> = {
+  grilling: grill,
+  reproducing: reproduce,
+  planning: plan,
+  implementing: implement,
+  verifying: verify,
+  reviewing: review,
+  shipping: ship,
+};
+
+export function stationOf(state: Job["state"]): StationName | null {
+  const map: Partial<Record<Job["state"], StationName>> = { grilling: "grill", reproducing: "reproduce", planning: "plan", implementing: "implement", reviewing: "review" };
+  return map[state] ?? null;
+}
+
+export { relative };

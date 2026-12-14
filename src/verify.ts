@@ -1,7 +1,25 @@
 import { createHash } from "node:crypto";
-import { CONTRACT, type VerifyCheck, type VerifyReport } from "./contract/schemas.js";
-import { BASIC_CHECKS, loadRecipe } from "./recipe.js";
-import { exec, tail } from "./util/exec.js";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { checkGuardrails } from "./checks.js";
+import {
+  CONTRACT,
+  type Holdout,
+  type ImplementReport,
+  type Plan,
+  type Spec,
+  type VerifyCheck,
+  type VerifyReport,
+} from "./contract/schemas.js";
+import { addedLines, diffCoverage, diffLines, findSecrets, findSuspicious, newDependencies, parseLcov, weakenedTests } from "./diff.js";
+import { BASIC_CHECKS, loadRecipe, type Recipe } from "./recipe.js";
+import { exec, type ExecResult, git, tail } from "./util/exec.js";
+
+/** Runs a recipe command in a directory: on the host, or inside the job's container (M3). */
+export type ShellRun = (command: string, cwd: string, timeoutMs: number, network?: "none" | "egress" | "full") => Promise<ExecResult>;
+
+export const hostShellRun: ShellRun = (command, cwd, timeoutMs) =>
+  exec(command, [], { cwd, shell: true, timeoutMs, env: { ...process.env, CI: "1" } });
 
 /** Strip volatile details (timings, counts, hex ids) so repeated failures compare equal. */
 export function normalizeFailure(text: string): string {
@@ -18,34 +36,43 @@ export function signature(checkId: string, output: string): string {
   return createHash("sha1").update(`${checkId}\n${normalizeFailure(output)}`).digest("hex").slice(0, 16);
 }
 
-/**
- * Deterministic Verify (ADR-0009). No agent is involved. M0 runs the recipe's basic
- * checks, cheapest first, and stops at the first failure. A check the recipe does not
- * declare makes the whole gate MISCONFIGURED: it fails closed rather than skipping.
- */
-export async function runVerify(workspace: string): Promise<VerifyReport> {
-  const loaded = loadRecipe(workspace);
-  if (!loaded.ok) {
-    return {
-      contract: CONTRACT,
-      result: "misconfigured",
-      checks: loaded.errors.map((e) => ({ id: "recipe", result: "misconfigured", summary: e })),
-    };
-  }
-  const { recipe } = loaded;
-  const missing = BASIC_CHECKS.filter((c) => recipe.commands[c] === undefined);
-  if (missing.length) {
-    return {
-      contract: CONTRACT,
-      result: "misconfigured",
-      checks: missing.map((c) => ({
-        id: `basics.${c}`,
-        result: "misconfigured",
-        summary: `recipe does not declare commands.${c}${c === "test" ? "" : " (set it to false if the repo has no such step)"}`,
-      })),
-    };
-  }
+function failCheck(id: string, summary: string, output: string, command?: string, durationMs?: number): VerifyCheck {
+  const excerpt = tail(output.trim(), 80);
+  return { id, result: "fail", summary, command, durationMs, log_excerpt: excerpt, signature: signature(id, excerpt || summary) };
+}
 
+function report(checks: VerifyCheck[]): VerifyReport {
+  const misconfigured = checks.some((c) => c.result === "misconfigured");
+  const failed = checks.find((c) => c.result === "fail");
+  return {
+    contract: CONTRACT,
+    result: misconfigured ? "misconfigured" : failed ? "fail" : "pass",
+    checks,
+    signature: failed?.signature,
+  };
+}
+
+/** Recipe keys a gate needs but the recipe does not declare (fail closed). */
+export function missingRecipeKeys(recipe: Recipe, needs: { testSelect: boolean; e2e: boolean }): VerifyCheck[] {
+  const missing: VerifyCheck[] = BASIC_CHECKS.filter((c) => recipe.commands[c] === undefined).map((c) => ({
+    id: `basics.${c}`,
+    result: "misconfigured",
+    summary: `recipe does not declare commands.${c}${c === "test" ? "" : " (set it to false if the repo has no such step)"}`,
+  }));
+  if (recipe.commands.coverage === undefined) {
+    missing.push({ id: "coverage.diff", result: "misconfigured", summary: "recipe does not declare commands.coverage (set it to false to opt out explicitly)" });
+  }
+  if (needs.testSelect && !recipe.commands.test_select) {
+    missing.push({ id: "trace", result: "misconfigured", summary: "spec has automated acceptance criteria but the recipe has no commands.test_select" });
+  }
+  if (needs.e2e && !recipe.commands.e2e) {
+    missing.push({ id: "trace", result: "misconfigured", summary: "spec has e2e acceptance criteria but the recipe has no commands.e2e" });
+  }
+  return missing;
+}
+
+/** Basic checks, cheapest first; stops at the first failure. */
+export async function runBasics(dir: string, recipe: Recipe, run: ShellRun): Promise<VerifyCheck[]> {
   const checks: VerifyCheck[] = [];
   for (const id of BASIC_CHECKS) {
     const command = recipe.commands[id];
@@ -53,29 +80,227 @@ export async function runVerify(workspace: string): Promise<VerifyReport> {
       checks.push({ id: `basics.${id}`, result: "skipped", summary: "declared as not applicable in the recipe" });
       continue;
     }
-    const r = await exec(command, [], {
-      cwd: workspace,
-      shell: true,
-      timeoutMs: recipe.timeouts.command_seconds * 1000,
-      env: { ...process.env, CI: "1" },
-    });
-    const output = `${r.stdout}\n${r.stderr}`;
+    const r = await run(command, dir, recipe.timeouts.command_seconds * 1000, id === "install" ? "egress" : "none");
     if (r.code === 0 && !r.timedOut) {
       checks.push({ id: `basics.${id}`, result: "pass", summary: "passed", command, durationMs: r.durationMs });
       continue;
     }
-    const excerpt = tail(output.trim(), 80);
-    const sig = signature(`basics.${id}`, r.timedOut ? "timeout" : excerpt);
-    checks.push({
-      id: `basics.${id}`,
-      result: "fail",
-      summary: r.timedOut ? `timed out after ${recipe.timeouts.command_seconds}s` : `exit code ${r.code}`,
-      command,
-      durationMs: r.durationMs,
-      log_excerpt: excerpt,
-      signature: sig,
-    });
-    return { contract: CONTRACT, result: "fail", checks, signature: sig };
+    const summary = r.timedOut ? `timed out after ${recipe.timeouts.command_seconds}s` : `exit code ${r.code}`;
+    checks.push(failCheck(`basics.${id}`, summary, r.timedOut ? "timeout" : `${r.stdout}\n${r.stderr}`, command, r.durationMs));
+    break;
   }
-  return { contract: CONTRACT, result: "pass", checks };
+  return checks;
+}
+
+/** M0-compatible entry: basics only, in place. */
+export async function runVerify(workspace: string, run: ShellRun = hostShellRun): Promise<VerifyReport> {
+  const loaded = loadRecipe(workspace);
+  if (!loaded.ok) return report(loaded.errors.map((e) => ({ id: "recipe", result: "misconfigured", summary: e })));
+  const missing = BASIC_CHECKS.filter((c) => loaded.recipe.commands[c] === undefined);
+  if (missing.length) {
+    return report(missingRecipeKeys(loaded.recipe, { testSelect: false, e2e: false }).filter((c) => c.id.startsWith("basics.")));
+  }
+  return report(await runBasics(workspace, loaded.recipe, run));
+}
+
+async function cleanWorktree(repo: string, dir: string, sha: string): Promise<void> {
+  if (existsSync(dir)) {
+    await exec("git", ["worktree", "remove", "--force", dir], { cwd: repo });
+    rmSync(dir, { recursive: true, force: true });
+  }
+  mkdirSync(dirname(dir), { recursive: true });
+  await git(repo, "worktree", "add", "--detach", "--force", dir, sha);
+}
+
+async function dropWorktree(repo: string, dir: string): Promise<void> {
+  await exec("git", ["worktree", "remove", "--force", dir], { cwd: repo });
+  rmSync(dir, { recursive: true, force: true });
+}
+
+function selectCommand(recipe: Recipe, verification: string, tag: string): string | undefined {
+  const template = verification === "e2e" ? recipe.commands.e2e : recipe.commands.test_select;
+  return template?.replaceAll("{tag}", tag);
+}
+
+export interface FullVerifyInput {
+  /** Any checkout of the repo (worktrees are created from it). */
+  repo: string;
+  baseSha: string;
+  headSha: string;
+  spec: Spec;
+  plan: Plan;
+  implement: ImplementReport;
+  /** Acceptance criteria in this job's scope. */
+  acIds: string[];
+  /** Holdout tests written from the spec; `dir` holds them at their repo-relative paths. */
+  holdout?: { report: Holdout; dir: string };
+  /** The bug's reproduction test (also checked fail-on-base / pass-on-head). */
+  reproTest?: { ac: string; file: string; name: string };
+  /** Where clean worktrees are created. */
+  scratch: string;
+  run?: ShellRun;
+}
+
+/**
+ * The full deterministic Verify gate (ADR-0009), run in clean worktrees:
+ * basics → traceability → base-fails/head-passes → diff hygiene → diff coverage → holdout.
+ * Fails closed when the recipe does not declare what a gate needs.
+ */
+export async function runFullVerify(input: FullVerifyInput): Promise<VerifyReport> {
+  const run = input.run ?? hostShellRun;
+  const headDir = join(input.scratch, "head");
+  const baseDir = join(input.scratch, "base");
+  await cleanWorktree(input.repo, headDir, input.headSha);
+  try {
+    const loaded = loadRecipe(headDir);
+    if (!loaded.ok) return report(loaded.errors.map((e) => ({ id: "recipe", result: "misconfigured", summary: e })));
+    const recipe = loaded.recipe;
+    const scoped = input.spec.acceptance_criteria.filter((a) => input.acIds.includes(a.id));
+    const automated = scoped.filter((a) => a.verification === "automated-test" || a.verification === "e2e");
+    const missing = missingRecipeKeys(recipe, {
+      testSelect: scoped.some((a) => a.verification === "automated-test") || !!input.holdout,
+      e2e: scoped.some((a) => a.verification === "e2e"),
+    });
+    if (missing.length) return report(missing);
+    const timeout = recipe.timeouts.command_seconds * 1000;
+
+    // 1. Basics.
+    const checks = await runBasics(headDir, recipe, run);
+    if (checks.some((c) => c.result === "fail")) return report(checks);
+
+    // 2. Traceability: each automated AC has tagged tests that pass on head.
+    const testsFor = (ac: string) => {
+      const t = input.implement.tests.filter((x) => x.ac === ac);
+      if (input.reproTest?.ac === ac) t.push(input.reproTest);
+      return t;
+    };
+    for (const ac of automated) {
+      const tests = testsFor(ac.id);
+      if (!tests.length) {
+        checks.push(failCheck(`trace.${ac.id}`, "no test tagged with this acceptance criterion", `no tests for ${ac.id}`));
+        continue;
+      }
+      const cmd = selectCommand(recipe, ac.verification, ac.id)!;
+      const r = await run(cmd, headDir, timeout);
+      checks.push(
+        r.code === 0 && !r.timedOut
+          ? { id: `trace.${ac.id}`, result: "pass", summary: `${tests.length} tagged test(s) pass`, command: cmd }
+          : failCheck(`trace.${ac.id}`, "tagged tests fail on head", `${r.stdout}\n${r.stderr}`, cmd),
+      );
+    }
+
+    // 3. Base fails: the same tests must fail without the change (automated-test ACs).
+    const unit = automated.filter((a) => a.verification === "automated-test" && testsFor(a.id).length);
+    if (unit.length && !checks.some((c) => c.result === "fail")) {
+      await cleanWorktree(input.repo, baseDir, input.baseSha);
+      try {
+        if (recipe.commands.install) await run(recipe.commands.install, baseDir, timeout, "egress");
+        for (const ac of unit) {
+          for (const t of testsFor(ac.id)) {
+            const src = join(headDir, t.file);
+            if (existsSync(src)) {
+              mkdirSync(dirname(join(baseDir, t.file)), { recursive: true });
+              cpSync(src, join(baseDir, t.file));
+            }
+          }
+          const cmd = selectCommand(recipe, ac.verification, ac.id)!;
+          const r = await run(cmd, baseDir, timeout);
+          checks.push(
+            r.code !== 0 || r.timedOut
+              ? { id: `basefail.${ac.id}`, result: "pass", summary: "tests fail without the change, as they should" }
+              : failCheck(`basefail.${ac.id}`, "tests also pass on the base commit, so they prove nothing", `${r.stdout}\n${r.stderr}`, cmd),
+          );
+          await git(baseDir, "checkout", "--quiet", "--", ".");
+          await git(baseDir, "clean", "-fdq", "-e", "node_modules");
+        }
+      } finally {
+        await dropWorktree(input.repo, baseDir);
+      }
+    }
+
+    // 4. Diff hygiene.
+    const nameStatus = await git(headDir, "diff", "--name-status", "--no-renames", input.baseSha, input.headSha);
+    const changes = nameStatus
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        const [status, ...rest] = l.split("\t");
+        return { status: status ?? "?", path: rest.join("\t") };
+      });
+    const diff = (await exec("git", ["diff", "-U0", "--no-color", input.baseSha, input.headSha], { cwd: headDir })).stdout;
+    const lines = diffLines(diff);
+    const guard = [...checkGuardrails(changes, input.plan, recipe, { allowKnowledge: true }), ...weakenedTests(lines)];
+    checks.push(guard.length ? failCheck("hygiene.guardrails", guard.join("; "), guard.join("\n")) : { id: "hygiene.guardrails", result: "pass", summary: "no guardrail violations" });
+    const secrets = findSecrets(lines);
+    checks.push(secrets.length ? failCheck("hygiene.secrets", secrets.join("; "), secrets.join("\n")) : { id: "hygiene.secrets", result: "pass", summary: "no secrets found" });
+    const readAt = async (sha: string) => {
+      const r = await exec("git", ["show", `${sha}:package.json`], { cwd: headDir });
+      return r.code === 0 ? r.stdout : null;
+    };
+    const deps = newDependencies(await readAt(input.baseSha), await readAt(input.headSha)).filter((d) => !recipe.dependency_allowlist.includes(d));
+    checks.push(deps.length ? { id: "hygiene.dependencies", result: "flag", summary: `new dependencies need a human look: ${deps.join(", ")}` } : { id: "hygiene.dependencies", result: "pass", summary: "no unlisted new dependencies" });
+    const suspicious = findSuspicious(lines);
+    checks.push(suspicious.length ? { id: "hygiene.suspicious", result: "flag", summary: suspicious.join("; ") } : { id: "hygiene.suspicious", result: "pass", summary: "nothing suspicious" });
+    const churn = lines.reduce((n, f) => n + f.added.length + f.removed.length, 0);
+    const budget = Math.max(2 * input.plan.size.est_lines, input.plan.size.est_lines + 100);
+    checks.push(churn > budget ? { id: "hygiene.size", result: "flag", summary: `${churn} changed lines vs ~${input.plan.size.est_lines} planned` } : { id: "hygiene.size", result: "pass", summary: `${churn} changed lines, within plan` });
+
+    // 5. Diff coverage.
+    if (recipe.commands.coverage) {
+      const r = await run(recipe.commands.coverage, headDir, timeout);
+      const reportPath = join(headDir, recipe.coverage_report);
+      if (r.code !== 0 || !existsSync(reportPath)) {
+        checks.push(failCheck("coverage.diff", r.code !== 0 ? `coverage command failed (exit ${r.code})` : `no coverage report at ${recipe.coverage_report}`, `${r.stdout}\n${r.stderr}`, recipe.commands.coverage));
+      } else {
+        const cov = diffCoverage(addedLines(diff), parseLcov(readFileSync(reportPath, "utf8"), headDir));
+        const ratio = cov.instrumentable ? cov.covered / cov.instrumentable : 1;
+        const summary = cov.instrumentable ? `${(ratio * 100).toFixed(0)}% of ${cov.instrumentable} changed lines covered (need ${(recipe.diff_coverage_threshold * 100).toFixed(0)}%)` : "no instrumentable changed lines";
+        checks.push(
+          ratio >= recipe.diff_coverage_threshold
+            ? { id: "coverage.diff", result: "pass", summary }
+            : failCheck("coverage.diff", summary, cov.uncovered.slice(0, 40).map((u) => `${u.file}:${u.line}`).join("\n")),
+        );
+      }
+    } else {
+      checks.push({ id: "coverage.diff", result: "skipped", summary: "opted out in the recipe (coverage: false)" });
+    }
+
+    // 6. Holdout tests (never seen by Implement).
+    if (input.holdout) {
+      for (const t of input.holdout.report.tests) {
+        const src = join(input.holdout.dir, t.file);
+        if (existsSync(src)) {
+          mkdirSync(dirname(join(headDir, t.file)), { recursive: true });
+          cpSync(src, join(headDir, t.file));
+        }
+      }
+      const acs = [...new Set(input.holdout.report.tests.map((t) => t.ac))].filter((a) => input.acIds.includes(a));
+      for (const ac of acs) {
+        const verification = scoped.find((a) => a.id === ac)?.verification ?? "automated-test";
+        const cmd = selectCommand(recipe, verification === "e2e" ? "e2e" : "automated-test", ac)!;
+        const r = await run(cmd, headDir, timeout);
+        checks.push(
+          r.code === 0 && !r.timedOut
+            ? { id: `holdout.${ac}`, result: "pass", summary: "holdout tests pass" }
+            : failCheck(`holdout.${ac}`, "holdout tests (written independently from the spec) fail", `${r.stdout}\n${r.stderr}`, cmd),
+        );
+      }
+    }
+    return report(checks);
+  } finally {
+    await dropWorktree(input.repo, headDir);
+  }
+}
+
+/** Basics only, in a clean worktree of `sha` (merge queue batches). */
+export async function runCleanBasics(repo: string, sha: string, scratch: string, run: ShellRun = hostShellRun): Promise<VerifyReport> {
+  const dir = join(scratch, "batch");
+  await cleanWorktree(repo, dir, sha);
+  try {
+    const loaded = loadRecipe(dir);
+    if (!loaded.ok) return report(loaded.errors.map((e) => ({ id: "recipe", result: "misconfigured", summary: e })));
+    return report(await runBasics(dir, loaded.recipe, run));
+  } finally {
+    await dropWorktree(repo, dir);
+  }
 }

@@ -1,0 +1,248 @@
+import type { Project } from "../config.js";
+import { renderNotice } from "../render.js";
+import { type Job, type JobState, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
+import { Ctx, type EngineDeps } from "./ctx.js";
+import { handleChangeRequest, handleTicketComments } from "./human.js";
+import { mergeQueuePass } from "./merge-queue.js";
+import { STATIONS } from "./stations.js";
+
+export type { EngineDeps } from "./ctx.js";
+
+/** Later stages first: finishing work beats starting work. Repairs jump the queue. */
+const STAGE_PRIORITY: Partial<Record<JobState, number>> = {
+  shipping: 0,
+  reviewing: 1,
+  verifying: 2,
+  implementing: 3,
+  planning: 4,
+  reproducing: 5,
+  grilling: 6,
+};
+
+const HELD_QUEUE = "held: review queue full";
+
+export function priority(job: Job): number {
+  const stage = STAGE_PRIORITY[job.state] ?? 9;
+  return job.repair_attempts > 0 ? stage - 10 : stage;
+}
+
+/**
+ * The job state machine and scheduler (ADR-0008, ADR-0014). Each tick: intake, human input for
+ * waiting jobs, then at most one station run per runnable job, in parallel within the global
+ * and per-project caps, then a merge-queue pass per project.
+ */
+export class Engine {
+  readonly ctx: Ctx;
+  private readonly ignoredTriggers = new Set<string>();
+  private readonly running = new Map<string, number>();
+  private readonly stalled = new Set<string>();
+
+  constructor(readonly deps: EngineDeps) {
+    this.ctx = new Ctx(deps);
+  }
+
+  private get log() {
+    return this.ctx.log;
+  }
+
+  /** Returns how many jobs made progress. */
+  async tick(): Promise<number> {
+    let progress = 0;
+    const { config, store } = this.deps;
+    for (const project of config.projects) {
+      try {
+        progress += await this.intake(project);
+      } catch (e) {
+        this.log(`[${project.id}] intake failed: ${(e as Error).message}`);
+      }
+    }
+
+    // Human input first: cheap, and it unblocks work.
+    for (const job of await store.listJobs({ activeOnly: true })) {
+      if (!WAITING_STATES.includes(job.state) || job.state === "queued_for_merge" || this.running.has(job.id)) continue;
+      if (await this.guard(job, () => (job.state === "in_review" ? handleChangeRequest(this.ctx, job) : handleTicketComments(this.ctx, job)))) progress++;
+    }
+
+    // Station runs, scheduled within caps.
+    const runnable = await this.runnable();
+    progress += (await Promise.all(runnable.map((job) => this.runStation(job)))).filter(Boolean).length;
+
+    for (const project of config.projects) {
+      try {
+        progress += await mergeQueuePass(this.ctx, project);
+      } catch (e) {
+        this.log(`[${project.id}] merge queue failed: ${(e as Error).message}`);
+      }
+    }
+    await this.watchdog();
+    return progress;
+  }
+
+  /** Tick until nothing moves (used by `run --once` and tests). */
+  async runUntilIdle(maxTicks = 100): Promise<number> {
+    for (let i = 1; i <= maxTicks; i++) {
+      if ((await this.tick()) === 0) return i;
+    }
+    return maxTicks;
+  }
+
+  // ── scheduling ─────────────────────────────────────────────────────────────
+
+  async runnable(): Promise<Job[]> {
+    const { config, store } = this.deps;
+    const all = await store.listJobs({ activeOnly: true });
+    const byId = new Map((await store.listJobs()).map((j) => [j.id, j]));
+    const candidates = all
+      .filter((j) => STATIONS[j.state] && !this.running.has(j.id))
+      .filter((j) => j.depends_on.every((d) => byId.get(d)?.state === "merged"))
+      .sort((a, b) => priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
+    const perProject = new Map<string, number>();
+    for (const id of this.running.keys()) {
+      const p = byId.get(id)?.project_id;
+      if (p) perProject.set(p, (perProject.get(p) ?? 0) + 1);
+    }
+    let global = this.running.size;
+    const picked: Job[] = [];
+    // Review-queue cap: change requests waiting for humans, plus work already past its first
+    // Implement run, count against the cap; new implementation work waits.
+    const inFlight = new Map<string, number>();
+    for (const j of all) {
+      const past = ["in_review", "shipping", "reviewing", "verifying"].includes(j.state) || (j.state === "implementing" && j.implement_runs > 0);
+      if (past) inFlight.set(j.project_id, (inFlight.get(j.project_id) ?? 0) + 1);
+    }
+    for (const job of candidates) {
+      if (global >= config.max_concurrent_jobs) break;
+      const project = this.ctx.project(job);
+      const n = perProject.get(project.id) ?? 0;
+      if (n >= project.limits.max_concurrent) continue;
+      if (!(await this.withinBudget(project, job))) continue;
+      if (job.state === "implementing" && job.implement_runs === 0) {
+        const busy = inFlight.get(project.id) ?? 0;
+        if (busy >= project.limits.review_queue_cap) {
+          if (job.note !== HELD_QUEUE) {
+            await store.updateJob(job.id, { note: HELD_QUEUE });
+            await this.ctx.event(job, "held", { reason: "review queue full", in_flight: busy });
+          }
+          continue;
+        }
+        inFlight.set(project.id, busy + 1);
+        if (job.note === HELD_QUEUE) await store.updateJob(job.id, { note: null });
+      }
+      picked.push(job);
+      perProject.set(project.id, n + 1);
+      global++;
+    }
+    return picked;
+  }
+
+  /** Budget-aware admission: past the monthly budget, no new work starts; started work finishes. */
+  private async withinBudget(project: Project, job: Job): Promise<boolean> {
+    const budget = project.limits.monthly_budget_usd;
+    if (!budget) return true;
+    const isNew = job.state === "grilling" && job.round === 0 && job.station_attempt === 0;
+    if (!isNew) return true;
+    const month = new Date().toISOString().slice(0, 7);
+    const spent = (await this.deps.store.listJobs({ projectId: project.id }))
+      .filter((j) => j.updated_at.startsWith(month))
+      .reduce((s, j) => s + j.cost_usd, 0);
+    if (spent < budget) return true;
+    if (job.note !== "held: monthly budget reached") {
+      await this.deps.store.updateJob(job.id, { note: "held: monthly budget reached" });
+      await this.ctx.event(job, "held", { reason: "monthly budget reached", spent, budget });
+    }
+    return false;
+  }
+
+  private async runStation(job: Job): Promise<boolean> {
+    const station = STATIONS[job.state]!;
+    this.running.set(job.id, Date.now());
+    try {
+      const moved = await this.guard(job, () => station(this.ctx, job));
+      const after = await this.ctx.reload(job);
+      if (WAITING_STATES.includes(after.state) || TERMINAL_STATES.includes(after.state)) {
+        await this.ctx.release(job.id);
+      }
+      return moved;
+    } finally {
+      this.running.delete(job.id);
+      this.stalled.delete(job.id);
+    }
+  }
+
+  /** Errors escalate the job instead of crashing the loop. */
+  private async guard(job: Job, fn: () => Promise<boolean>): Promise<boolean> {
+    try {
+      return await fn();
+    } catch (e) {
+      const message = (e as Error).message;
+      this.log(`[${job.id}] ${job.state} failed: ${message}`);
+      await this.ctx.event(job, "error", { state: job.state, message });
+      if (WAITING_STATES.includes(job.state)) return false;
+      try {
+        return await this.ctx.escalate(await this.ctx.reload(job), `codeplant hit an error while ${job.state}.`, [message], job.state);
+      } catch (e2) {
+        this.log(`[${job.id}] could not escalate: ${(e2 as Error).message}`);
+        return false;
+      }
+    }
+  }
+
+  /** Stalled-job watchdog: flag station runs past the project's stall limit; reap orphan sandboxes. */
+  private async watchdog(): Promise<void> {
+    const now = Date.now();
+    for (const [id, started] of this.running) {
+      const job = await this.deps.store.getJob(id);
+      if (!job || this.stalled.has(id)) continue;
+      if (now - started > this.ctx.project(job).limits.stall_minutes * 60_000) {
+        this.stalled.add(id);
+        await this.ctx.event(job, "stalled", { state: job.state, minutes: Math.round((now - started) / 60_000) });
+        this.log(`[${id}] stalled in ${job.state}`);
+      }
+    }
+    const active = (await this.deps.store.listJobs({ activeOnly: true })).filter((j) => !WAITING_STATES.includes(j.state)).map((j) => j.id);
+    const owner = (id: string) => id.split("--")[0]!;
+    for (const orphan of await this.ctx.sandbox.orphans(active).catch(() => [] as string[])) {
+      if (active.includes(owner(orphan)) || this.running.has(owner(orphan))) continue;
+      await this.ctx.sandbox.release(orphan).catch(() => {});
+    }
+  }
+
+  // ── intake ─────────────────────────────────────────────────────────────────
+
+  private async intake(project: Project): Promise<number> {
+    const forge = this.deps.forge(project);
+    let created = 0;
+    for (const t of await forge.findTriggeredTickets(project.trigger_label)) {
+      if (await this.intakeTicket(project, t.number, t.triggeredBy)) created++;
+    }
+    return created;
+  }
+
+  /** Start a job for a ticket (label or `/codeplant` comment). Returns the job if one was created. */
+  async intakeTicket(project: Project, ticketNumber: number, triggeredBy: string | null): Promise<Job | null> {
+    const { store } = this.deps;
+    const forge = this.deps.forge(project);
+    if (await store.findJobByTicket(project.id, ticketNumber)) return null;
+    const key = `${project.id}#${ticketNumber}`;
+    if (!triggeredBy || !project.trigger_allowlist.includes(triggeredBy)) {
+      if (!this.ignoredTriggers.has(key)) {
+        this.ignoredTriggers.add(key);
+        this.log(`[${project.id}] ignoring #${ticketNumber}: triggered by ${triggeredBy ?? "unknown"}, who is not on the trigger allowlist`);
+      }
+      return null;
+    }
+    const ticket = await forge.getTicket(ticketNumber);
+    const excluded = ticket.labels.filter((l) => project.triage.exclude_labels.includes(l));
+    if (excluded.length) {
+      if (!this.ignoredTriggers.has(key)) {
+        this.ignoredTriggers.add(key);
+        await forge.postComment(ticketNumber, renderNotice(`codeplant: not starting, because this ticket is labelled ${excluded.map((l) => `\`${l}\``).join(", ")}.`));
+      }
+      return null;
+    }
+    const job = await store.createJob(project.id, ticketNumber);
+    await this.ctx.event(job, "intake", { ticket: forge.ticketRef(ticketNumber), triggeredBy });
+    this.log(`[${job.id}] intake from ${forge.ticketRef(ticketNumber)}`);
+    return job;
+  }
+}

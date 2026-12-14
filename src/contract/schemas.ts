@@ -122,7 +122,7 @@ export type ImplementReport = z.infer<typeof ImplementReportSchema>;
 /** Produced by codeplant itself (never by an agent); consumed by repair runs. */
 export interface VerifyCheck {
   id: string;
-  result: "pass" | "fail" | "skipped" | "misconfigured";
+  result: "pass" | "fail" | "skipped" | "misconfigured" | "flag";
   summary: string;
   command?: string;
   durationMs?: number;
@@ -136,3 +136,67 @@ export interface VerifyReport {
   checks: VerifyCheck[];
   signature?: string;
 }
+
+/** Grill may decline a ticket that does not fit the factory (triage). */
+export const DeclineSchema = z.object({
+  contract,
+  reasons: z.array(text).min(1),
+});
+export type Decline = z.infer<typeof DeclineSchema>;
+
+/** Reproduce output (bugs). */
+export const ReproSchema = z
+  .object({
+    contract,
+    mode: z.enum(["automated", "manual"]),
+    ac: acId,
+    test: z.object({ file: text, name: text, expected_failure: text }).optional(),
+    manual: z.object({ steps: z.array(text).min(1), hypothesis: text }).optional(),
+  })
+  .superRefine((r, ctx) => {
+    if (r.mode === "automated" && !r.test) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["test"], message: "automated repro needs test" });
+    if (r.mode === "manual" && !r.manual) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["manual"], message: "manual repro needs manual" });
+    if (r.test && !r.test.name.includes(r.ac)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["test", "name"], message: `test name must contain ${r.ac}` });
+    }
+  });
+export type Repro = z.infer<typeof ReproSchema>;
+
+/** Holdout tests, written from the approved spec and plan only; Implement never sees them. */
+export const HoldoutSchema = z.object({
+  contract,
+  tests: z
+    .array(z.object({ ac: acId, file: text, name: text }))
+    .min(1)
+    .superRefine((tests, ctx) => {
+      for (const [i, t] of tests.entries()) {
+        if (!t.name.includes(t.ac)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [i, "name"], message: `must contain ${t.ac}` });
+      }
+    }),
+});
+export type Holdout = z.infer<typeof HoldoutSchema>;
+
+export const ReviewFindingSchema = z.object({
+  id: z.string(),
+  severity: z.enum(["blocking", "should-fix", "nit"]),
+  file: z.string().default(""),
+  line: z.number().int().nonnegative().default(0),
+  ref: z.string().default(""),
+  summary: text,
+  suggestion: z.string().default(""),
+});
+export type ReviewFinding = z.infer<typeof ReviewFindingSchema>;
+
+export const ReviewFindingsSchema = z.object({
+  contract,
+  lens: z.enum(["spec", "standards", "security"]),
+  findings: z.array(ReviewFindingSchema).default([]),
+});
+export type ReviewFindings = z.infer<typeof ReviewFindingsSchema>;
+
+/** `codeplant init` output: recipe and knowledge drafts for a human to review. */
+export const InitReportSchema = z.object({
+  contract,
+  summary: text,
+  imported: z.array(z.string()).default([]),
+});

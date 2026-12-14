@@ -1,0 +1,446 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { dirname, extname, join, normalize, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseCommands } from "../commands.js";
+import type { Config, Project } from "../config.js";
+import type { Engine } from "../engine/engine.js";
+import type { ForgeEvent } from "../forge/types.js";
+import { webhookParser } from "../forge/webhooks.js";
+import { buildLedger } from "../ledger.js";
+import type { SecretProvider } from "../secrets.js";
+import { type Job, type JobEvent, type JobState, type JobStore, TERMINAL_STATES } from "../store/types.js";
+import { localAdmin, type Me, newState, oauthProvider, roleOf, Sessions } from "./auth.js";
+
+export interface ServeOptions {
+  config: Config;
+  store: JobStore;
+  engine: Engine;
+  secrets: SecretProvider;
+  /** Directory of the built dashboard (defaults to <package>/dashboard/dist). */
+  dashboardDir?: string;
+  log?: (m: string) => void;
+}
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+};
+
+const STATION_STATES: Record<string, JobState[]> = {
+  grill: ["grilling"],
+  reproduce: ["reproducing"],
+  plan: ["planning"],
+  implement: ["implementing"],
+  verify: ["verifying"],
+  review: ["reviewing"],
+  ship: ["shipping"],
+  merge_queue: ["queued_for_merge"],
+};
+
+const REPLAY: Record<string, JobState> = { plan: "planning", implement: "implementing", verify: "verifying", review: "reviewing" };
+
+export function summary(j: Job) {
+  return {
+    id: j.id,
+    project_id: j.project_id,
+    ticket_number: j.ticket_number,
+    state: j.state,
+    work_type: j.work_type,
+    parent_job_id: j.parent_job_id,
+    repair_attempts: j.repair_attempts,
+    cost_usd: j.cost_usd,
+    cr_url: j.cr_url,
+    escalation_reason: j.escalation_reason,
+    created_at: j.created_at,
+    updated_at: j.updated_at,
+  };
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * `codeplant serve` (ADR-0006, ADR-0017): forge webhooks wake the engine, the API and SSE
+ * stream feed the dashboard, and OAuth sessions scope what each user can see.
+ */
+export class CodeplantServer {
+  private server: Server | null = null;
+  private readonly clients = new Set<{ res: ServerResponse; projects: string[] }>();
+  private lastSeq = 0;
+  private sessions: Sessions | null = null;
+  private oauth: ReturnType<typeof oauthProvider> = null;
+  private readonly pendingStates = new Map<string, number>();
+  private wakeTimer: NodeJS.Timeout | null = null;
+  private pollTimer: NodeJS.Timeout | null = null;
+  private ticking = false;
+  private tickAgain = false;
+  private pingTimer: NodeJS.Timeout | null = null;
+  private stopped = false;
+  private readonly log: (m: string) => void;
+
+  constructor(private readonly opts: ServeOptions) {
+    this.log = opts.log ?? (() => {});
+  }
+
+  get config(): Config {
+    return this.opts.config;
+  }
+
+  async start(port = this.config.server.port, host = this.config.server.host): Promise<{ port: number }> {
+    const s = this.config.server;
+    if (s.oauth) {
+      const clientSecret = await this.opts.secrets.get(null, s.oauth.client_secret_secret);
+      const sessionSecret = await this.opts.secrets.get(null, s.session_secret_secret);
+      if (!clientSecret || !sessionSecret) throw new Error(`OAuth is configured: store the "${s.oauth.client_secret_secret}" and "${s.session_secret_secret}" secrets`);
+      this.sessions = new Sessions(sessionSecret);
+      this.oauth = oauthProvider(this.config, clientSecret);
+    }
+    const last = await this.opts.store.listAllEvents({ afterSeq: 0, limit: 1_000_000 });
+    this.lastSeq = last.length ? last[last.length - 1]!.seq : 0;
+    this.server = createServer((req, res) => {
+      this.handle(req, res).catch((e: unknown) => {
+        const status = e instanceof HttpError ? e.status : 500;
+        if (status === 500) this.log(`server error: ${(e as Error).stack ?? e}`);
+        if (!res.headersSent) this.json(res, status, { error: (e as Error).message });
+        else res.end();
+      });
+    });
+    await new Promise<void>((ok) => this.server!.listen(port, host, ok));
+    const addr = this.server.address();
+    const actual = typeof addr === "object" && addr ? addr.port : port;
+    this.pingTimer = setInterval(() => this.broadcastRaw("event: ping\ndata: {}\n\n"), 25_000);
+    this.schedulePoll();
+    this.wake();
+    this.log(`codeplant serve: http://${host}:${actual}`);
+    return { port: actual };
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    for (const t of [this.wakeTimer, this.pollTimer]) if (t) clearTimeout(t);
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    for (const c of this.clients) c.res.end();
+    this.clients.clear();
+    while (this.ticking) await new Promise((r) => setTimeout(r, 50));
+    await new Promise<void>((ok) => (this.server ? this.server.close(() => ok()) : ok()));
+  }
+
+  // ── engine loop ────────────────────────────────────────────────────────────
+
+  /** Run the engine soon (webhooks call this); ticks never overlap. */
+  wake(delayMs = 200): void {
+    if (this.stopped) return;
+    if (this.wakeTimer) return;
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = null;
+      void this.runTicks();
+    }, delayMs);
+  }
+
+  private schedulePoll(): void {
+    if (this.stopped) return;
+    // Webhooks are the primary signal; polling is the fallback (missed deliveries, no webhook).
+    this.pollTimer = setTimeout(() => {
+      this.wake(0);
+      this.schedulePoll();
+    }, this.config.poll_interval_seconds * 1000);
+  }
+
+  private async runTicks(): Promise<void> {
+    if (this.ticking) {
+      this.tickAgain = true;
+      return;
+    }
+    this.ticking = true;
+    try {
+      do {
+        this.tickAgain = false;
+        const moved = await this.opts.engine.runUntilIdle(50);
+        void moved;
+      } while (this.tickAgain && !this.stopped);
+    } catch (e) {
+      this.log(`engine tick failed: ${(e as Error).message}`);
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  /** Engine onEvent hook: push new events to SSE clients. */
+  async publish(): Promise<void> {
+    const events = await this.opts.store.listAllEvents({ afterSeq: this.lastSeq, limit: 5000 });
+    for (const e of events) {
+      this.lastSeq = Math.max(this.lastSeq, e.seq);
+      const job = await this.opts.store.getJob(e.job_id);
+      const data = `event: job_event\nid: ${e.seq}\ndata: ${JSON.stringify({ event: e, job: job ? summary(job) : null })}\n\n`;
+      for (const c of this.clients) if (c.projects.includes(e.project_id)) c.res.write(data);
+    }
+  }
+
+  private broadcastRaw(text: string): void {
+    for (const c of this.clients) c.res.write(text);
+  }
+
+  // ── routing ────────────────────────────────────────────────────────────────
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const path = url.pathname;
+    if (path === "/healthz") return this.json(res, 200, { ok: true });
+    const hook = /^\/webhooks\/([a-z0-9-]+)$/.exec(path);
+    if (hook && req.method === "POST") return this.webhook(req, res, hook[1]!);
+    if (path.startsWith("/auth/")) return this.auth(req, res, url);
+    if (path.startsWith("/api/")) {
+      const me = this.me(req);
+      if (!me) return this.json(res, 401, { error: "unauthenticated" });
+      return this.api(req, res, url, me);
+    }
+    return this.static(res, path);
+  }
+
+  private me(req: IncomingMessage): Me | null {
+    if (!this.sessions) {
+      // No OAuth: loopback only, everyone is admin (local dashboard).
+      const ip = req.socket.remoteAddress ?? "";
+      return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1" ? localAdmin(this.config) : null;
+    }
+    const s = this.sessions.read(req.headers.cookie);
+    return s ? roleOf(this.config, s.login, s.projects) : null;
+  }
+
+  private async auth(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const base = this.config.server.base_url ?? `http://${req.headers.host}`;
+    const redirect = `${base}/auth/callback`;
+    if (url.pathname === "/auth/logout") {
+      res.writeHead(302, { "set-cookie": this.sessions?.clear() ?? "", location: "/" });
+      return void res.end();
+    }
+    if (!this.oauth || !this.sessions) return this.json(res, 404, { error: "OAuth is not configured; the dashboard is local-only" });
+    if (url.pathname === "/auth/login") {
+      const state = newState();
+      this.pendingStates.set(state, Date.now());
+      for (const [k, t] of this.pendingStates) if (Date.now() - t > 600_000) this.pendingStates.delete(k);
+      res.writeHead(302, { location: this.oauth.authorizeUrl(state, redirect) });
+      return void res.end();
+    }
+    if (url.pathname === "/auth/callback") {
+      const state = url.searchParams.get("state") ?? "";
+      const code = url.searchParams.get("code") ?? "";
+      if (!this.pendingStates.delete(state) || !code) throw new HttpError(400, "invalid OAuth state");
+      const user = await this.oauth.complete(code, redirect);
+      const visible: string[] = [];
+      for (const p of this.config.projects) if (await user.canRead(p.repo)) visible.push(p.id);
+      const cookie = this.sessions.cookie(this.sessions.issue(user.login, visible), base.startsWith("https://"));
+      res.writeHead(302, { "set-cookie": cookie, location: "/" });
+      return void res.end();
+    }
+    throw new HttpError(404, "not found");
+  }
+
+  private async webhook(req: IncomingMessage, res: ServerResponse, projectId: string): Promise<void> {
+    const project = this.config.projects.find((p) => p.id === projectId);
+    if (!project) throw new HttpError(404, "unknown project");
+    const raw = await readBody(req, 5_000_000);
+    const secret = await this.opts.secrets.get(project.id, project.webhook_secret);
+    if (!secret) throw new HttpError(503, "webhook secret not configured");
+    const parser = webhookParser(project.forge);
+    const headers = req.headers as Record<string, string | undefined>;
+    if (!parser.verify(headers, raw, secret)) throw new HttpError(401, "bad signature");
+    const events = parser.parse(headers, raw);
+    for (const e of events) await this.onForgeEvent(project, e);
+    this.json(res, 202, { accepted: events.length });
+  }
+
+  async onForgeEvent(project: Project, e: ForgeEvent): Promise<void> {
+    if (e.kind === "ticket_labeled" && e.label === project.trigger_label) {
+      await this.opts.engine.intakeTicket(project, e.ticket, e.actor);
+    } else if (e.kind === "ticket_comment" && parseCommands(e.comment.body).some((c) => c.name === "codeplant")) {
+      await this.opts.engine.intakeTicket(project, e.ticket, e.comment.author);
+    }
+    if (e.kind !== "ping") this.wake();
+  }
+
+  private async api(req: IncomingMessage, res: ServerResponse, url: URL, me: Me): Promise<void> {
+    const { store } = this.opts;
+    const path = url.pathname;
+    const canSee = (projectId: string) => me.projects.includes(projectId);
+    const job = async (id: string) => {
+      const j = await store.getJob(id);
+      if (!j || !canSee(j.project_id)) throw new HttpError(404, "no such job");
+      return j;
+    };
+    let m: RegExpExecArray | null;
+
+    if (req.method === "GET") {
+      if (path === "/api/me") return this.json(res, 200, { login: me.login, role: me.role, operatorOf: me.operatorOf });
+      if (path === "/api/projects") {
+        return this.json(res, 200, this.config.projects.filter((p) => canSee(p.id)).map((p) => ({ id: p.id, repo: p.repo, forge: p.forge })));
+      }
+      if (path === "/api/jobs") {
+        const project = url.searchParams.get("project") ?? undefined;
+        const jobs = await store.listJobs({ projectId: project, activeOnly: url.searchParams.get("all") !== "1" });
+        return this.json(res, 200, jobs.filter((j) => canSee(j.project_id)).map(summary));
+      }
+      if ((m = /^\/api\/jobs\/([^/]+)$/.exec(path))) {
+        const j = await job(decodeURIComponent(m[1]!));
+        return this.json(res, 200, { job: j, events: await store.listEvents(j.id), runs: this.runs(j.id) });
+      }
+      if ((m = /^\/api\/jobs\/([^/]+)\/runs\/([^/]+)\/(.+)$/.exec(path))) {
+        const j = await job(decodeURIComponent(m[1]!));
+        const runsDir = join(this.config.data_dir, "jobs", j.id, "runs");
+        const file = resolve(runsDir, decodeURIComponent(m[2]!), decodeURIComponent(m[3]!));
+        if (!file.startsWith(runsDir + sep) || !existsSync(file) || !statSync(file).isFile()) throw new HttpError(404, "no such file");
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+        return void res.end(readFileSync(file));
+      }
+      if (path === "/api/events") {
+        const after = Number(url.searchParams.get("after") ?? 0);
+        const limit = Math.min(Number(url.searchParams.get("limit") ?? 500), 5000);
+        const events = await store.listAllEvents({ afterSeq: after, limit, projectIds: me.projects });
+        return this.json(res, 200, events);
+      }
+      if (path === "/api/stream") return this.stream(req, res, me);
+      if (path === "/api/ledger") {
+        const pid = url.searchParams.get("project") ?? this.config.projects.find((p) => canSee(p.id))?.id;
+        if (!pid || !canSee(pid)) throw new HttpError(404, "no such project");
+        const l = buildLedger(await store.listBaseline(pid), await store.listAttributions(pid), await store.listJobs({ projectId: pid }));
+        return this.json(res, 200, {
+          project_id: pid,
+          groups: l.groups.map((g) => ({
+            group: g.group,
+            merged: g.merged,
+            reverted: g.reverted,
+            defects: g.defects,
+            revertRate: g.merged ? g.reverted / g.merged : 0,
+            defectRate: g.merged ? g.defects / g.merged : 0,
+          })),
+          causes: Object.entries(l.causes).map(([cause, count]) => ({ cause, count })),
+          leading: { acceptancePassRate: null, avgReviewRounds: null },
+          factory: l.factory,
+        });
+      }
+      if (path === "/api/stations") return this.json(res, 200, await this.stationStats(me));
+    }
+
+    if (req.method === "POST") {
+      if ((m = /^\/api\/jobs\/([^/]+)\/(cancel|replay)$/.exec(path))) {
+        const j = await job(decodeURIComponent(m[1]!));
+        if (me.role !== "admin" && !me.operatorOf.includes(j.project_id)) throw new HttpError(403, "operators only");
+        if (TERMINAL_STATES.includes(j.state)) throw new HttpError(409, `job is ${j.state}`);
+        if (m[2] === "cancel") {
+          await this.opts.engine.ctx.transition(j, "abandoned", { note: `cancelled from the dashboard by ${me.login}` });
+          await this.opts.engine.ctx.event(j, "command", { author: me.login, command: "cancel" });
+        } else {
+          const body = JSON.parse((await readBody(req, 10_000)) || "{}") as { from?: string };
+          const to = REPLAY[body.from ?? ""];
+          if (!to) throw new HttpError(400, `from must be one of ${Object.keys(REPLAY).join(", ")}`);
+          if (!j.approved_spec_hash) throw new HttpError(409, "the spec is not approved yet");
+          await this.opts.engine.ctx.event(j, "command", { author: me.login, command: "replay", from: body.from });
+          await this.opts.engine.ctx.transition(j, to, { station_attempt: 0, repair_attempts: 0, last_failure_signature: null, escalation_reason: null, note: null });
+        }
+        await this.publish();
+        this.wake();
+        return this.json(res, 200, { ok: true });
+      }
+    }
+    throw new HttpError(404, "not found");
+  }
+
+  private runs(jobId: string): { run: string; station: string; files: string[] }[] {
+    const dir = join(this.config.data_dir, "jobs", jobId, "runs");
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir)
+      .sort()
+      .map((run) => ({ run, station: run.replace(/^\d+-/, ""), files: listFiles(join(dir, run)) }));
+  }
+
+  private async stationStats(me: Me) {
+    const { store } = this.opts;
+    const jobs = (await store.listJobs({ activeOnly: true })).filter((j) => me.projects.includes(j.project_id));
+    const events = await store.listAllEvents({ afterSeq: 0, limit: 1_000_000, projectIds: me.projects });
+    return Object.entries(STATION_STATES).map(([station, states]) => {
+      const runs = events.filter((e) => e.type === "agent_run" && e.data.station === station);
+      const rejected = events.filter((e) => e.type === "output_rejected" && e.data.station === station).length;
+      const working = jobs.filter((j) => states.includes(j.state)).length;
+      return {
+        station,
+        queued: station === "merge_queue" ? working : 0,
+        active: station === "merge_queue" ? 0 : working,
+        avgDurationMs: runs.length ? runs.reduce((s, e) => s + Number(e.data.durationMs ?? 0), 0) / runs.length : 0,
+        retryRate: runs.length ? rejected / runs.length : 0,
+        costUsd: runs.reduce((s, e) => s + Number(e.data.costUsd ?? 0), 0),
+      };
+    });
+  }
+
+  private async stream(req: IncomingMessage, res: ServerResponse, me: Me): Promise<void> {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+    res.write(`event: hello\ndata: ${JSON.stringify({ lastSeq: this.lastSeq })}\n\n`);
+    const from = Number(req.headers["last-event-id"] ?? NaN);
+    if (Number.isFinite(from)) {
+      const missed: JobEvent[] = await this.opts.store.listAllEvents({ afterSeq: from, limit: 5000, projectIds: me.projects });
+      for (const e of missed.filter((x) => x.seq <= this.lastSeq)) {
+        const job = await this.opts.store.getJob(e.job_id);
+        res.write(`event: job_event\nid: ${e.seq}\ndata: ${JSON.stringify({ event: e, job: job ? summary(job) : null })}\n\n`);
+      }
+    }
+    const client = { res, projects: me.projects };
+    this.clients.add(client);
+    req.on("close", () => this.clients.delete(client));
+  }
+
+  private static(res: ServerResponse, path: string): void {
+    const root = this.opts.dashboardDir ?? join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dashboard", "dist");
+    if (!existsSync(root)) {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      return void res.end("codeplant server is running. The dashboard is not built (pnpm --filter dashboard build).");
+    }
+    const rel = normalize(decodeURIComponent(path)).replace(/^([/\\])+/, "");
+    let file = resolve(root, rel);
+    if (!file.startsWith(resolve(root))) throw new HttpError(404, "not found");
+    if (!existsSync(file) || !statSync(file).isFile()) file = join(root, "index.html"); // SPA fallback
+    res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream" });
+    res.end(readFileSync(file));
+  }
+
+  private json(res: ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  }
+}
+
+function listFiles(dir: string, prefix = ""): string[] {
+  const out: string[] = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) out.push(...listFiles(join(dir, e.name), `${prefix}${e.name}/`));
+    else out.push(`${prefix}${e.name}`);
+  }
+  return out.sort();
+}
+
+function readBody(req: IncomingMessage, max: number): Promise<string> {
+  return new Promise((ok, fail) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > max) {
+        fail(new HttpError(413, "body too large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => ok(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", fail);
+  });
+}

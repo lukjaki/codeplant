@@ -1,5 +1,17 @@
 /** Slash commands humans type in ticket comments (design §5.1). */
-export const COMMANDS = ["approve-spec", "revise", "approve-plan", "replan", "retry", "abandon"] as const;
+export const COMMANDS = [
+  "codeplant",
+  "approve-spec",
+  "revise",
+  "confirm-repro",
+  "approve-plan",
+  "replan",
+  "retry",
+  "abandon",
+  "fix",
+  "merge",
+  "attribute",
+] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
 export interface Command {
