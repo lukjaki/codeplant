@@ -1,0 +1,222 @@
+# codeplant artifact contract (draft v0.1)
+
+Status: **draft**. This document is meant to be published as an open, language-neutral spec, so other agents and factories can implement it.
+
+The contract defines how an orchestrator (codeplant) asks a coding agent to do one station's work, and what the agent must hand back. **Files are the interface.** Agent memory, chat transcripts and claims in the agent's own output have no standing.
+
+## 1. Principles
+
+1. **Files are the interface.** Inputs go in a known directory, and outputs come back in another. Nothing else carries meaning.
+2. **The orchestrator validates everything.** Outputs are checked against schemas, and code changes are checked by deterministic gates. An agent's report of success is never trusted.
+3. **Untrusted content is data.** Anything that came from outside the orchestrator (ticket text, comments, repo files) is marked as data in the brief.
+4. **Agents are interchangeable.** Any agent that can run headlessly in a directory, follow a brief and write files can take part.
+5. **Stations are restartable.** A run is fully determined by its inputs, so a failed run is re-run from the same inputs rather than resumed from memory.
+
+## 2. Workspace layout
+
+The orchestrator prepares the workspace, a git checkout of the job branch, before each run:
+
+```
+<workspace>/
+  .codeplant/
+    in/
+      brief.md            # the task: instructions + inlined skill + references to inputs
+      spec.md             # approved spec (stations after Grill)
+      plan.md             # approved plan (Implement and later)
+      verify-report.json  # previous Verify failure (repair runs)
+      review-findings.json# blocking findings to address (repair runs)
+      untrusted/          # ticket, comments, attachments; data only
+      knowledge/          # snapshot of repo knowledge
+    out/                  # empty at start; the agent writes outputs here
+    recipe.yml            # read-only for agents
+  <repo files…>
+```
+
+- `.codeplant/in/` and `recipe.yml` are **read-only** for the agent. Changing them is a guardrail violation.
+- The agent writes station outputs **only** to `.codeplant/out/`. The Implement station may also change repo files.
+- Untrusted material appears only under `in/untrusted/`, or inline in `brief.md` inside data fences:
+
+```
+<untrusted source="ticket#123 body" author="alice">
+…content…
+</untrusted>
+```
+
+## 3. The brief
+
+`brief.md` always has these sections, in this order:
+
+1. `# Station: <name>`, plus the job ID and attempt number
+2. `## Role and limits`: what this station may and may not do (read-only, no network beyond the allowlist, no changes to protected paths, …)
+3. `## Skill`: the inlined skill text (e.g. `grilling`, `tdd`)
+4. `## Inputs`: a list of input files with one-line descriptions
+5. `## Required outputs`: each file the agent must write to `out/`, with its schema reference
+6. `## Done when`: how completion is judged. Always ends with: *"Your outputs will be validated; claims of success are not accepted as evidence."*
+
+## 4. Run protocol
+
+1. The orchestrator prepares the workspace and the brief, then starts the agent through a **driver**:
+   - **CLI driver:** a non-interactive invocation, e.g. `<agent> -p "$(cat .codeplant/in/brief.md)" --cwd <workspace> …`
+   - **ACP driver:** a session over the Agent Client Protocol, with the brief as the first prompt.
+2. The agent works until it exits or the station budget (wall time, cost, turns) runs out. Running out of budget ends the run with outcome `budget_exhausted`.
+3. The agent's exit code and stdout are logged but **carry no meaning** beyond "the process ended".
+4. The orchestrator validates `out/`:
+   - required files are present
+   - each file is valid against its schema
+   - IDs referenced in it exist (AC IDs, convention IDs, file paths)
+5. Outcome: `valid` → hand to the next gate | `invalid` → retry within the station's limit, then escalate | `budget_exhausted` → escalate.
+6. The orchestrator commits the station's outputs (and code, for Implement) to the job branch: **one commit per station run**.
+
+## 5. Outputs per station
+
+All JSON outputs include `"contract": "codeplant/0.1"`. Markdown outputs carry the same as `contract:` in their YAML frontmatter.
+
+### 5.1 Grill → `out/round.md` *or* `out/spec.md`
+
+A Grill run produces exactly one of these.
+
+**`round.md`** (the next grilling round, which the orchestrator posts as a comment):
+```yaml
+---
+contract: codeplant/0.1
+round: 2
+self_answered:            # facts the agent settled itself, shown for transparency
+  - q: "Which ORM is used?"
+    a: "Prisma (prisma/schema.prisma)"
+questions:
+  - id: Q1
+    title: "Empty state"
+    body: "What should the list show when there are no orders? …"
+    recommended: "Show an empty-state message with a 'Create order' button."
+---
+```
+
+**`spec.md`** (written once the design tree has no open questions):
+```yaml
+---
+contract: codeplant/0.1
+ticket: "github:org/repo#123"
+work_type: feature | bug
+intent: "One-paragraph statement of the goal."
+in_scope: [ "…" ]
+out_of_scope: [ "…" ]
+decisions:
+  - id: D1
+    question: "…"
+    answer: "…"
+    rationale: "…"
+acceptance_criteria:
+  - id: AC-1
+    given: "…"
+    when: "…"
+    then: "…"
+    verification: automated-test | e2e | manual-check | review-only
+repro:                     # bug only
+  steps: [ "…" ]
+  expected: "…"
+  actual: "…"
+---
+<free-form notes for humans>
+```
+
+### 5.2 Reproduce → `out/repro.json`
+```json
+{
+  "contract": "codeplant/0.1",
+  "mode": "automated | manual",
+  "ac": "AC-1",
+  "test": { "file": "src/orders/__tests__/total.test.ts", "name": "AC-1 total excludes cancelled lines", "expected_failure": "Expected 40, received 55" },
+  "manual": { "steps": ["…"], "hypothesis": "…" }
+}
+```
+For `automated`, the orchestrator runs the test on the base commit and checks that it fails with an error matching `expected_failure`.
+
+### 5.3 Plan → `out/plan.md`
+```yaml
+---
+contract: codeplant/0.1
+approach: "…"
+steps:
+  - id: S1
+    description: "…"
+    files: [ "src/orders/list.tsx", "+src/orders/empty-state.tsx" ]   # "+" marks a new file
+    covers: [ "AC-1", "AC-2" ]
+    tests: [ "src/orders/__tests__/list.test.tsx" ]
+risks: [ "…" ]
+assumptions: [ ]           # any entry here triggers a human gate
+size: { files: 4, est_lines: 180 }
+split: [ ]                 # optional: groups of AC IDs, one change request each, with depends_on
+---
+```
+
+### 5.4 Implement → repo changes + `out/implement.json`
+```json
+{
+  "contract": "codeplant/0.1",
+  "steps_done": ["S1", "S2"],
+  "tests": [ { "ac": "AC-1", "file": "…", "name": "AC-1 …" } ],
+  "notes": "Anything the reviewer should know."
+}
+```
+**Test tagging:** every test that proves an AC includes the AC ID in its name or annotation (`AC-1 …`). The recipe's `test.select` command runs tests by tag.
+
+### 5.5 Verify → `verify-report.json`
+
+Produced by the **orchestrator**, not an agent. It's included here because repair runs consume it.
+```json
+{
+  "contract": "codeplant/0.1",
+  "result": "pass | fail | misconfigured",
+  "checks": [
+    { "id": "basics.test", "result": "fail", "signature": "sha1-of-normalized-failure", "summary": "2 failing", "log_excerpt": "…", "acs": ["AC-2"] }
+  ]
+}
+```
+
+### 5.6 Review → `out/review-findings.json`
+```json
+{
+  "contract": "codeplant/0.1",
+  "lens": "spec | standards | security",
+  "findings": [
+    { "id": "F1", "severity": "blocking | should-fix | nit", "file": "src/orders/list.tsx", "line": 42, "ref": "AC-2 | CONV-7", "summary": "…", "suggestion": "…" }
+  ]
+}
+```
+
+### 5.7 Holdout tests → `out/holdout/`
+
+Written by a separate agent from `spec.md` only. Each test is tagged with an AC ID. The orchestrator stores them **outside** every Implement workspace and injects them only during Verify.
+
+## 6. Recipe (`.codeplant/recipe.yml`)
+
+```yaml
+contract: codeplant/0.1
+image: node:22
+commands:
+  install: pnpm install --frozen-lockfile
+  build: pnpm build
+  typecheck: pnpm tsc --noEmit
+  lint: pnpm eslint .
+  format_check: pnpm prettier --check .
+  test: pnpm vitest run
+  test_select: pnpm vitest run -t "{tag}"      # {tag} → "AC-1"
+  coverage: pnpm vitest run --coverage --reporter=json
+  run: pnpm start                               # optional
+  preview: ./scripts/preview.sh                 # optional
+  e2e: pnpm playwright test --grep "{tag}"      # optional
+coverage_report: coverage/coverage-final.json
+protected_paths: [ "prisma/migrations/**", "src/auth/**", ".github/**" ]
+```
+If a gate needs a command the recipe doesn't define, that gate reports `misconfigured`. **Gates fail closed.**
+
+## 7. Versioning
+
+- `contract: codeplant/<major>.<minor>`. Minor versions only add optional fields. Major versions may break compatibility.
+- Orchestrators reject outputs whose major version they don't support.
+
+## 8. Open questions (for v0.2)
+
+- A standard way for agents to report progress and partial state while running (useful for the live floor). ACP provides some of this.
+- Signed outputs (provenance receipts) for audits.
+- Export to the Spec Kit spec format.
