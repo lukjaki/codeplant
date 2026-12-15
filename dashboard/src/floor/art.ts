@@ -3,39 +3,44 @@ import type { Pt } from "./iso.ts";
 import { isoBox } from "./iso.ts";
 import type { Station } from "../types.ts";
 
-/** Flat palette; original art, drawn with Pixi Graphics only. */
+/**
+ * Night Shift palette (see styles.css tokens). Grey is normal; colour only for abnormal states:
+ * sodium = waiting on a human (P2), alarm = tripped (P1). Working machines glow with a warm lamp, never green.
+ */
 export const COLORS = {
-  background: 0x161a21,
-  floor: 0x1f252e,
-  floorEdge: 0x2a313c,
-  grid: 0x262d38,
-  belt: 0x3b4350,
-  beltSide: 0x2b313b,
-  beltStripe: 0x56606f,
-  bay: 0x2a2620,
-  bayEdge: 0xd9a441,
-  escalated: 0xe5484d,
-  waiting: 0xd9a441,
-  working: 0x46c18b,
-  text: 0xd8dee9,
-  textDim: 0x8a94a6,
-  feature: 0x5b8def,
-  bug: 0xf0883e,
-  unknown: 0x9aa4b2,
+  background: 0x0a0a09, // floor-0
+  floor: 0x121210,
+  floorEdge: 0x24231f,
+  grid: 0x1c1b18,
+  belt: 0x2b2a25,
+  beltSide: 0x1c1b18,
+  beltStripe: 0x4a4842,
+  bay: 0x14120c,
+  bayEdge: 0xf2c14e, // sodium-500
+  escalated: 0xe5484d, // alarm-500
+  waiting: 0xf2c14e, // sodium-500
+  working: 0xf4efe2, // lamp
+  pool: 0xf2c14e,
+  text: 0xe8e3d6, // bone-100
+  textDim: 0x9a968c, // bone-400
+  crate: 0xd9d4c7,
   selection: 0xffffff,
-  badge: 0x0f1218,
+  badge: 0x0e0e0c, // steel-900
+  badgeEdge: 0x3a3933, // steel-500
+  steel: 0x4a4842,
 };
 
+/** Machines are one steel; the line reads by shape and label, not by a rainbow. */
 export const STATION_COLORS: Record<Station, number> = {
-  intake: 0x6c7a91,
-  grill: 0xc8664a,
-  reproduce: 0xb0568f,
-  plan: 0x7a68c8,
-  implement: 0x4f8fc9,
-  verify: 0x3fa58c,
-  review: 0x8fa846,
-  ship: 0xc99a3f,
-  merge_queue: 0x5f8f9f,
+  intake: 0x4a4842,
+  grill: 0x4d4a43,
+  reproduce: 0x48463f,
+  plan: 0x4b4943,
+  implement: 0x4f4c45,
+  verify: 0x4a4842,
+  review: 0x4c4a44,
+  ship: 0x48463f,
+  merge_queue: 0x46443e,
 };
 
 export const STATION_LABELS: Record<Station, string> = {
@@ -94,6 +99,7 @@ export function tileOutline(g: Graphics, x: number, y: number, w: number, d: num
   g.poly(flat(b.top)).stroke({ color, width, alpha });
 }
 
-export function crateColor(workType: "feature" | "bug" | null): number {
-  return workType === "feature" ? COLORS.feature : workType === "bug" ? COLORS.bug : COLORS.unknown;
+/** Crate colour by what it needs: red if tripped, sodium if waiting on a human, bone otherwise. */
+export function crateColor(status: string): number {
+  return status === "escalated" ? COLORS.escalated : status === "waiting" ? COLORS.waiting : COLORS.crate;
 }

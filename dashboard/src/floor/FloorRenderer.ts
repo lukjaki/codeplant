@@ -17,7 +17,8 @@ export interface FloorCallbacks {
 
 const TWEEN_MS = 600;
 const FADE_MS = 600;
-const FONT = "ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif";
+const FONT = "Space Grotesk, ui-sans-serif, system-ui, sans-serif";
+const MONO = "Space Mono, ui-monospace, Menlo, monospace";
 
 interface Tween {
   path: Pt[];
@@ -44,6 +45,7 @@ interface CrateView {
 
 interface MachineView {
   node: Container;
+  pool: Graphics;
   body: Graphics;
   glow: Graphics;
   badge: Container;
@@ -83,6 +85,9 @@ export class FloorRenderer {
   }
 
   async init(host: HTMLElement): Promise<void> {
+    // Pixi bakes text into textures: wait for the web fonts so labels don't render in the fallback face
+    if (typeof document !== "undefined" && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1500))]);
+    if (this.destroyed) return;
     await this.app.init({
       resizeTo: host,
       background: COLORS.background,
@@ -176,13 +181,13 @@ export class FloorRenderer {
     }
     // holding bay
     drawTile(ground, BAY.x, BAY.y, BAY.w, BAY.d, 0.01, COLORS.bay);
-    tileOutline(ground, BAY.x, BAY.y, BAY.w, BAY.d, 0.01, COLORS.bayEdge, 2, 0.8);
+    tileOutline(ground, BAY.x, BAY.y, BAY.w, BAY.d, 0.01, COLORS.bayEdge, 1.5, 0.45);
     // hazard ticks along the bay front edge
     for (let x = BAY.x + 0.5; x < BAY.x + BAY.w; x += 1) {
-      drawTile(ground, x, BAY.y + BAY.d - 0.25, 0.5, 0.25, 0.02, COLORS.bayEdge, 0.6);
+      drawTile(ground, x, BAY.y + BAY.d - 0.25, 0.5, 0.25, 0.02, COLORS.bayEdge, 0.35);
     }
     this.world.addChild(ground);
-    const bayLabel = this.text("HOLDING BAY · waiting on humans", 22, COLORS.bayEdge, true);
+    const bayLabel = this.text("HOLDING BAY · WAITING ON YOU", 20, COLORS.bayEdge, true, MONO);
     const bl = isoToScreen(BAY.x + 0.3, BAY.y + BAY.d + 0.35);
     bayLabel.anchor.set(0, 0);
     bayLabel.position.set(bl.x, bl.y);
@@ -199,7 +204,7 @@ export class FloorRenderer {
     this.world.addChild(belt);
     this.stripes.zIndex = -4e5;
     this.world.addChild(this.stripes);
-    const exit = this.text("EXIT → merged", 18, COLORS.textDim, true);
+    const exit = this.text("EXIT → MERGED", 16, COLORS.textDim, false, MONO);
     const ep = isoToScreen(EXIT_X + 0.5, 1.2);
     exit.position.set(ep.x, ep.y);
     exit.zIndex = -1e5;
@@ -214,6 +219,9 @@ export class FloorRenderer {
     node.zIndex = depth(o.x + MACHINE_SIZE, o.y + MACHINE_SIZE) * 10;
     const glow = new Graphics();
     const body = new Graphics();
+    const pool = new Graphics();
+    pool.zIndex = -9e5;
+    this.world.addChild(pool);
     node.addChild(glow, body);
     const label = this.text(STATION_LABELS[s], 22, COLORS.text, true);
     const lp = isoToScreen(o.x + MACHINE_SIZE / 2, o.y + MACHINE_SIZE / 2, 2.4);
@@ -222,7 +230,7 @@ export class FloorRenderer {
     node.addChild(label);
     const badge = new Container();
     const badgeBg = new Graphics();
-    const badgeText = this.text("0", 16, COLORS.text, true);
+    const badgeText = this.text("0", 15, COLORS.text, true, MONO);
     badgeText.anchor.set(0.5);
     badge.addChild(badgeBg, badgeText);
     const bp = isoToScreen(o.x + MACHINE_SIZE, o.y, 1.9);
@@ -234,7 +242,7 @@ export class FloorRenderer {
       if (!this.suppressTap) this.cb.onStation(s);
     });
     this.world.addChild(node);
-    this.machines.set(s, { node, body, glow, badge, badgeBg, badgeText, drawKey: "" });
+    this.machines.set(s, { node, pool, body, glow, badge, badgeBg, badgeText, drawKey: "" });
   }
 
   // ---------- machines ----------
@@ -243,10 +251,14 @@ export class FloorRenderer {
     const counts = stationCounts(state);
     const red = escalatedStations(state);
     const busy = new Set<Station>();
-    for (const c of Object.values(state.crates)) if (c.status === "working" && c.station) busy.add(c.station);
+    const waiting = new Set<Station>();
+    for (const c of Object.values(state.crates)) {
+      if (c.status === "working" && c.station) busy.add(c.station);
+      if (c.status === "waiting" && c.station) waiting.add(c.station);
+    }
     for (const s of STATIONS) {
       const v = this.machines.get(s)!;
-      const key = `${counts[s]}|${red.has(s)}|${busy.has(s)}|${this.selectedStation === s}`;
+      const key = `${counts[s]}|${red.has(s)}|${busy.has(s)}|${waiting.has(s)}|${this.selectedStation === s}`;
       if (key === v.drawKey) continue;
       v.drawKey = key;
       const o = machineOrigin(s);
@@ -264,10 +276,19 @@ export class FloorRenderer {
       drawBox(g, o.x + 0.6, o.y + MACHINE_SIZE, 0.8, 0.6, 0.9, shade(color, 0.85));
       // status lamp
       const lamp = isoToScreen(o.x + MACHINE_SIZE, o.y + MACHINE_SIZE / 2, 1.2);
-      const lampColor = red.has(s) ? COLORS.escalated : busy.has(s) ? COLORS.working : shade(color, 0.4);
+      const lampColor = red.has(s) ? COLORS.escalated : waiting.has(s) ? COLORS.waiting : busy.has(s) ? COLORS.working : shade(color, 0.6);
+      if (red.has(s) || waiting.has(s) || busy.has(s)) g.circle(lamp.x + 6, lamp.y, 9).fill({ color: lampColor, alpha: 0.18 });
       g.circle(lamp.x + 6, lamp.y, 4).fill(lampColor);
       // red floor glow for escalations (pulsed in tick)
       v.glow.clear();
+      // a warm sodium pool on the floor under a working machine (lighting, not a status colour)
+      v.pool.clear();
+      if (busy.has(s) && !red.has(s)) {
+        for (let i = 0; i < 4; i++) {
+          const e = 0.5 + i * 0.55;
+          drawTile(v.pool, o.x - e, o.y - e, MACHINE_SIZE + 2 * e, MACHINE_SIZE + 2 * e + 1, 0.005, COLORS.pool, 0.035);
+        }
+      }
       if (red.has(s)) {
         drawTile(v.glow, o.x - 0.8, o.y - 0.8, MACHINE_SIZE + 1.6, MACHINE_SIZE + 1.6, 0, COLORS.escalated, 0.35);
         tileOutline(v.glow, o.x - 0.8, o.y - 0.8, MACHINE_SIZE + 1.6, MACHINE_SIZE + 1.6, 0, COLORS.escalated, 2, 0.9);
@@ -277,7 +298,7 @@ export class FloorRenderer {
       v.badge.visible = counts[s] > 0;
       v.badgeText.text = String(counts[s]);
       const w = Math.max(26, v.badgeText.width + 14);
-      v.badgeBg.clear().roundRect(-w / 2, -13, w, 26, 13).fill(COLORS.badge).stroke({ color, width: 1.5 });
+      v.badgeBg.clear().roundRect(-w / 2, -13, w, 26, 13).fill(COLORS.badge).stroke({ color: COLORS.badgeEdge, width: 1.5 });
     }
   }
 
@@ -343,7 +364,7 @@ export class FloorRenderer {
   private makeCrate(c: Crate, at: Pt): CrateView {
     const node = new Container();
     const body = new Graphics();
-    const label = this.text(`#${c.job.ticket_number}`, 15, COLORS.text, true);
+    const label = this.text(`#${c.job.ticket_number}`, 14, COLORS.text, true, MONO);
     label.anchor.set(0.5, 1);
     label.position.set(0, -24);
     node.addChild(body, label);
@@ -355,7 +376,7 @@ export class FloorRenderer {
     this.world.addChild(node);
     const callout = new Container();
     const calloutBg = new Graphics();
-    const calloutText = this.text("", 14, COLORS.text, false);
+    const calloutText = this.text("", 13, COLORS.text, false, MONO);
     calloutText.style.wordWrap = true;
     calloutText.style.wordWrapWidth = 170;
     calloutText.position.set(6, 4);
@@ -389,11 +410,11 @@ export class FloorRenderer {
     const selected = this.selectedJob === c.id;
     const bay = c.inBay && (c.status === "waiting" || c.status === "escalated");
     const text = bay ? calloutText(c, 52) : "";
-    const key = `${c.job.work_type}|${c.status}|${selected}|${text}|${c.job.ticket_number}`;
+    const key = `${c.status}|${selected}|${text}|${c.job.ticket_number}`;
     if (key === v.drawKey) return;
     v.drawKey = key;
     const g = v.body.clear();
-    const color = crateColor(c.job.work_type);
+    const color = crateColor(c.status);
     const outline =
       c.status === "escalated"
         ? { color: COLORS.escalated, width: 2 }
@@ -411,7 +432,7 @@ export class FloorRenderer {
     if (bay) {
       const accent = c.status === "escalated" ? COLORS.escalated : COLORS.waiting;
       v.calloutText.text = text;
-      v.calloutText.style.fill = c.status === "escalated" ? 0xffd4d4 : COLORS.text;
+      v.calloutText.style.fill = c.status === "escalated" ? 0xff8f92 : COLORS.waiting;
       const w = Math.min(184, v.calloutText.width + 12);
       const h = v.calloutText.height + 8;
       v.calloutBg.clear().roundRect(0, 0, w, h, 4).fill({ color: COLORS.badge, alpha: 0.92 }).stroke({ color: accent, width: 1.5 });
@@ -471,7 +492,7 @@ export class FloorRenderer {
       const b = isoToScreen(x, 0.45, 0.15);
       g.moveTo(a.x, a.y).lineTo(b.x, b.y);
     }
-    g.stroke({ color: COLORS.beltStripe, width: 2, alpha: 0.7 });
+    g.stroke({ color: COLORS.beltStripe, width: 2, alpha: 0.5 });
   }
 
   // ---------- pan & zoom ----------
@@ -522,11 +543,11 @@ export class FloorRenderer {
     );
   }
 
-  private text(s: string, size: number, fill: number, bold: boolean): Text {
+  private text(s: string, size: number, fill: number, bold: boolean, family = FONT): Text {
     return new Text({
       text: s,
       resolution: 2,
-      style: { fontFamily: FONT, fontSize: size, fill, fontWeight: bold ? "600" : "400" },
+      style: { fontFamily: family, fontSize: size, fill, fontWeight: bold ? "600" : "400" },
     });
   }
 }

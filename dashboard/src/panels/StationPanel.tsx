@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { STATION_LABELS } from "../floor/art.ts";
-import { duration, pct, stateLabel, usd } from "../format.ts";
+import { duration, pct, usd } from "../format.ts";
+import { priorityOf, statusText } from "../ops.ts";
+import { SplitFlap } from "../ui.tsx";
 import type { FloorState } from "../reducer.ts";
 import type { Station, StationStats } from "../types.ts";
 
@@ -38,19 +40,30 @@ export function StationPanel({ station, floor, onJob, onClose }: Props) {
   return (
     <aside className="panel">
       <header>
-        <h2>{STATION_LABELS[station]}</h2>
+        <div className="head">
+          <span className="label">Station</span>
+          <h2>{STATION_LABELS[station]}</h2>
+        </div>
         <button className="close" onClick={onClose} aria-label="Close">×</button>
       </header>
       {error && <p className="error">{error}</p>}
+      <div className="metrics">
+        <div>
+          <div className="v">{stats ? stats.active : "…"}</div>
+          <div className="k">active</div>
+        </div>
+        <div>
+          <div className="v">{stats ? stats.queued : "…"}</div>
+          <div className="k">queued</div>
+        </div>
+        <div>
+          <div className="v">{stats ? pct(stats.retryRate, 0) : "…"}</div>
+          <div className="k">retry rate</div>
+        </div>
+      </div>
       <dl className="stats">
-        <dt>Queued</dt>
-        <dd>{stats ? stats.queued : "…"}</dd>
-        <dt>Active</dt>
-        <dd>{stats ? stats.active : "…"}</dd>
         <dt>Avg time</dt>
         <dd>{stats ? duration(stats.avgDurationMs) : "…"}</dd>
-        <dt>Retry rate</dt>
-        <dd>{stats ? pct(stats.retryRate) : "…"}</dd>
         <dt>Cost</dt>
         <dd>{stats ? usd(stats.costUsd) : "…"}</dd>
       </dl>
@@ -61,10 +74,11 @@ export function StationPanel({ station, floor, onJob, onClose }: Props) {
         <ul className="list">
           {here.map((c) => (
             <li key={c.id}>
-              <button className="link" onClick={() => onJob(c.id)}>
-                #{c.job.ticket_number}
-              </button>{" "}
-              <span className={`pill ${c.status}`}>{stateLabel(c.job.state)}</span> <span className="muted">{c.job.project_id}</span>
+              <button className="link" onClick={() => onJob(c.id)} aria-label={`Open job ${c.job.ticket_number}`}>
+                <SplitFlap value={String(c.job.ticket_number)} small />
+              </button>
+              <span className={`pill ${priorityOf(c.job.state)}`}>{statusText(c.job)}</span>
+              <span className="me">{c.job.project_id}</span>
             </li>
           ))}
         </ul>
