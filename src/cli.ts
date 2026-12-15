@@ -6,13 +6,21 @@ import { collectBaseline, summarizeBaseline } from "./baseline.js";
 import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, type Project } from "./config.js";
 import { Engine } from "./engine/engine.js";
 import { runDoctor } from "./doctor.js";
+import { isOn } from "./flags.js";
 import { runInit } from "./init.js";
 import { formatJobsJson, selectJobs } from "./jobs.js";
 import { buildLedger } from "./ledger.js";
 import { startLocal } from "./local.js";
 import { driverFactory, forgeFactory, makeSandbox, openStore, secretProvider } from "./runtime.js";
 import { CodeplantServer } from "./server/server.js";
-import { buildStatus, formatStatusJson, formatStatusText } from "./status.js";
+import {
+  buildFactory,
+  buildStatus,
+  formatFactoryStatusJson,
+  formatFactoryStatusText,
+  formatStatusJson,
+  formatStatusText,
+} from "./status.js";
 
 function findProject(config: Config, id: string | undefined): Project {
   if (!id) {
@@ -154,6 +162,16 @@ program
     for (const job of jobs) {
       const last = (await store.listEvents(job.id)).filter((e) => e.type === "state").at(-1);
       if (last) latestStateTs.set(job.id, last.ts);
+    }
+    if (isOn("factory_activity")) {
+      const heartbeats = await store.listHeartbeats();
+      await store.close();
+      const now = new Date();
+      const view = buildFactory(heartbeats, now);
+      const status = buildStatus(cfg.projects, jobs, latestStateTs, now, view);
+      const mode = cfg.database_url ? "serve" : "local";
+      process.stdout.write(opts.json ? formatFactoryStatusJson(view.factory, status) : formatFactoryStatusText(view, status, mode, now));
+      return;
     }
     await store.close();
     const status = buildStatus(cfg.projects, jobs, latestStateTs, new Date());
