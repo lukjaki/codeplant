@@ -7,6 +7,7 @@ import type { Config, Project } from "../config.js";
 import type { Engine } from "../engine/engine.js";
 import type { ForgeEvent } from "../forge/types.js";
 import { webhookParser } from "../forge/webhooks.js";
+import { HeartbeatWriter } from "../heartbeat.js";
 import { summary } from "../jobs.js";
 import { buildLedger } from "../ledger.js";
 import type { SecretProvider } from "../secrets.js";
@@ -23,6 +24,8 @@ export interface ServeOptions {
   log?: (m: string) => void;
   /** Log the `codeplant serve: <url>` line on start (default true; `codeplant start` prints its own line). */
   banner?: boolean;
+  /** Write this process's heartbeat while the loop runs (flag `factory_activity`; default false). */
+  heartbeat?: boolean;
 }
 
 const MIME: Record<string, string> = {
@@ -75,6 +78,7 @@ export class CodeplantServer {
   private pingTimer: NodeJS.Timeout | null = null;
   private stopped = false;
   private readonly log: (m: string) => void;
+  private heartbeat: HeartbeatWriter | null = null;
 
   constructor(private readonly opts: ServeOptions) {
     this.log = opts.log ?? (() => {});
@@ -107,6 +111,10 @@ export class CodeplantServer {
     const addr = this.server.address();
     const actual = typeof addr === "object" && addr ? addr.port : port;
     this.pingTimer = setInterval(() => this.broadcastRaw("event: ping\ndata: {}\n\n"), 25_000);
+    if (this.opts.heartbeat) {
+      this.heartbeat = new HeartbeatWriter({ store: this.opts.store, engine: this.opts.engine, pollIntervalSeconds: this.config.poll_interval_seconds, log: this.log });
+      this.heartbeat.start();
+    }
     this.schedulePoll();
     this.wake();
     if (this.opts.banner !== false) this.log(`codeplant serve: http://${host}:${actual}`);
@@ -114,14 +122,14 @@ export class CodeplantServer {
   }
 
   async stop(): Promise<void> {
-    this.halt();
+    await this.halt();
     while (this.ticking) await new Promise((r) => setTimeout(r, 50));
     await new Promise<void>((ok) => (this.server ? this.server.close(() => ok()) : ok()));
   }
 
   /** Stop at once: like `stop()`, but does not wait for the running engine tick. */
   async close(): Promise<void> {
-    this.halt();
+    await this.halt();
     const server = this.server;
     if (!server) return;
     await new Promise<void>((ok) => {
@@ -130,12 +138,15 @@ export class CodeplantServer {
     });
   }
 
-  private halt(): void {
+  private async halt(): Promise<void> {
     this.stopped = true;
     for (const t of [this.wakeTimer, this.pollTimer]) if (t) clearTimeout(t);
     if (this.pingTimer) clearInterval(this.pingTimer);
     for (const c of this.clients) c.res.end();
     this.clients.clear();
+    const heartbeat = this.heartbeat;
+    this.heartbeat = null;
+    await heartbeat?.stop();
   }
 
   // ── engine loop ────────────────────────────────────────────────────────────
