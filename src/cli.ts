@@ -21,6 +21,8 @@ import {
   formatStatusJson,
   formatStatusText,
 } from "./status.js";
+import { shouldSupervise, supervise } from "./supervise.js";
+import { startUpdateCheck, wantsChecker } from "./update.js";
 
 function findProject(config: Config, id: string | undefined): Project {
   if (!id) {
@@ -59,14 +61,29 @@ async function makeEngine(cfg: Config, onEvent?: (jobId: string) => void) {
   return { engine, store, secrets, forges };
 }
 
+const RESTART_FLAG = ["--restart-on-update", "let station runs in progress finish, then restart on new code when the installed code changes"] as const;
+
+/** With `--restart-on-update`, this process becomes the parent and runs the command in a child. */
+async function superviseIfAsked(opts: { restartOnUpdate?: boolean }): Promise<boolean> {
+  if (!shouldSupervise(opts)) return false;
+  process.exitCode = await supervise({ log });
+  return true;
+}
+
 program
   .command("run")
   .description("run the factory locally: poll the forge and advance jobs")
   .option("--once", "advance everything until idle, then exit")
-  .action(async (opts: { once?: boolean }) => {
+  .option(...RESTART_FLAG)
+  .action(async (opts: { once?: boolean; restartOnUpdate?: boolean }) => {
+    if (!opts.once && (await superviseIfAsked(opts))) return;
     const cfg = config();
     const { engine, store } = await makeEngine(cfg);
     try {
+      if (!opts.once && wantsChecker("run", opts)) {
+        const exit = (code: number) => void store.close().finally(() => process.exit(code));
+        startUpdateCheck({ command: "run", log, restartOnUpdate: !!opts.restartOnUpdate, exit, engine, dataDir: cfg.data_dir });
+      }
       await runFactory({ config: cfg, engine, store, once: opts.once, log });
     } finally {
       await store.close();
@@ -88,28 +105,37 @@ program
   .description("run the team server: webhooks, scheduler, API and dashboard")
   .option("--port <n>", "port (default from config)")
   .option("--host <host>", "bind address (default from config)")
-  .action(async (opts: { port?: string; host?: string }) => {
+  .option(...RESTART_FLAG)
+  .action(async (opts: { port?: string; host?: string; restartOnUpdate?: boolean }) => {
+    if (await superviseIfAsked(opts)) return;
     const cfg = config();
     let server: CodeplantServer | null = null;
     const { engine, store, secrets } = await makeEngine(cfg, () => void server?.publish());
-    server = new CodeplantServer({ config: cfg, store, engine, secrets, log, heartbeat: true });
-    await server.start(opts.port ? Number(opts.port) : undefined, opts.host);
-    const shutdown = async () => {
+    const shutdown = async (code = 0) => {
       log("shutting down");
       await server!.stop();
       await store.close();
-      process.exit(0);
+      process.exit(code);
     };
-    process.on("SIGINT", shutdown);
-    process.on("SIGTERM", shutdown);
+    const updateChecker = startUpdateCheck({ command: "serve", log, restartOnUpdate: !!opts.restartOnUpdate, exit: (c) => void shutdown(c), engine });
+    server = new CodeplantServer({ config: cfg, store, engine, secrets, log, heartbeat: true, updateChecker });
+    await server.start(opts.port ? Number(opts.port) : undefined, opts.host);
+    process.on("SIGINT", () => void shutdown());
+    process.on("SIGTERM", () => void shutdown());
   });
 
 program
   .command("dashboard")
   .description("local mode: serve the dashboard on 127.0.0.1 (no auth) while `codeplant run` does the work")
   .option("--port <n>", "port", "7420")
-  .action(async (opts: { port: string }) => {
-    await startDashboard({ config: config(), port: Number(opts.port), build: makeEngine, log });
+  .option(...RESTART_FLAG)
+  .action(async (opts: { port: string; restartOnUpdate?: boolean }) => {
+    if (await superviseIfAsked(opts)) return;
+    let closeStore: () => Promise<void> = async () => {};
+    const exit = (code: number) => void closeStore().finally(() => process.exit(code));
+    const updateChecker = startUpdateCheck({ command: "dashboard", log, restartOnUpdate: !!opts.restartOnUpdate, exit });
+    const dashboard = await startDashboard({ config: config(), port: Number(opts.port), build: makeEngine, log, updateChecker });
+    closeStore = () => dashboard.store.close();
   });
 
 program

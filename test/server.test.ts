@@ -7,7 +7,8 @@ import { EnvSecretProvider } from "../src/secrets.js";
 import { Sessions } from "../src/server/auth.js";
 import { CodeplantServer } from "../src/server/server.js";
 import { SqliteStore } from "../src/store/sqlite.js";
-import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
+import { computeFingerprint, UpdateChecker, writeRunStatus } from "../src/update.js";
+import { FakeForge, ScriptedDriver, tempDir, writeFiles } from "./helpers.js";
 
 const SECRET = "hook-secret";
 
@@ -18,7 +19,7 @@ describe("codeplant serve", () => {
   let base: string;
   let engine: Engine;
 
-  async function start(extra: Record<string, unknown> = {}, env: Record<string, string> = {}) {
+  async function start(extra: Record<string, unknown> = {}, env: Record<string, string> = {}, updateChecker?: UpdateChecker) {
     const root = tempDir();
     const config = parseConfig({
       data_dir: join(root, "data"),
@@ -34,13 +35,38 @@ describe("codeplant serve", () => {
     let s: CodeplantServer | null = null;
     engine = new Engine({ config, store, forge: () => forge, driver: () => driver, onEvent: () => void s?.publish() });
     engine.runUntilIdle = async () => 0;
-    s = server = new CodeplantServer({ config, store, engine, secrets, dashboardDir: join(root, "none") });
+    s = server = new CodeplantServer({ config, store, engine, secrets, dashboardDir: join(root, "none"), updateChecker });
     const { port } = await server.start(0, "127.0.0.1");
     base = `http://127.0.0.1:${port}`;
   }
 
   afterEach(async () => {
     await server.stop();
+  });
+
+  describe("process status", () => {
+    it("AC-6 reports the server's own update and the run process status from data_dir", async () => {
+      const code = tempDir();
+      writeFiles(code, { "package.json": JSON.stringify({ version: "0.0.1" }), "dist/cli.js": "old\n" });
+      const dir = join(code, "dist");
+      const checker = new UpdateChecker({ dir, log: () => {} });
+      await start({}, {}, checker);
+      writeFiles(dir, { "cli.js": "new\n" });
+      checker.check();
+      const runStart = { version: "0.0.1", hash: "a".repeat(64) };
+      const runNow = { version: "0.0.2", hash: "b".repeat(64) };
+      writeRunStatus(server.config.data_dir, { restart_needed: true, start: runStart, current: runNow });
+      const body = (await (await fetch(`${base}/api/status`)).json()) as Record<string, Record<string, unknown>>;
+      expect(body.server).toEqual({ restart_needed: true, start: checker.start, current: computeFingerprint(dir) });
+      expect(body.server!.start).not.toEqual(body.server!.current);
+      expect(body.run).toMatchObject({ restart_needed: true, start: runStart, current: runNow });
+    });
+
+    it("AC-7 reports no restart for the server and no known run process status", async () => {
+      await start();
+      const body = (await (await fetch(`${base}/api/status`)).json()) as Record<string, unknown>;
+      expect(body).toEqual({ server: { restart_needed: false, start: null, current: null }, run: null });
+    });
   });
 
   describe("without OAuth (local)", () => {

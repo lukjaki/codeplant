@@ -5,6 +5,7 @@ import { HeartbeatWriter } from "./heartbeat.js";
 import type { SecretProvider } from "./secrets.js";
 import { CodeplantServer } from "./server/server.js";
 import type { JobStore } from "./store/types.js";
+import type { UpdateChecker } from "./update.js";
 
 export interface LocalOptions {
   config: Config;
@@ -133,6 +134,8 @@ export interface DashboardOptions {
   port: number;
   build: (cfg: Config) => Promise<{ engine: Engine; store: JobStore; secrets: SecretProvider }>;
   log?: (m: string) => void;
+  /** Watches this process's own code; `GET /api/status` reports it. */
+  updateChecker?: UpdateChecker;
 }
 
 export interface DashboardHandle {
@@ -151,7 +154,7 @@ export async function startDashboard(opts: DashboardOptions): Promise<DashboardH
   const { engine, store, secrets } = await opts.build(cfg);
   // Read-only view: the engine never ticks here; `codeplant run` owns the jobs.
   engine.runUntilIdle = async () => 0;
-  const server = new CodeplantServer({ config: cfg, store, engine, secrets, log: opts.log });
+  const server = new CodeplantServer({ config: cfg, store, engine, secrets, log: opts.log, updateChecker: opts.updateChecker });
   const { port } = await server.start(opts.port, "127.0.0.1");
   const publish = setInterval(() => void server.publish(), 2000);
   return {

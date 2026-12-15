@@ -110,6 +110,7 @@ a:hover { color: var(--bone-50); }
 .dot.on { background: var(--bone-300); }
 .me { font-family: var(--font-mono); font-size: 12px; color: var(--bone-400); }
 .banner { padding: 6px 18px; background: var(--alarm-900); color: var(--alarm-200); border-bottom: 1px solid var(--alarm-edge); }
+.banner.warn { background: var(--sodium-900); color: var(--sodium-500); border-bottom-color: var(--sodium-edge); }
 
 /* ---------- meters ---------- */
 .meter { display: flex; flex-direction: column; gap: 4px; width: 180px; font-family: var(--font-mono); font-size: 12px; color: var(--bone-300); }

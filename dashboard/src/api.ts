@@ -1,4 +1,4 @@
-import type { JobDetail, JobEvent, JobSummary, Ledger, Me, Project, ReplayFrom, StationStats } from "./types.ts";
+import type { JobDetail, JobEvent, JobSummary, Ledger, Me, Project, ReplayFrom, StationStats, Status } from "./types.ts";
 
 /** Thrown for any 401 so the app can show the forge sign-in button. */
 export class UnauthorizedError extends Error {
@@ -35,6 +35,7 @@ const enc = encodeURIComponent;
 export const api = {
   me: () => json<Me>("/api/me"),
   projects: () => json<Project[]>("/api/projects"),
+  status: () => json<Status>("/api/status"),
   jobs: (all = true) => json<JobSummary[]>(`/api/jobs${all ? "?all=1" : ""}`),
   job: (id: string) => json<JobDetail>(`/api/jobs/${enc(id)}`),
   runFile: async (id: string, run: string, file: string) =>

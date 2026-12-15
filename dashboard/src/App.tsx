@@ -7,6 +7,7 @@ import { alarmsOf, handoverOf, jobsOnFloor, priorityOf, shiftStart } from "./ops
 import { JobPanel } from "./panels/JobPanel.tsx";
 import { StationPanel } from "./panels/StationPanel.tsx";
 import { ReplayBar } from "./ReplayBar.tsx";
+import { restartBannerText } from "./format.ts";
 import { currentFloor, enterReplay, exitReplay, start, useApp } from "./store.ts";
 import { Meter, typing, useAcked, useNow } from "./ui.tsx";
 import { Operations } from "./views/Operations.tsx";
@@ -23,6 +24,7 @@ export function App() {
   const connected = useApp((s) => s.connected);
   const replay = useApp((s) => s.replay);
   const error = useApp((s) => s.error);
+  const restart = useApp((s) => restartBannerText(s.status));
   const floor = useApp(currentFloor);
   const [tab, setTab] = useState<Tab>("floor");
   const [ops, setOps] = useState(false);
@@ -141,6 +143,11 @@ export function App() {
           <span className="me">{me ? `${me.login} · ${me.role}` : ""}</span>
         </div>
       </header>
+      {restart && (
+        <div className="banner warn" role="status">
+          {restart}
+        </div>
+      )}
       {error && <div className="banner">{error}</div>}
       {mode === "replay" && <ReplayBar r={replay} />}
       <main className="main">
