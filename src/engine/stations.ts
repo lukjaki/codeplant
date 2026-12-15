@@ -1,7 +1,7 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { loadSkill, renderBrief, type UntrustedBlock } from "../brief.js";
-import { checkGuardrails, checkPlan } from "../checks.js";
+import { checkGuardrails, checkPlan, guardedConflicts } from "../checks.js";
 import { isCodeplantComment } from "../commands.js";
 import {
   DeclineSchema,
@@ -13,6 +13,7 @@ import {
   PlanSchema,
   type Repro,
   ReproSchema,
+  ResolveSchema,
   type ReviewFinding,
   ReviewFindingsSchema,
   RoundSchema,
@@ -35,7 +36,21 @@ import {
 import type { Job } from "../store/types.js";
 import { exec, git, tail } from "../util/exec.js";
 import { runFullVerify, signature } from "../verify.js";
-import { changedFiles, commitAll, discardUncommitted, headSha, rebaseOnBase, resetIO, uncommittedFiles } from "../workspace.js";
+import {
+  abortRebase,
+  changedFiles,
+  commitAll,
+  continueRebase,
+  discardUncommitted,
+  filesWithConflictMarkers,
+  headSha,
+  resetIO,
+  stageFiles,
+  startRebase,
+  statusByPath,
+  uncommittedFiles,
+  unmergedFiles,
+} from "../workspace.js";
 import { proposeAttribution } from "./attribution.js";
 import { type Ctx, READ_ONLY_ROLE, sha256 } from "./ctx.js";
 
@@ -454,11 +469,9 @@ export async function implement(ctx: Ctx, job: Job): Promise<boolean> {
   // The review-queue cap is enforced by the scheduler (Engine.runnable).
   const ws = await ctx.workspace(job);
   if (job.cr_number) {
-    const rebased = await rebaseOnBase(ws.path, project);
-    if (!rebased.ok) return ctx.escalate(job, "The job branch no longer rebases cleanly onto the base branch.", [rebased.error], "implementing");
-    // Verify diffs against the base the branch now sits on.
-    const base = await git(ws.path, "rev-parse", `${project.remote}/${project.base_branch}`);
-    if (base !== job.base_sha) job = await ctx.store.updateJob(job.id, { base_sha: base });
+    const rebased = await rebaseWithResolution(ctx, job, ws.path);
+    if (!rebased.ok) return rebased.handled;
+    job = rebased.job;
   } else if (job.base_sha) {
     // A human may have rebased the branch (say, to resolve a conflict) before it has a change
     // request. Verify must diff against the base the branch sits on now, or everything the base
@@ -473,6 +486,136 @@ export async function implement(ctx: Ctx, job: Job): Promise<boolean> {
   if (result.kind === "rejected") return result.handled;
   await ctx.transition(await ctx.reload(job), "verifying", { station_attempt: 0, note: null });
   return true;
+}
+
+// ── Rebase conflicts ───────────────────────────────────────────────────────
+
+const REBASE_REASON = "The job branch no longer rebases cleanly onto the base branch.";
+const DIFF_LIMIT = 50_000;
+
+export interface ResolveBriefInput {
+  jobId: string;
+  attempt: number;
+  conflicts: string[];
+  commit: { sha: string; message: string; diff: string };
+  /** One line per base commit that touches a conflicting file. */
+  baseCommits: string[];
+  notes: string[];
+}
+
+/** The brief for an implement run that resolves one stop of a rebase. */
+export function resolveBrief(b: ResolveBriefInput): string {
+  const diff = b.commit.diff.length > DIFF_LIMIT ? `${b.commit.diff.slice(0, DIFF_LIMIT)}\n… (diff truncated)` : b.commit.diff;
+  return renderBrief({
+    station: "implement",
+    jobId: b.jobId,
+    attempt: b.attempt,
+    role: [
+      "You resolve a rebase conflict. You may change only the conflicting files.",
+      `Conflicting files: ${b.conflicts.join(", ")}.`,
+      `Git replays the job commit ${b.commit.sha.slice(0, 12)} onto the base branch.`,
+      "Keep both changes where they do not contradict each other. Report resolved false when they contradict each other.",
+      KNOWLEDGE_HINT,
+    ],
+    skill: loadSkill("resolve"),
+    inputs: [{ file: ".codeplant/in/spec.md", description: "the approved spec" }],
+    outputs: [{ file: ".codeplant/out/resolve.json", description: '{"contract":"codeplant/0.1","resolved":true|false,"notes":"…"}' }],
+    doneWhen: ["No conflicting file has a conflict marker, and resolve.json says whether you resolved the conflict."],
+    notes: b.notes,
+    untrusted: [
+      { source: "job commit (message and diff)", author: "codeplant", content: `${b.commit.message}\n\n${diff}` },
+      {
+        source: "base commits that touch the conflicting files",
+        author: "base branch",
+        content: b.baseCommits.length ? b.baseCommits.join("\n") : "(none found)",
+      },
+    ],
+  });
+}
+
+type RebaseOutcome = { ok: true; job: Job } | { ok: false; handled: boolean };
+
+/**
+ * Rebase the job branch onto the latest base. At each stop, the implement agent resolves the
+ * conflict. The whole rebase counts as one repair attempt. Any failure aborts and escalates.
+ */
+async function rebaseWithResolution(ctx: Ctx, job: Job, dir: string): Promise<RebaseOutcome> {
+  const project = ctx.project(job);
+  const recipe = loadRecipe(dir);
+  const oldBase = job.base_sha;
+  let step = await startRebase(dir, project);
+  let counted = false;
+  let stops = 0;
+  while (!step.done) {
+    const conflicts = await unmergedFiles(dir);
+    const fail = async (details: string[]): Promise<RebaseOutcome> => {
+      await abortRebase(dir);
+      const listed = conflicts.length ? [`Conflicting files: ${conflicts.join(", ")}`] : [];
+      return { ok: false, handled: await ctx.escalate(await ctx.reload(job), REBASE_REASON, [...listed, ...details], "implementing") };
+    };
+    if (!conflicts.length) return fail([step.output]);
+    if (!recipe.ok) return fail(["The repo's codeplant recipe is MISCONFIGURED.", ...recipe.errors]);
+    const guarded = guardedConflicts(conflicts, recipe.recipe);
+    if (guarded.length) {
+      return fail([`An agent may not resolve conflicts under .codeplant/, in CI config or in protected paths: ${guarded.join(", ")}`]);
+    }
+    if (!counted) {
+      const limit = project.limits.repair_retries;
+      if (job.repair_attempts >= limit) return fail([`The repair budget is used up (${job.repair_attempts} of ${limit} attempts).`]);
+      job = await ctx.store.updateJob(job.id, { repair_attempts: job.repair_attempts + 1 });
+      counted = true;
+    }
+    stops++;
+    await ctx.event(job, "rebase_conflict", { files: conflicts, stop: stops });
+    const errors = await resolveStop(ctx, job, dir, conflicts, oldBase, stops);
+    if (errors.length) return fail(errors);
+    step = await continueRebase(dir);
+  }
+  // Verify diffs against the base the branch now sits on.
+  const base = await git(dir, "rev-parse", `${project.remote}/${project.base_branch}`);
+  if (base !== job.base_sha) job = await ctx.store.updateJob(job.id, { base_sha: base });
+  return { ok: true, job };
+}
+
+/** Run the agent on one rebase stop and check its work. Returns the reasons it failed, or []. */
+async function resolveStop(ctx: Ctx, job: Job, dir: string, conflicts: string[], oldBase: string | null, stop: number): Promise<string[]> {
+  const project = ctx.project(job);
+  const { inDir, outDir } = resetIO(dir);
+  copyFileSync(join(ctx.specDir(job), "spec.md"), join(inDir, "spec.md"));
+  const newBase = `${project.remote}/${project.base_branch}`;
+  const range = oldBase ? `${oldBase}..${newBase}` : newBase;
+  const brief = resolveBrief({
+    jobId: job.id,
+    attempt: stop,
+    conflicts,
+    commit: {
+      sha: await git(dir, "rev-parse", "REBASE_HEAD"),
+      message: await git(dir, "log", "-1", "--format=%B", "REBASE_HEAD"),
+      diff: await git(dir, "show", "--format=", "REBASE_HEAD"),
+    },
+    baseCommits: (await git(dir, "log", "--format=%h %s", range, "--", ...conflicts)).split("\n").filter(Boolean),
+    notes: ctx.notes(job),
+  });
+  const before = await statusByPath(dir);
+  try {
+    await ctx.runAgent(job, "implement", dir, brief, { readOnly: false });
+  } catch (e) {
+    await abortRebase(dir);
+    throw e;
+  }
+  const out = validateFile(join(outDir, "resolve.json"), ResolveSchema, "json");
+  if (!out.ok) return ["resolve.json is missing or invalid, so codeplant does not trust the resolution:", ...out.errors];
+  if (!out.value.resolved) return [`The agent could not resolve the conflict: ${out.value.notes || "(no notes)"}`];
+  const conflicting = new Set(conflicts);
+  const after = await statusByPath(dir);
+  const outside = [...new Set([...before.keys(), ...after.keys()])].filter((p) => !conflicting.has(p) && before.get(p) !== after.get(p));
+  if (outside.length) return [`The agent changed files outside the conflict list: ${outside.join(", ")}`];
+  const marked = filesWithConflictMarkers(dir, conflicts);
+  if (marked.length) return [`Conflict markers remain in: ${marked.join(", ")}`];
+  await stageFiles(dir, conflicts);
+  const left = await unmergedFiles(dir);
+  if (left.length) return [`Git still reports unmerged paths: ${left.join(", ")}`];
+  return [];
 }
 
 type ImplementOutcome = { kind: "ok"; report: ImplementReport } | { kind: "rejected"; handled: boolean };
