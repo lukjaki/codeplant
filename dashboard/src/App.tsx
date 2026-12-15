@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
+import { api } from "./api.ts";
+import { FloorOverlay, handoverSentence } from "./floor/FloorOverlay.tsx";
 import { FloorView } from "./floor/FloorView.tsx";
+import { usd } from "./format.ts";
+import { alarmsOf, handoverOf, jobsOnFloor, priorityOf, shiftStart } from "./ops.ts";
 import { JobPanel } from "./panels/JobPanel.tsx";
 import { StationPanel } from "./panels/StationPanel.tsx";
 import { ReplayBar } from "./ReplayBar.tsx";
-import { jobsOf } from "./reducer.ts";
 import { currentFloor, enterReplay, exitReplay, start, useApp } from "./store.ts";
-import { JobsTable } from "./views/JobsTable.tsx";
+import { Meter, typing, useAcked, useNow } from "./ui.tsx";
+import { Operations } from "./views/Operations.tsx";
 import { LedgerView } from "./views/LedgerView.tsx";
-import type { Station } from "./types.ts";
+import type { Ledger, Station } from "./types.ts";
 
-type Tab = "floor" | "jobs" | "ledger";
+type Tab = "floor" | "ledger";
 
 export function App() {
   const auth = useApp((s) => s.auth);
@@ -21,28 +25,30 @@ export function App() {
   const error = useApp((s) => s.error);
   const floor = useApp(currentFloor);
   const [tab, setTab] = useState<Tab>("floor");
+  const [ops, setOps] = useState(false);
   const [job, setJob] = useState<string | null>(null);
   const [station, setStation] = useState<Station | null>(null);
+  const [acked, ack] = useAcked();
+  const wallNow = useNow();
+  // in replay, ages and the shift are measured on the replay clock
+  const now = mode === "replay" && replay.time ? replay.time : wallNow;
 
   useEffect(() => {
     void start();
   }, []);
 
-  const jobs = useMemo(() => jobsOf(floor), [floor]);
-
-  if (auth === "unauthorized") {
-    return (
-      <div className="signin">
-        <div className="card">
-          <h1>codeplant</h1>
-          <p>Sign in to see the factory floor for the projects you can read.</p>
-          <a className="button primary" href="/auth/login">
-            Sign in with your forge
-          </a>
-        </div>
-      </div>
-    );
-  }
+  const jobs = useMemo(() => jobsOnFloor(floor), [floor]);
+  const alarms = useMemo(() => alarmsOf(jobs), [jobs]);
+  const since = shiftStart(now);
+  const shiftLabel = new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const handover = useMemo(() => handoverOf(jobs, since), [jobs, since]);
+  const running = jobs.filter((j) => priorityOf(j.state) === "running").length;
+  const monthSpend = useMemo(() => {
+    const d = new Date(now);
+    const m0 = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    return jobs.filter((j) => Date.parse(j.updated_at) >= m0).reduce((a, j) => a + j.cost_usd, 0);
+  }, [jobs, now]);
+  const defects = useDefects(projects.map((p) => p.id).join(","));
 
   const openJob = (id: string) => {
     setStation(null);
@@ -53,29 +59,90 @@ export function App() {
     setStation(s);
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const plain = !mod && !e.altKey && !typing(e);
+      // ⌘1 / ⌘K for the desktop shell; browsers keep ⌘1 for tab switching, so O and A work too
+      if ((mod && e.key === "1") || (plain && e.key === "o" && !ops)) {
+        e.preventDefault();
+        setOps((o) => !o);
+      } else if ((mod && (e.key === "k" || e.key === "K")) || (plain && e.key === "a")) {
+        e.preventDefault();
+        ack(alarms.filter((a) => a.priority === "p1").map((a) => a.key));
+      } else if (e.key === "Escape") {
+        if (job || station) {
+          setJob(null);
+          setStation(null);
+        } else setOps(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [alarms, ack, job, station, ops]);
+
+  if (auth === "unauthorized") {
+    return (
+      <div className="signin">
+        <div className="card">
+          <h1>codeplant</h1>
+          <p>Sign in to see the factory floor for the projects you can read.</p>
+          <a className="btn-primary" href="/auth/login">
+            Sign in with your forge
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  const repo = projects.length === 1 ? projects[0]!.repo : projects.length > 1 ? `${projects.length} projects` : "";
+
   return (
     <div className="app">
       <header className="top">
         <span className="brand">codeplant</span>
-        <nav className="tabs" role="tablist">
-          {(["floor", "jobs", "ledger"] as const).map((t) => (
-            <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
-              {t === "floor" ? "Floor" : t === "jobs" ? "Jobs" : "Ledger"}
-            </button>
-          ))}
+        {repo && <span className="me">{repo}</span>}
+        <nav className="tabs" aria-label="Views">
+          <button className={tab === "floor" && !ops ? "active" : ""} aria-current={tab === "floor" && !ops ? "page" : undefined} onClick={() => (setTab("floor"), setOps(false))}>
+            Floor
+          </button>
+          <button className={ops ? "active" : ""} aria-expanded={ops} onClick={() => setOps((o) => !o)}>
+            Operations<span className="kbd">O</span>
+          </button>
+          <button className={tab === "ledger" && !ops ? "active" : ""} aria-current={tab === "ledger" && !ops ? "page" : undefined} onClick={() => (setTab("ledger"), setOps(false))}>
+            Ledger
+          </button>
         </nav>
-        <div className="mode">
-          <button className={mode === "live" ? "active" : ""} onClick={() => mode !== "live" && exitReplay()}>
-            <span className={`dot ${connected ? "on" : ""}`} /> Live
-          </button>
-          <button className={mode === "replay" ? "active" : ""} onClick={() => mode !== "replay" && void enterReplay()}>
-            Replay
-          </button>
+        <div className="right">
+          <Meter label="Spend · month" value={usd(monthSpend)} title="Agent cost of jobs active this month" />
+          {defects && (
+            <Meter
+              label="Defects/PR"
+              value={
+                <>
+                  {defects.factory.toFixed(2)} <span className="muted">vs {defects.human.toFixed(2)}</span>
+                </>
+              }
+              fill={defects.factory / (Math.max(defects.factory, defects.human) * 1.6 || 1)}
+              tick={defects.human / (Math.max(defects.factory, defects.human) * 1.6 || 1)}
+              warn={defects.factory > defects.human}
+              title="Factory defect rate against the human baseline (tick)"
+            />
+          )}
+          <div className="mode">
+            <button className={mode === "live" ? "active" : ""} onClick={() => mode !== "live" && exitReplay()}>
+              <span className={`dot ${connected ? "on" : ""}`} />
+              {connected ? "Live" : "Offline"}
+            </button>
+            <button className={mode === "replay" ? "active" : ""} onClick={() => mode !== "replay" && void enterReplay()}>
+              Replay
+            </button>
+          </div>
+          <span className="me">{me ? `${me.login} · ${me.role}` : ""}</span>
         </div>
-        <span className="me muted small">{me ? `${me.login} · ${me.role}` : ""}</span>
       </header>
-      {error && <div className="banner error">{error}</div>}
-      {mode === "replay" && tab !== "ledger" && <ReplayBar r={replay} />}
+      {error && <div className="banner">{error}</div>}
+      {mode === "replay" && <ReplayBar r={replay} />}
       <main className="main">
         <div className="content">
           {tab === "floor" && (
@@ -86,25 +153,66 @@ export function App() {
               selectedStation={station}
               onJob={openJob}
               onStation={openStation}
+              overlay={(fit) => (
+                <FloorOverlay
+                  alarms={alarms}
+                  acked={acked}
+                  onAck={ack}
+                  onJob={openJob}
+                  onOperations={() => setOps(true)}
+                  onFit={fit}
+                  handover={handover}
+                  shiftLabel={shiftLabel}
+                  running={running}
+                  now={now}
+                />
+              )}
             />
           )}
-          {tab === "jobs" && <JobsTable jobs={jobs} onJob={openJob} />}
           {tab === "ledger" && <LedgerView projects={projects} />}
+          {ops && (
+            <>
+              <div className="scrim" onClick={() => setOps(false)} />
+              <Operations
+                jobs={jobs}
+                projects={projects}
+                now={now}
+                handover={handoverSentence(handover)}
+                shiftLabel={shiftLabel}
+                onClose={() => setOps(false)}
+                onDetails={openJob}
+              />
+            </>
+          )}
         </div>
-        {tab !== "ledger" && job && (
-          <JobPanel
-            key={job}
-            jobId={job}
-            summary={floor.crates[job]?.job}
-            me={me}
-            projects={projects}
-            onClose={() => setJob(null)}
-          />
+        {job && (
+          <JobPanel key={job} jobId={job} summary={floor.crates[job]?.job} me={me} projects={projects} onClose={() => setJob(null)} />
         )}
-        {tab === "floor" && station && (
+        {tab === "floor" && station && !job && (
           <StationPanel station={station} floor={floor} onJob={openJob} onClose={() => setStation(null)} />
         )}
       </main>
     </div>
   );
+}
+
+/** Factory vs human defect rate across the visible projects, weighted by merged PRs. */
+function useDefects(projectKey: string): { factory: number; human: number } | null {
+  const [ledgers, setLedgers] = useState<Ledger[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const ids = projectKey ? projectKey.split(",") : [];
+    Promise.allSettled(ids.map((id) => api.ledger(id))).then((rs) => {
+      if (alive) setLedgers(rs.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectKey]);
+  return useMemo(() => {
+    const sum = { factory: { d: 0, m: 0 }, human: { d: 0, m: 0 } };
+    for (const l of ledgers) for (const g of l.groups) (sum[g.group].d += g.defects), (sum[g.group].m += g.merged);
+    if (sum.factory.m === 0 && sum.human.m === 0) return null;
+    return { factory: sum.factory.m ? sum.factory.d / sum.factory.m : 0, human: sum.human.m ? sum.human.d / sum.human.m : 0 };
+  }, [ledgers]);
 }

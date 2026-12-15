@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { FloorRenderer } from "./FloorRenderer.ts";
 import type { FloorState } from "../reducer.ts";
 import type { Station } from "../types.ts";
@@ -11,9 +11,11 @@ interface Props {
   onJob(id: string): void;
   /** Changes whenever the floor source switches (live ↔ replay) so crates are rebuilt. */
   sourceKey: string;
+  /** HUD drawn over the canvas; gets a function that resets pan and zoom. */
+  overlay?(fit: () => void): ReactNode;
 }
 
-export function FloorView({ floor, selectedJob, selectedStation, onStation, onJob, sourceKey }: Props) {
+export function FloorView({ floor, selectedJob, selectedStation, onStation, onJob, sourceKey, overlay }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const renderer = useRef<FloorRenderer | null>(null);
   const cb = useRef({ onStation, onJob });
@@ -43,15 +45,7 @@ export function FloorView({ floor, selectedJob, selectedStation, onStation, onJo
   return (
     <div className="floor">
       <div className="floor-canvas" ref={host} />
-      <button className="fit" title="Reset view" onClick={() => renderer.current?.fit()}>
-        Fit
-      </button>
-      <div className="legend">
-        <span><i style={{ background: "#5b8def" }} /> feature</span>
-        <span><i style={{ background: "#f0883e" }} /> bug</span>
-        <span><i style={{ background: "#e5484d" }} /> escalated</span>
-        <span className="hint">drag to pan · wheel to zoom · click a machine or crate</span>
-      </div>
+      {overlay?.(() => renderer.current?.fit())}
     </div>
   );
 }

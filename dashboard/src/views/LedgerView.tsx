@@ -28,7 +28,7 @@ export function LedgerView({ projects }: { projects: Project[] }) {
         return (
           <section key={p.id} className="card">
             <h2>
-              {p.repo} <span className="muted small">{p.forge}</span>
+              {p.repo} <span className="label">{p.forge}</span>
             </h2>
             {l === undefined ? <p className="muted">Loading…</p> : typeof l === "string" ? <p className="error">{l}</p> : <LedgerCard ledger={l} />}
           </section>

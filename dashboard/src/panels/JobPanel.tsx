@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { canOperate } from "../auth.ts";
 import { stateLabel, ticketUrl, time, usd } from "../format.ts";
+import { priorityOf, stationLabel, statusText, yourMove } from "../ops.ts";
 import { REPLAY_FROM, type JobDetail, type JobSummary, type Me, type Project, type ReplayFrom } from "../types.ts";
 
 interface Props {
@@ -68,60 +69,76 @@ export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
 
   const tUrl = job ? ticketUrl(project, job.ticket_number) : null;
 
+  const p = job ? priorityOf(job.state) : "running";
+  const title = typeof detail?.job["title"] === "string" ? (detail.job["title"] as string) : null;
+
   return (
-    <aside className="panel wide">
+    <aside className="panel wide" aria-label={`Job ${job?.ticket_number ?? ""}`}>
       <header>
-        <h2>
-          #{job?.ticket_number ?? "…"} <span className="muted small">{job?.project_id}</span>
-        </h2>
-        <button className="close" onClick={onClose} aria-label="Close">×</button>
+        <span className={`num ${p}`}>{job?.ticket_number ?? "…"}</span>
+        <div className="head">
+          <span className="label">
+            {job ? `${job.work_type ?? "ticket"} · ${stationLabel(job)} · ${statusText(job)}` : "loading"}
+          </span>
+          <h2>{title ?? (job ? stateLabel(job.state) : "…")}</h2>
+          <span className="me">{job?.project_id}</span>
+        </div>
+        <button className="close" onClick={onClose} aria-label="Close">
+          ×
+        </button>
       </header>
       {error && <p className="error">{error}</p>}
       {job && (
         <>
+          {p === "p1" && (
+            <div className="callout p1">
+              Tripped: {job.escalation_reason ?? "escalated"}. Decide on the ticket: /retry, /replan or /abandon.
+            </div>
+          )}
+          {p === "p2" && <div className="callout p2">Waiting on you: {yourMove(job)}.</div>}
+          {p === "running" && <div className="callout ok">On the line at {stationLabel(job)}. Nothing needed from you.</div>}
+          <div className="metrics">
+            <div>
+              <div className="v">{usd(job.cost_usd)}</div>
+              <div className="k">cost</div>
+            </div>
+            <div>
+              <div className="v">{job.repair_attempts}/3</div>
+              <div className="k">repairs</div>
+            </div>
+            <div>
+              <div className="v">{new Date(job.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
+              <div className="k">updated</div>
+            </div>
+          </div>
           <dl className="stats">
             <dt>State</dt>
             <dd>
-              <span className={`pill s-${job.state}`}>{stateLabel(job.state)}</span>
+              <span className={`pill ${p}`}>{stateLabel(job.state)}</span>
             </dd>
-            <dt>Type</dt>
-            <dd>{job.work_type ?? "—"}</dd>
-            <dt>Repairs</dt>
-            <dd>{job.repair_attempts}</dd>
-            <dt>Cost</dt>
-            <dd>{usd(job.cost_usd)}</dd>
             {job.parent_job_id && (
               <>
                 <dt>Split from</dt>
-                <dd>{job.parent_job_id}</dd>
+                <dd className="mono small">{job.parent_job_id}</dd>
               </>
             )}
-            {job.escalation_reason && (
-              <>
-                <dt>Escalated</dt>
-                <dd className="error">{job.escalation_reason}</dd>
-              </>
-            )}
-            <dt>Updated</dt>
-            <dd>{time(job.updated_at)}</dd>
+            <dt>Created</dt>
+            <dd>{time(job.created_at)}</dd>
           </dl>
           <p className="links">
             {tUrl && (
-              <a href={tUrl} target="_blank" rel="noreferrer">
-                Ticket ↗
+              <a className="btn-primary" href={tUrl} target="_blank" rel="noreferrer">
+                Open issue ↗
               </a>
             )}
             {job.cr_url && (
               <a href={job.cr_url} target="_blank" rel="noreferrer">
-                Change request ↗
+                Pull request ↗
               </a>
             )}
           </p>
           {operate && (
             <div className="actions">
-              <button disabled={busy || terminal} onClick={() => void act("cancel")}>
-                Cancel
-              </button>
               <span className="replay-from">
                 <label>
                   Replay from{" "}
@@ -134,9 +151,12 @@ export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
                   </select>
                 </label>
                 <button disabled={busy} onClick={() => void act("replay")}>
-                  Replay from…
+                  Replay
                 </button>
               </span>
+              <button disabled={busy || terminal} onClick={() => void act("cancel")} style={{ marginLeft: "auto" }}>
+                Cancel job…
+              </button>
               {notice && <p className="muted small">{notice}</p>}
             </div>
           )}
@@ -152,7 +172,7 @@ export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
         <ol className="timeline">
           {detail.runs.map((r) => (
             <li key={r.run}>
-              <strong>{r.run}</strong> <span className="muted">{r.station}</span>
+              <strong>{r.run}</strong> <span className="muted small">{r.station}</span>
               <div className="files">
                 {r.files.map((f) => (
                   <button
@@ -182,8 +202,10 @@ export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
         <ul className="events">
           {[...detail.events].reverse().map((e) => (
             <li key={e.seq}>
-              <span className="muted small">{new Date(e.ts).toLocaleTimeString()}</span> <code>{e.type}</code>{" "}
-              <span className="small">{eventText(e.type, e.data)}</span>
+              <span className="t">{new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+              <span>
+                <code>{e.type}</code> {eventText(e.type, e.data)}
+              </span>
             </li>
           ))}
         </ul>
