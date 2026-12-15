@@ -50,6 +50,8 @@ export class Engine {
   lastTickAt: string | null = null;
   /** Awaited at the end of each tick (flag `factory_activity`); the heartbeat writer sets it. */
   afterTick?: () => Promise<void>;
+  private draining = false;
+  private onDrained: (() => void) | null = null;
 
   constructor(readonly deps: EngineDeps) {
     this.ctx = new Ctx(deps);
@@ -137,9 +139,27 @@ export class Engine {
     return maxTicks;
   }
 
+  /**
+   * Restart support: start no new station runs, and call onDrained once no station run is in
+   * progress (at once, or when the last one finishes).
+   */
+  drainForRestart(onDrained: () => void): void {
+    this.draining = true;
+    this.onDrained = onDrained;
+    this.checkDrained();
+  }
+
+  private checkDrained(): void {
+    if (!this.onDrained || this.running.size > 0) return;
+    const done = this.onDrained;
+    this.onDrained = null;
+    done();
+  }
+
   // ── scheduling ─────────────────────────────────────────────────────────────
 
   async runnable(): Promise<Job[]> {
+    if (this.draining) return [];
     const { config, store } = this.deps;
     const all = await store.listJobs({ activeOnly: true });
     const byId = new Map((await store.listJobs()).map((j) => [j.id, j]));
@@ -219,6 +239,7 @@ export class Engine {
       this.running.delete(job.id);
       this.stalled.delete(job.id);
       this.activity.delete(job.id);
+      this.checkDrained();
     }
   }
 

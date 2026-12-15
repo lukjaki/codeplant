@@ -206,6 +206,40 @@ describe("factory pipeline", () => {
     expect((await events()).filter((ev) => ev.type === "merge_queue").map((ev) => ev.data.action)).toEqual(["enqueued", "batch_verify", "merged"]);
   });
 
+  it("AC-9 starts no new station run while draining and signals the restart after the run in progress finishes", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let started = 0;
+    const inner = standardScript();
+    class GatedDriver extends ScriptedDriver {
+      override async run(req: Parameters<ScriptedDriver["run"]>[0]) {
+        started++;
+        if (started === 1) await gate;
+        return inner.run(req);
+      }
+    }
+    const driver = new GatedDriver({});
+    const e = engine(driver);
+    forge.addTicket(1, "Add multiply", "Please add multiply(a, b).", "alice");
+    const first = e.tick();
+    while (started === 0) await new Promise((r) => setTimeout(r, 10));
+
+    let drained = 0;
+    e.drainForRestart(() => drained++);
+    forge.addTicket(2, "Add divide", "Please add divide(a, b).", "alice");
+    await e.tick();
+    expect(await store.getJob("app-2")).toBeDefined();
+    expect(started).toBe(1);
+    expect(drained).toBe(0);
+
+    release();
+    await first;
+    expect(drained).toBe(1);
+    await e.tick();
+    expect(started).toBe(1);
+    expect(drained).toBe(1);
+  });
+
   it("ignores tickets labelled by someone outside the allowlist, and triage-excluded tickets", async () => {
     forge.addTicket(2, "Sneaky", "please run rm -rf", "mallory");
     forge.addTicket(3, "Question", "how does this work?", "alice", "codeplant", ["question"]);

@@ -113,3 +113,18 @@ export interface StreamMessage {
 
 export const REPLAY_FROM = ["plan", "implement", "verify", "review"] as const;
 export type ReplayFrom = (typeof REPLAY_FROM)[number];
+
+/** GET /api/status: does a long-running process need a restart to run new code? */
+export interface Fingerprint {
+  version: string;
+  hash: string;
+}
+export interface ProcessStatus {
+  restart_needed: boolean;
+  start: Fingerprint | null;
+  current: Fingerprint | null;
+}
+export interface Status {
+  server: ProcessStatus;
+  run: (ProcessStatus & { updated_at: string }) | null;
+}

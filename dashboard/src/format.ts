@@ -1,4 +1,4 @@
-import type { Project } from "./types.ts";
+import type { Fingerprint, Project, Status } from "./types.ts";
 
 /** Formatting helpers. Nulls render as an em dash. */
 export const DASH = "—";
@@ -40,4 +40,16 @@ export function ticketUrl(project: Project | undefined, n: number): string | nul
     ? project.repo.replace(/\/$/, "")
     : `${project.forge === "gitlab" ? "https://gitlab.com" : "https://github.com"}/${project.repo}`;
   return project.forge === "gitlab" ? `${base}/-/issues/${n}` : `${base}/issues/${n}`;
+}
+
+const fp = (f: Fingerprint | null) => (f ? `${f.version} (${f.hash.slice(0, 8)})` : "unknown");
+
+/** Banner text when the server process or the `run` process runs old code; null when no restart is needed. */
+export function restartBannerText(status: Status | null): string | null {
+  if (!status) return null;
+  const parts: string[] = [];
+  if (status.server.restart_needed) parts.push(`the server process (${fp(status.server.start)} → ${fp(status.server.current)})`);
+  if (status.run?.restart_needed) parts.push(`the \`codeplant run\` process (${fp(status.run.start)} → ${fp(status.run.current)})`);
+  if (!parts.length) return null;
+  return `The installed codeplant code changed. Restart ${parts.join(" and ")} to run the new code.`;
 }

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { api, fetchAllEvents, setUnauthorizedListener, UnauthorizedError } from "./api.ts";
 import { applyEvent, emptyFloor, escalationStation, floorFromJobs, withEscalationStation, type FloorState } from "./reducer.ts";
 import { advance, indexAtTime, startCursor, type ReplayCursor } from "./replay.ts";
-import type { JobEvent, Me, Project, StreamMessage } from "./types.ts";
+import type { JobEvent, Me, Project, Status, StreamMessage } from "./types.ts";
 
 export type Mode = "live" | "replay";
 
@@ -27,6 +27,7 @@ export interface AppState {
   connected: boolean;
   replay: ReplayState;
   error: string | null;
+  status: Status | null;
 }
 
 const initialReplay = (): ReplayState => ({
@@ -49,6 +50,7 @@ let state: AppState = {
   connected: false,
   replay: initialReplay(),
   error: null,
+  status: null,
 };
 
 const listeners = new Set<() => void>();
@@ -83,11 +85,25 @@ function report(err: unknown): void {
 
 let source: EventSource | null = null;
 
+export const STATUS_INTERVAL_MS = 60_000;
+let statusTimer: ReturnType<typeof setInterval> | null = null;
+
+/** Load the process status for the restart banner. A failure keeps the last known status. */
+export async function loadStatus(): Promise<void> {
+  try {
+    set({ status: await api.status() });
+  } catch {
+    // an older server has no /api/status; show no banner
+  }
+}
+
 export async function start(): Promise<void> {
   try {
     const [me, projects] = await Promise.all([api.me(), api.projects()]);
     set({ me, projects, auth: "ok", error: null });
     connect();
+    void loadStatus();
+    statusTimer ??= setInterval(() => void loadStatus(), STATUS_INTERVAL_MS);
   } catch (err) {
     report(err);
   }

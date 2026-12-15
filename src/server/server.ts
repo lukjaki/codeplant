@@ -12,6 +12,7 @@ import { summary } from "../jobs.js";
 import { buildLedger } from "../ledger.js";
 import type { SecretProvider } from "../secrets.js";
 import { type Job, type JobEvent, type JobState, type JobStore, TERMINAL_STATES } from "../store/types.js";
+import { type ProcessStatus, readRunStatus, type UpdateChecker } from "../update.js";
 import { localAdmin, type Me, newState, oauthProvider, roleOf, Sessions } from "./auth.js";
 
 export interface ServeOptions {
@@ -26,6 +27,8 @@ export interface ServeOptions {
   banner?: boolean;
   /** Write this process's heartbeat while the loop runs (flag `factory_activity`; default false). */
   heartbeat?: boolean;
+  /** Watches this process's own code; `GET /api/status` reports it. */
+  updateChecker?: UpdateChecker;
 }
 
 const MIME: Record<string, string> = {
@@ -296,6 +299,10 @@ export class CodeplantServer {
 
     if (req.method === "GET") {
       if (path === "/api/me") return this.json(res, 200, { login: me.login, role: me.role, operatorOf: me.operatorOf });
+      if (path === "/api/status") {
+        const own: ProcessStatus = this.opts.updateChecker?.status() ?? { restart_needed: false, start: null, current: null };
+        return this.json(res, 200, { server: own, run: readRunStatus(this.config.data_dir) });
+      }
       if (path === "/api/projects") {
         return this.json(res, 200, this.config.projects.filter((p) => canSee(p.id)).map((p) => ({ id: p.id, repo: p.repo, forge: p.forge })));
       }

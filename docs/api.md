@@ -16,6 +16,7 @@
 | Method | Path | Role | Response |
 |---|---|---|---|
 | GET | `/api/me` | any | `{ "login": "alice", "role": "viewer"\|"operator"\|"admin", "operatorOf": ["proj-id"] }` |
+| GET | `/api/status` | any | `Status`. Tells if the server process or the `codeplant run` process needs a restart to run new code |
 | GET | `/api/projects` | viewer | `[{ "id", "repo", "forge": "github"\|"gitlab" }]` |
 | GET | `/api/jobs?project=<id>&all=1` | viewer | `JobSummary[]`, active only unless `all=1` |
 | GET | `/api/jobs/:id` | viewer | `{ "job": Job, "events": JobEvent[], "runs": RunSummary[] }` |
@@ -64,7 +65,23 @@ interface Ledger {
   causes: { cause: string; count: number }[];
   leading: { acceptancePassRate: number | null; avgReviewRounds: number | null };
 }
+
+// version: package.json version; hash: SHA-256 of the .js/.ts files in the code directory (dist/ or src/).
+interface Fingerprint { version: string; hash: string; }
+
+interface ProcessStatus {
+  restart_needed: boolean;          // true when the code on disk changed after the process started
+  start: Fingerprint | null;        // the code the process started with; null when the process does not check
+  current: Fingerprint | null;      // the code on disk at the first change found, else equal to start
+}
+
+interface Status {
+  server: ProcessStatus;                                // this server process (`serve` or `dashboard`)
+  run: (ProcessStatus & { updated_at: string }) | null; // from <data_dir>/run-status.json; null when no `run` process wrote it
+}
 ```
+
+Each long-running process (`run`, `serve`, `dashboard`) checks its code every 60 seconds. At the first change, it logs one warning. The dashboard shows a banner when `server.restart_needed` or `run.restart_needed` is true. Start the process with `--restart-on-update` to let it restart itself on the new code.
 
 ## Event stream
 
