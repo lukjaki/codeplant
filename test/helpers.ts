@@ -9,6 +9,7 @@ import type {
   Forge,
   LabelTarget,
   MergedChangeRequest,
+  MergeOptions,
   MergeResult,
   Ticket,
   TriggeredTicket,
@@ -109,7 +110,7 @@ export class FakeForge implements Forge {
   readonly crComments: (Comment & { cr: number })[] = [];
   readonly changeRequests: FakeChangeRequest[] = [];
   readonly merged: MergedChangeRequest[] = [];
-  readonly mergeCalls: { number: number; expectedHeadSha: string }[] = [];
+  readonly mergeCalls: { number: number; expectedHeadSha: string; method: MergeOptions["method"]; commit?: MergeOptions["commit"] }[] = [];
   /** Every closeTicket call, in order, so tests can assert "closed exactly once". */
   readonly closedTickets: number[] = [];
   commitToCr = new Map<string, number[]>();
@@ -202,6 +203,11 @@ export class FakeForge implements Forge {
     };
   }
 
+  /** Simulates a human who edits the change request title on the forge. */
+  setChangeRequestTitle(number: number, title: string): void {
+    this.cr(number).title = title;
+  }
+
   async updateChangeRequestBody(number: number, body: string): Promise<void> {
     this.cr(number).body = body;
   }
@@ -215,8 +221,13 @@ export class FakeForge implements Forge {
   }
 
   /** Merges for real in the bare origin (via a temp clone) so later batches see the new base. */
-  async mergeChangeRequest(number: number, opts: { expectedHeadSha: string; method: "merge" | "squash" | "rebase" }): Promise<MergeResult> {
-    this.mergeCalls.push({ number, expectedHeadSha: opts.expectedHeadSha });
+  async mergeChangeRequest(number: number, opts: MergeOptions): Promise<MergeResult> {
+    this.mergeCalls.push({
+      number,
+      expectedHeadSha: opts.expectedHeadSha,
+      method: opts.method,
+      ...(opts.commit ? { commit: opts.commit } : {}),
+    });
     const cr = this.cr(number);
     if (cr.state !== "open") return { merged: false, message: `change request is ${cr.state}` };
     const head = await this.headOf(cr);

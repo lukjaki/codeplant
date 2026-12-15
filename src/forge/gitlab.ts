@@ -5,6 +5,7 @@ import type {
   Forge,
   LabelTarget,
   MergedChangeRequest,
+  MergeOptions,
   MergeResult,
   Ticket,
   TriggeredTicket,
@@ -239,14 +240,16 @@ export class GitLabForge implements Forge {
    */
   async mergeChangeRequest(
     number: number,
-    opts: { expectedHeadSha: string; method: "merge" | "squash" | "rebase" },
+    opts: MergeOptions,
   ): Promise<MergeResult> {
+    const squash = opts.method === "squash";
+    const commit = squash && opts.commit ? { squash_commit_message: `${opts.commit.title} (!${number})\n\n${opts.commit.body}` } : {};
     try {
       const mr = await this.json<GLMergeRequest>(
         "PUT",
         this.projectPath(`/merge_requests/${number}/merge`),
         {},
-        { sha: opts.expectedHeadSha, should_remove_source_branch: false, squash: opts.method === "squash" },
+        { sha: opts.expectedHeadSha, should_remove_source_branch: false, squash, ...commit },
       );
       if (mr.state !== "merged") return { merged: false, message: `merge request is ${mr.state}` };
       const sha = mr.merge_commit_sha ?? mr.squash_commit_sha ?? undefined;

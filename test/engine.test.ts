@@ -200,7 +200,7 @@ describe("factory pipeline", () => {
     forge.crComment(cr.number, "alice", "/merge");
     await e.runUntilIdle();
     expect((await job()).state).toBe("merged");
-    expect(forge.mergeCalls).toEqual([{ number: cr.number, expectedHeadSha: shipped.verified_head_sha }]);
+    expect(forge.mergeCalls).toEqual([{ number: cr.number, expectedHeadSha: shipped.verified_head_sha, method: "merge" }]);
     expect(await git(origin, "ls-tree", "-r", "--name-only", "main")).toContain("src/multiply.mjs");
     expect((await events()).filter((ev) => ev.type === "merge_queue").map((ev) => ev.data.action)).toEqual(["enqueued", "batch_verify", "merged"]);
   });
@@ -588,6 +588,31 @@ describe("factory pipeline", () => {
     expect(forge.commentsOn(1).at(-1)?.body).toContain("quietly handle strings that look like numbers");
     expect(driver.calls).toEqual(["grill"]);
     expect((await events()).filter((ev) => ev.type === "output_rejected")).toEqual([]);
+  });
+
+  it("AC-3 squash merge queue uses the current forge title and the ticket body", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const e = engine(standardScript({ implement: writeGood }), { merge: { method: "squash" } });
+    await e.runUntilIdle();
+    forge.comment(1, "alice", "Q1 yes");
+    await e.runUntilIdle();
+    forge.comment(1, "alice", "/approve-spec");
+    await e.runUntilIdle();
+    expect((await job()).state).toBe("in_review");
+    const cr = forge.changeRequests[0]!;
+    expect(cr.title).not.toBe("Edited by a human");
+    forge.setChangeRequestTitle(cr.number, "Edited by a human");
+    forge.crComment(cr.number, "alice", "/merge");
+    await e.runUntilIdle();
+    expect((await job()).state).toBe("merged");
+    expect(forge.mergeCalls).toEqual([
+      {
+        number: cr.number,
+        expectedHeadSha: (await job()).verified_head_sha,
+        method: "squash",
+        commit: { title: "Edited by a human", body: "codeplant ticket: github:acme/app#1" },
+      },
+    ]);
   });
 
   it("ejects a change request that conflicts with another in the same merge batch", async () => {

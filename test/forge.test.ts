@@ -204,6 +204,36 @@ describe("GitLabForge", () => {
     await expect(forge.mergeChangeRequest(7, { expectedHeadSha: "abc123", method: "merge" })).rejects.toBeInstanceOf(GitLabApiError);
   });
 
+  it("AC-2 squash merge sends squash_commit_message with (!N) and the ticket body", async () => {
+    const { forge, calls } = gitlab({
+      [`PUT ${GL}/merge_requests/12/merge`]: { body: mr({ iid: 12, state: "merged", squash_commit_sha: "sq1", merge_commit_sha: null }) },
+    });
+    await forge.mergeChangeRequest(12, {
+      expectedHeadSha: "abc123",
+      method: "squash",
+      commit: { title: "Add login", body: "codeplant ticket: gitlab:group/app#7" },
+    });
+    expect(calls[0]!.body).toEqual({
+      sha: "abc123",
+      should_remove_source_branch: false,
+      squash: true,
+      squash_commit_message: "Add login (!12)\n\ncodeplant ticket: gitlab:group/app#7",
+    });
+  });
+
+  it("AC-5 merge sends squash false and no squash_commit_message", async () => {
+    const { forge, calls } = gitlab({
+      [`PUT ${GL}/merge_requests/12/merge`]: { body: mr({ iid: 12, state: "merged", merge_commit_sha: "m1" }) },
+    });
+    await forge.mergeChangeRequest(12, {
+      expectedHeadSha: "abc123",
+      method: "merge",
+      commit: { title: "Add login", body: "codeplant ticket: gitlab:group/app#7" },
+    });
+    expect(calls[0]!.body.squash).toBe(false);
+    expect(calls[0]!.body).not.toHaveProperty("squash_commit_message");
+  });
+
   it("throws errors carrying status and a body excerpt", async () => {
     const { forge } = gitlab({ [`GET ${GL}/issues/99`]: { status: 404, body: { message: "404 Not found" } } });
     await expect(forge.getTicket(99)).rejects.toThrow(/404.*Not found/);
@@ -380,6 +410,17 @@ describe("GitHubForge", () => {
       commit_title: "use simple english (codeplant #7) (#10)",
       commit_message: "codeplant ticket: github:lukjaki/codeplant#7",
     });
+  });
+
+  it("AC-4 merge and rebase send no commit_title and no commit_message", async () => {
+    const { forge, calls } = github({
+      [`PUT ${GH}/pulls/10/merge`]: { body: { sha: "merged1", merged: true, message: "Pull Request successfully merged" } },
+    });
+    const commit = { title: "use simple english (codeplant #7)", body: "codeplant ticket: github:lukjaki/codeplant#7" };
+    for (const method of ["merge", "rebase"] as const) {
+      await forge.mergeChangeRequest(10, { expectedHeadSha: "abc123", method, commit });
+      expect(calls.at(-1)!.body).toEqual({ sha: "abc123", merge_method: method });
+    }
   });
 
   it("finds PRs for a commit and lists merged PRs with mergeSha", async () => {
