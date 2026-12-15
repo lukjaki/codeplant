@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 100" width="360" height="100" role="img" aria-labelledby="title">
+  <title id="title">codeplant</title>
+  <g fill="none" stroke="#2f855a" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+    <!-- chimney -->
+    <path d="M18 47.6 V18 H30 V41.1"/>
+    <!-- saw-tooth roof and walls -->
+    <path d="M10 88 V52 L32 40 V52 L54 40 V52 L76 40 V52 L98 40 V88 Z"/>
+    <!-- smoke -->
+    <path d="M25 10 q6 -6 12 0 q6 6 12 0"/>
+    <!-- door and windows -->
+    <path d="M47 88 V72 H61 V88"/>
+    <rect x="20" y="62" width="14" height="10"/>
+    <rect x="74" y="62" width="14" height="10"/>
+  </g>
+  <text x="116" y="70" font-family="Helvetica, Arial, sans-serif" font-size="44" font-weight="600" fill="#2f855a">codeplant</text>
+</svg>
