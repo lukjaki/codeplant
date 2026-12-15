@@ -1,7 +1,7 @@
 import type { Project } from "./config.js";
 import { ticketUrl } from "./forge/urls.js";
 import { summary } from "./jobs.js";
-import { type Job, type JobState, TERMINAL_STATES, WAITING_STATES } from "./store/types.js";
+import { type Heartbeat, type Job, type JobState, type QueuedReason, TERMINAL_STATES, WAITING_STATES } from "./store/types.js";
 
 /** Finished jobs younger than this appear under "recently finished". */
 const RECENT_MS = 24 * 60 * 60 * 1000;
@@ -9,7 +9,17 @@ const FINISHED_STATES: readonly JobState[] = ["merged", "abandoned", "declined"]
 
 export type JobSummary = ReturnType<typeof summary>;
 export type WaitingItem = JobSummary & { link: string; commands: string[] };
-export type InProgressItem = JobSummary & { station: string; since: string; running_seconds: number };
+export type Activity = "working" | "queued" | "factory_not_running";
+/** Set only while `factory_activity` is on (buildStatus gets a FactoryView). */
+export interface ActivityFields {
+  activity?: Activity;
+  queued_reason?: QueuedReason | null;
+  /** Readable text: the queued reason, or null for working and factory_not_running. */
+  reason?: string | null;
+  /** How long the live run has worked, for `working` jobs only. */
+  working_seconds?: number;
+}
+export type InProgressItem = JobSummary & { station: string; since: string; running_seconds: number } & ActivityFields;
 export type FinishedItem = JobSummary & { finished_at: string };
 export interface ProjectStatus {
   project_id: string;
@@ -43,11 +53,87 @@ export function commandsFor(job: Job): string[] {
   }
 }
 
+/** The `factory` object of `status --json`. */
+export interface FactoryStatus {
+  running: boolean;
+  last_tick_at: string | null;
+  pid: number | null;
+  host: string | null;
+  poll_interval_seconds: number | null;
+}
+
+/** What the heartbeats say: the factory line, the jobs that fresh records list, and the last sign of life. */
+export interface FactoryView {
+  factory: FactoryStatus;
+  /** Job id → the live run that a fresh record lists. */
+  working: ReadonlyMap<string, { station: string; started_at: string }>;
+  /** last_tick_at of the chosen record, or its written_at when it has not ticked; null with no record. */
+  seen_at: string | null;
+}
+
+/** A record is fresh while it is younger than 3 × its own recorded poll interval (never the config's). */
+export function isFresh(hb: Heartbeat, now: Date): boolean {
+  return now.getTime() - Date.parse(hb.written_at) < 3 * hb.poll_interval_seconds * 1000;
+}
+
+/** Derives the factory line and the working jobs from the heartbeat records (D1, D2). */
+export function buildFactory(heartbeats: readonly Heartbeat[], now: Date): FactoryView {
+  const newest = (list: readonly Heartbeat[]) =>
+    list.reduce<Heartbeat | undefined>((best, hb) => (!best || Date.parse(hb.written_at) > Date.parse(best.written_at) ? hb : best), undefined);
+  const fresh = heartbeats.filter((hb) => isFresh(hb, now));
+  const chosen = newest(fresh) ?? newest(heartbeats);
+  const working = new Map<string, { station: string; started_at: string }>();
+  for (const hb of fresh) for (const j of hb.jobs) if (!working.has(j.job_id)) working.set(j.job_id, { station: j.station, started_at: j.started_at });
+  return {
+    factory: {
+      running: fresh.length > 0,
+      last_tick_at: chosen?.last_tick_at ?? null,
+      pid: chosen?.pid ?? null,
+      host: chosen?.host ?? null,
+      poll_interval_seconds: chosen?.poll_interval_seconds ?? null,
+    },
+    working,
+    seen_at: chosen ? (chosen.last_tick_at ?? chosen.written_at) : null,
+  };
+}
+
+const REASON_TEXT: Record<Exclude<QueuedReason, "dependency">, string> = {
+  global_limit: "concurrency limit (max_concurrent_jobs)",
+  project_limit: "project concurrency limit",
+  budget: "monthly budget reached",
+  review_queue: "review queue full",
+};
+
+/** The activity of one in-progress job (D4, D5). `byId` finds the jobs a dependency names. */
+function activityOf(job: Job, view: FactoryView, byId: ReadonlyMap<string, Job>, now: Date): ActivityFields {
+  const queued_reason = job.queued_reason ?? null;
+  if (!view.factory.running) return { activity: "factory_not_running", queued_reason, reason: null };
+  const live = view.working.get(job.id);
+  if (live) {
+    const working_seconds = Math.max(0, Math.round((now.getTime() - Date.parse(live.started_at)) / 1000));
+    return { activity: "working", queued_reason, reason: null, working_seconds };
+  }
+  if (job.state === "queued_for_merge") return { activity: "queued", queued_reason, reason: "in the merge queue" };
+  if (queued_reason === "dependency") {
+    const dep = job.depends_on.find((id) => byId.get(id)?.state !== "merged");
+    return { activity: "queued", queued_reason, reason: dep ? `waiting for ${dep} to merge` : "waiting for a dependency to merge" };
+  }
+  if (queued_reason) return { activity: "queued", queued_reason, reason: REASON_TEXT[queued_reason] };
+  return { activity: "queued", queued_reason, reason: "waiting for the next tick" };
+}
+
 /**
  * Groups each configured project's jobs for `codeplant status`. `latestStateTs` maps a job id to the
  * ts of its latest 'state' event; a job without one falls back to created_at.
  */
-export function buildStatus(projects: Project[], jobs: Job[], latestStateTs: ReadonlyMap<string, string>, now: Date): ProjectStatus[] {
+export function buildStatus(
+  projects: Project[],
+  jobs: Job[],
+  latestStateTs: ReadonlyMap<string, string>,
+  now: Date,
+  activity?: FactoryView,
+): ProjectStatus[] {
+  const byId = new Map(jobs.map((j) => [j.id, j]));
   return projects.map((project) => {
     const out: ProjectStatus = { project_id: project.id, waiting: [], in_progress: [], recently_finished: [] };
     for (const job of jobs.filter((j) => j.project_id === project.id)) {
@@ -65,6 +151,7 @@ export function buildStatus(projects: Project[], jobs: Job[], latestStateTs: Rea
           station: job.state === "queued_for_merge" ? "merge queue" : job.state,
           since,
           running_seconds: Math.max(0, Math.round((now.getTime() - Date.parse(since)) / 1000)),
+          ...(activity ? activityOf(job, activity, byId, now) : {}),
         });
       }
     }
@@ -82,6 +169,10 @@ function duration(seconds: number): string {
 
 /** Plain text for humans: one section per project, an explicit line for each empty group. */
 export function formatStatusText(status: ProjectStatus[]): string {
+  return `${formatGroups(status, (j) => `    ${j.id}  ${j.station}  for ${duration(j.running_seconds)}`).join("\n")}\n`;
+}
+
+function formatGroups(status: ProjectStatus[], inProgressLine: (j: InProgressItem) => string): string[] {
   const lines: string[] = [];
   for (const p of status) {
     if (lines.length) lines.push("");
@@ -91,16 +182,54 @@ export function formatStatusText(status: ProjectStatus[]): string {
     for (const w of p.waiting) lines.push(`    ${w.id}  ${w.state}  ${w.link}`, `      comment: ${w.commands.join(", ")}`);
     lines.push("  in progress:");
     if (!p.in_progress.length) lines.push("    nothing in progress");
-    for (const j of p.in_progress) lines.push(`    ${j.id}  ${j.station}  for ${duration(j.running_seconds)}`);
+    for (const j of p.in_progress) lines.push(inProgressLine(j));
     lines.push("  finished in the last 24 hours:");
     if (!p.recently_finished.length) lines.push("    nothing finished");
     for (const f of p.recently_finished) lines.push(`    ${f.id}  ${f.state}  at ${f.finished_at}`);
   }
   if (!lines.length) lines.push("no projects configured");
-  return `${lines.join("\n")}\n`;
+  return lines;
 }
 
 /** One pretty-printed JSON array, one object per configured project, with a trailing newline. */
 export function formatStatusJson(status: ProjectStatus[]): string {
   return `${JSON.stringify(status, null, 2)}\n`;
+}
+
+/** `status --json` with `factory_activity` on: one indented `{ factory, projects }` object (D6). */
+export function formatFactoryStatusJson(factory: FactoryStatus, projects: ProjectStatus[]): string {
+  return `${JSON.stringify({ factory, projects }, null, 2)}\n`;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** Local HH:MM, with the local date in front when the day is before today. */
+function clockTime(iso: string, now: Date): string {
+  const t = new Date(iso);
+  const hhmm = `${pad(t.getHours())}:${pad(t.getMinutes())}`;
+  const sameDay = t.getFullYear() === now.getFullYear() && t.getMonth() === now.getMonth() && t.getDate() === now.getDate();
+  return sameDay || t > now ? hhmm : `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())} ${hhmm}`;
+}
+
+/** The first line of `status` and, when the factory does not run, a warning with the start command. */
+export function factoryLines(view: FactoryView, mode: "local" | "serve", now: Date): string[] {
+  if (view.factory.running) {
+    const ago = view.seen_at ? Math.max(0, Math.round((now.getTime() - Date.parse(view.seen_at)) / 1000)) : 0;
+    return [`factory running (last tick ${ago} s ago)`];
+  }
+  const head = view.seen_at ? `factory not running since ${clockTime(view.seen_at, now)}` : "factory has not run yet";
+  const command = mode === "serve" ? "codeplant serve" : "codeplant start";
+  return [head, `warning: no factory process moves these jobs; run \`${command}\` to start one`];
+}
+
+function activityText(j: InProgressItem): string {
+  if (j.activity === "working") return `working for ${duration(j.working_seconds ?? 0)}`;
+  if (j.activity === "queued") return `queued: ${j.reason ?? "waiting for the next tick"}`;
+  return "factory not running";
+}
+
+/** `status` text with `factory_activity` on: the factory line, then the three groups with the activity per job. */
+export function formatFactoryStatusText(view: FactoryView, status: ProjectStatus[], mode: "local" | "serve", now: Date): string {
+  const groups = formatGroups(status, (j) => `    ${j.id}  ${j.station}  ${activityText(j)}`);
+  return `${[...factoryLines(view, mode, now), ...groups].join("\n")}\n`;
 }
