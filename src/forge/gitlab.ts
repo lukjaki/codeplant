@@ -6,6 +6,7 @@ import type {
   LabelTarget,
   MergedChangeRequest,
   MergeResult,
+  RepoAccess,
   Ticket,
   TriggeredTicket,
 } from "./types.js";
@@ -302,6 +303,29 @@ export class GitLabForge implements Forge {
       await this.send("PUT", this.labelPath(target), {}, { remove_labels: label });
     } catch (err) {
       if (err instanceof GitLabApiError && err.status === 404) return;
+      throw err;
+    }
+  }
+
+  // ---- access checks ----
+
+  async checkRepoAccess(): Promise<RepoAccess> {
+    try {
+      await this.send("GET", this.projectPath(""));
+      return { status: "ok" };
+    } catch (err) {
+      if (err instanceof GitLabApiError && err.status === 401) return { status: "bad_token", message: err.message };
+      if (err instanceof GitLabApiError && (err.status === 404 || err.status === 403)) return { status: "no_repo", message: err.message };
+      throw err;
+    }
+  }
+
+  async labelExists(name: string): Promise<boolean> {
+    try {
+      await this.send("GET", this.projectPath(`/labels/${encodeURIComponent(name)}`));
+      return true;
+    } catch (err) {
+      if (err instanceof GitLabApiError && err.status === 404) return false;
       throw err;
     }
   }

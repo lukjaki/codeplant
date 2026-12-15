@@ -5,6 +5,7 @@ import { Command } from "commander";
 import { collectBaseline, summarizeBaseline } from "./baseline.js";
 import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, type Project } from "./config.js";
 import { Engine } from "./engine/engine.js";
+import { runDoctor } from "./doctor.js";
 import { runInit } from "./init.js";
 import { formatJobsJson, selectJobs } from "./jobs.js";
 import { buildLedger } from "./ledger.js";
@@ -230,6 +231,19 @@ secrets
     const provider = secretProvider(config());
     if (!provider.list) throw new Error("the secret provider cannot list secrets");
     for (const n of await provider.list(opts.project ?? null)) console.log(n);
+  });
+
+program
+  .command("doctor")
+  .description("check the local setup: node, git, config, agents, forge access, clones, recipes and docker")
+  .option("--offline", "skip the live agent prompt and the forge checks")
+  .action(async (opts: { offline?: boolean }) => {
+    const report = await runDoctor({
+      configPath: program.opts<{ config: string }>().config,
+      offline: opts.offline,
+      print: (line) => console.log(line),
+    });
+    process.exitCode = report.exitCode;
   });
 
 program

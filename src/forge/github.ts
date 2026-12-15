@@ -8,6 +8,7 @@ import type {
   LabelTarget,
   MergedChangeRequest,
   MergeResult,
+  RepoAccess,
   Ticket,
   TriggeredTicket,
 } from "./types.js";
@@ -224,6 +225,30 @@ export class GitHubForge implements Forge {
       await this.octokit.rest.issues.removeLabel({ ...this.repoParams, issue_number: target.number, name: label });
     } catch (err) {
       if (httpStatus(err) === 404) return;
+      throw err;
+    }
+  }
+
+  async checkRepoAccess(): Promise<RepoAccess> {
+    try {
+      await this.octokit.rest.repos.get(this.repoParams);
+      return { status: "ok" };
+    } catch (err) {
+      const status = httpStatus(err);
+      const message = err instanceof Error ? err.message : String(err);
+      if (status === 401) return { status: "bad_token", message };
+      // GitHub answers 404 (and sometimes 403) for a repo the token cannot see.
+      if (status === 404 || status === 403) return { status: "no_repo", message };
+      throw err;
+    }
+  }
+
+  async labelExists(name: string): Promise<boolean> {
+    try {
+      await this.octokit.rest.issues.getLabel({ ...this.repoParams, name });
+      return true;
+    } catch (err) {
+      if (httpStatus(err) === 404) return false;
       throw err;
     }
   }

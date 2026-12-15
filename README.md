@@ -43,6 +43,14 @@ pnpm install && pnpm build
 ```
 
 1. Edit `~/.codeplant/config.yml`: repo, local clone path, your login as approver.
+   Then check your setup:
+
+```bash
+./dist/cli.js doctor
+```
+
+   `doctor` checks Node, git, the config, `data_dir`, each agent command, each project (forge token, repo, trigger label, local clone, recipe on `<remote>/<base_branch>`) and, with `sandbox: docker`, the docker daemon. It prints one line for each check: `ok`, `warning` (the check did not run, with the reason) or `problem` (with a `fix:` line). The exit code is 1 when any check is a problem. For each Claude Code command and model, `doctor` sends one tiny prompt, which costs a few cents at most. `doctor --offline` skips this prompt and the forge checks. `doctor` never prints secret values.
+
 2. Draft the repo's recipe and knowledge with an agent; it opens a change request for you to review:
 
 ```bash
@@ -70,6 +78,7 @@ Other commands:
 - `jobs [--all] [--json]` (`codeplant jobs --json` prints the job list as a JSON array for scripts), `events <job>`.
 - `ledger [--json]`, `baseline collect --since <date>`, `baseline report`.
 - `init`, `secrets set <name>`, `secrets list`, `config example`.
+- `doctor [--offline]`: check the local setup and print the fix for each problem.
 - `-p/--project <id>` selects the project for `init`, `ledger`, `baseline` and `secrets`. The global `-c/--config <path>` selects the config file for every command.
 
 ## Ticket status

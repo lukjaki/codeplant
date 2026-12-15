@@ -68,6 +68,19 @@ const mr = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("GitLabForge", () => {
+  it("AC-18 checkRepoAccess maps 200, 401 and 404 to ok, bad_token and no_repo", async () => {
+    expect(await gitlab({ [`GET ${GL}`]: { body: { id: 1 } } }).forge.checkRepoAccess()).toEqual({ status: "ok" });
+    expect((await gitlab({ [`GET ${GL}`]: { status: 401, body: {} } }).forge.checkRepoAccess()).status).toBe("bad_token");
+    expect((await gitlab({ [`GET ${GL}`]: { status: 404, body: {} } }).forge.checkRepoAccess()).status).toBe("no_repo");
+  });
+
+  it("AC-18 labelExists returns true for a known label and false for a 404", async () => {
+    const { forge, calls } = gitlab({ [`GET ${GL}/labels/codeplant`]: { body: { name: "codeplant" } } });
+    expect(await forge.labelExists("codeplant")).toBe(true);
+    expect(calls[0]!.headers["private-token"]).toBe("glpat-x");
+    expect(await gitlab({ [`GET ${GL}/labels/codeplant`]: { status: 404, body: {} } }).forge.labelExists("codeplant")).toBe(false);
+  });
+
   it("builds refs, sends PRIVATE-TOKEN and URL-encodes the project path", async () => {
     const { forge, calls } = gitlab({
       [`GET ${GL}/issues/3`]: {
@@ -298,6 +311,17 @@ const pull = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("GitHubForge", () => {
+  it("AC-18 checkRepoAccess maps 200, 401 and 404 to ok, bad_token and no_repo", async () => {
+    expect(await github({ [`GET ${GH}`]: { body: { id: 1 } } }).forge.checkRepoAccess()).toEqual({ status: "ok" });
+    expect((await github({ [`GET ${GH}`]: { status: 401, body: { message: "Bad credentials" } } }).forge.checkRepoAccess()).status).toBe("bad_token");
+    expect((await github({ [`GET ${GH}`]: { status: 404, body: { message: "Not Found" } } }).forge.checkRepoAccess()).status).toBe("no_repo");
+  });
+
+  it("AC-18 labelExists returns true for a known label and false for a 404", async () => {
+    expect(await github({ [`GET ${GH}/labels/codeplant`]: { body: { name: "codeplant" } } }).forge.labelExists("codeplant")).toBe(true);
+    expect(await github({ [`GET ${GH}/labels/codeplant`]: { status: 404, body: { message: "Not Found" } } }).forge.labelExists("codeplant")).toBe(false);
+  });
+
   it("exposes kind and ticket labels", async () => {
     const { forge } = github({
       [`GET ${GH}/issues/3`]: {

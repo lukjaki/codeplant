@@ -20,7 +20,7 @@ export const AgentSpecSchema = z.object({
 });
 export type AgentSpec = z.infer<typeof AgentSpecSchema>;
 
-const STATION_AGENT_KEYS = ["grill", "reproduce", "plan", "holdout", "implement", "review", "init"] as const;
+export const STATION_AGENT_KEYS = ["grill", "reproduce", "plan", "holdout", "implement", "review", "init"] as const;
 
 export const ProjectSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "lowercase letters, digits and dashes"),
