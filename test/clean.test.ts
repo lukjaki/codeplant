@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runClean } from "../src/clean.js";
-import { type Config, parseConfig } from "../src/config.js";
+import { type Config, EXAMPLE_CONFIG, parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
 import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
@@ -77,6 +78,7 @@ describe("codeplant clean (job_cleanup)", () => {
   it("AC-15 clean --dry-run prints a would remove line for each removal and changes nothing", async () => {
     const job = await terminalJob(1, "merged");
     mkdirSync(join(dataDir, "worktrees", "x"), { recursive: true });
+    mkdirSync(join(dataDir, "scratch", "y"), { recursive: true });
     vi.setSystemTime(new Date(start.getTime() + (STALL_MINUTES + 1) * 60_000));
 
     const before = await snapshot(job);
@@ -85,7 +87,7 @@ describe("codeplant clean (job_cleanup)", () => {
     expect(dry.code).toBe(0);
     expect(dry.lines.every((l) => l.startsWith("would remove "))).toBe(true);
     expect(paths(dry.lines, "would remove")).toEqual(
-      expect.arrayContaining([join(dataDir, "worktrees", job.id), join(dataDir, "worktrees", "x"), join(dataDir, "scratch", job.id)]),
+      expect.arrayContaining([join(dataDir, "worktrees", job.id), join(dataDir, "worktrees", "x"), join(dataDir, "scratch", job.id), join(dataDir, "scratch", "y")]),
     );
 
     const real = await clean(false);
@@ -126,5 +128,67 @@ describe("codeplant clean (job_cleanup)", () => {
       expect(lines[0]).toMatch(new RegExp(`^skipped ${job.id}: became abandoned 10 minute\\(s\\) ago, less than limits\\.stall_minutes \\(${STALL_MINUTES}\\)`));
     }
     expect((await store.getJob(job.id))!.cleaned_at).toBeFalsy();
+  });
+});
+
+describe("codeplant clean CLI", () => {
+  async function runCli(dir: string, args: string[]): Promise<{ out: string[]; err: string[]; code: number }> {
+    const argv = process.argv;
+    const exitCode = process.exitCode;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      process.argv = [argv[0] ?? "node", "codeplant", "-c", join(dir, "config.yml"), ...args];
+      process.exitCode = undefined;
+      vi.resetModules();
+      await import("../src/cli.js");
+      await vi.waitFor(() => expect(process.exitCode).toBeDefined());
+      return { out: log.mock.calls.map((c) => String(c[0])), err: error.mock.calls.map((c) => String(c[0])), code: Number(process.exitCode) };
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+      process.argv = argv;
+      process.exitCode = exitCode;
+    }
+  }
+
+  function setup(flags: string[]): string {
+    const dir = mkdtempSync(join(tmpdir(), "codeplant-clean-"));
+    const yml = EXAMPLE_CONFIG.replace("data_dir: ~/.codeplant/data", `data_dir: ${dir}`);
+    writeFileSync(join(dir, "config.yml"), `${yml}\nflags: [${flags.join(", ")}]\n`);
+    mkdirSync(join(dir, "worktrees", "x"), { recursive: true });
+    return dir;
+  }
+
+  it("AC-16 codeplant clean --dry-run and codeplant clean report and remove an orphan directory", async () => {
+    setFlag("job_cleanup", true);
+    const dir = setup(["job_cleanup"]);
+    try {
+      const orphan = join(dir, "worktrees", "x");
+      const dry = await runCli(dir, ["clean", "--dry-run"]);
+      expect(dry.code).toBe(0);
+      expect(dry.out).toEqual([`would remove ${orphan}`]);
+      expect(existsSync(orphan)).toBe(true);
+
+      const real = await runCli(dir, ["clean"]);
+      expect(real.code).toBe(0);
+      expect(real.out).toEqual([`removed ${orphan}`]);
+      expect(existsSync(orphan)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("codeplant clean refuses to run and changes nothing while job_cleanup is off", async () => {
+    const dir = setup([]);
+    try {
+      const { out, err, code } = await runCli(dir, ["clean"]);
+      expect(code).toBe(1);
+      expect(out).toEqual([]);
+      expect(err).toEqual(["error: unknown command 'clean'"]);
+      expect(existsSync(join(dir, "worktrees", "x"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
