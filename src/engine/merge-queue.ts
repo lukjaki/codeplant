@@ -24,8 +24,10 @@ export async function mergeQueuePass(ctx: Ctx, project: Project): Promise<number
 
   // Drop anything that was merged, closed or pushed to since it was queued.
   const live: Job[] = [];
+  const titles = new Map<string, string>();
   for (const job of queued) {
     const cr = await forge.getChangeRequest(job.cr_number!);
+    titles.set(job.id, cr.title);
     if (cr.state === "merged") {
       await ctx.transition(job, "merged");
       await maybeFinishParent(ctx, job);
@@ -47,7 +49,10 @@ export async function mergeQueuePass(ctx: Ctx, project: Project): Promise<number
   if (result.ok) {
     let merged = 0;
     for (const job of batch) {
-      const r = await forge.mergeChangeRequest(job.cr_number!, { expectedHeadSha: job.verified_head_sha!, method: project.merge.method });
+      const method = project.merge.method;
+      // Forge-neutral title and body (CONV-3); the forge adapter adds its own number suffix.
+      const commit = method === "squash" ? { title: titles.get(job.id)!, body: `codeplant ticket: ${forge.ticketRef(job.ticket_number)}` } : undefined;
+      const r = await forge.mergeChangeRequest(job.cr_number!, { expectedHeadSha: job.verified_head_sha!, method, ...(commit ? { commit } : {}) });
       if (r.merged) {
         await ctx.event(job, "merge_queue", { action: "merged", batch: batch.map((b) => b.cr_number), sha: r.sha });
         await ctx.transition(job, "merged");

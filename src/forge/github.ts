@@ -7,6 +7,7 @@ import type {
   Forge,
   LabelTarget,
   MergedChangeRequest,
+  MergeOptions,
   MergeResult,
   Ticket,
   TriggeredTicket,
@@ -161,14 +162,17 @@ export class GitHubForge implements Forge {
 
   async mergeChangeRequest(
     number: number,
-    opts: { expectedHeadSha: string; method: "merge" | "squash" | "rebase" },
+    opts: MergeOptions,
   ): Promise<MergeResult> {
+    const commit =
+      opts.method === "squash" && opts.commit ? { commit_title: `${opts.commit.title} (#${number})`, commit_message: opts.commit.body } : {};
     try {
       const { data } = await this.octokit.rest.pulls.merge({
         ...this.repoParams,
         pull_number: number,
         sha: opts.expectedHeadSha,
         merge_method: opts.method,
+        ...commit,
       });
       return data.merged ? { merged: true, sha: data.sha } : { merged: false, message: data.message };
     } catch (err) {

@@ -38,6 +38,16 @@ export interface ChangeRequestInfo extends ChangeRequest {
   title: string;
 }
 
+export interface MergeOptions {
+  expectedHeadSha: string;
+  method: "merge" | "squash" | "rebase";
+  /**
+   * Squash commit title and body, forge-neutral. Used only for `squash`. Each adapter adds its own
+   * change request number suffix to the title, e.g. `(#N)` or `(!N)`.
+   */
+  commit?: { title: string; body: string };
+}
+
 export interface MergedChangeRequest {
   number: number;
   title: string;
@@ -80,7 +90,7 @@ export interface Forge {
   listChangeRequestComments(number: number, afterId: number): Promise<Comment[]>;
   postChangeRequestComment(number: number, body: string): Promise<number>;
   /** Merge if the head is still `expectedHeadSha`; never force. */
-  mergeChangeRequest(number: number, opts: { expectedHeadSha: string; method: "merge" | "squash" | "rebase" }): Promise<MergeResult>;
+  mergeChangeRequest(number: number, opts: MergeOptions): Promise<MergeResult>;
   /** Change requests whose commits include `sha` (for defect attribution). */
   changeRequestsForCommit(sha: string): Promise<number[]>;
   listMergedChangeRequests(since: Date): Promise<MergedChangeRequest[]>;
