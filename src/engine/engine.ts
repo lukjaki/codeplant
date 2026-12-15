@@ -1,7 +1,7 @@
 import type { Project } from "../config.js";
 import { isOn } from "../flags.js";
 import { renderNotice } from "../render.js";
-import { type HeartbeatJob, type Job, type JobState, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
+import { type HeartbeatJob, type Job, type JobState, type QueuedReason, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
 import { cleanupJob } from "./cleanup.js";
 import { AgentFailedError, Ctx, type EngineDeps } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
@@ -24,6 +24,14 @@ const STAGE_PRIORITY: Partial<Record<JobState, number>> = {
 };
 
 const HELD_QUEUE = "held: review queue full";
+
+/** Readable texts for the `held` event (flag `factory_activity`); `dependency` names the job. */
+const REASON_TEXT: Record<Exclude<QueuedReason, "dependency">, string> = {
+  global_limit: "concurrency limit (max_concurrent_jobs)",
+  project_limit: "project concurrency limit",
+  budget: "monthly budget reached",
+  review_queue: "review queue full",
+};
 
 /** The sweep of orphan files runs on the first tick and then once an hour (ticket #25). */
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
@@ -143,9 +151,11 @@ export class Engine {
     const { config, store } = this.deps;
     const all = await store.listJobs({ activeOnly: true });
     const byId = new Map((await store.listJobs()).map((j) => [j.id, j]));
+    // With `factory_activity` on, dependency-blocked jobs stay candidates so they get a reason.
+    const reasons = isOn("factory_activity");
     const candidates = all
       .filter((j) => STATIONS[j.state] && !this.running.has(j.id))
-      .filter((j) => j.depends_on.every((d) => byId.get(d)?.state === "merged"))
+      .filter((j) => reasons || j.depends_on.every((d) => byId.get(d)?.state === "merged"))
       .sort((a, b) => priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
     const perProject = new Map<string, number>();
     for (const id of this.running.keys()) {
@@ -161,6 +171,7 @@ export class Engine {
       const past = ["in_review", "shipping", "reviewing", "verifying"].includes(j.state) || (j.state === "implementing" && j.implement_runs > 0);
       if (past) inFlight.set(j.project_id, (inFlight.get(j.project_id) ?? 0) + 1);
     }
+    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global);
     for (const job of candidates) {
       if (global >= config.max_concurrent_jobs) break;
       const project = this.ctx.project(job);
@@ -186,17 +197,89 @@ export class Engine {
     return picked;
   }
 
-  /** Budget-aware admission: past the monthly budget, no new work starts; started work finishes. */
-  private async withinBudget(project: Project, job: Job): Promise<boolean> {
+  /**
+   * The scheduler pass with `factory_activity` on (D4). Each skipped candidate gets the first
+   * reason that blocks it, in this order: dependency, global_limit, project_limit, budget,
+   * review_queue. After the global limit is hit, no more jobs start, but every remaining
+   * candidate still gets a reason. No held text goes to `note`.
+   */
+  private async pickWithReasons(
+    candidates: Job[],
+    byId: ReadonlyMap<string, Job>,
+    perProject: Map<string, number>,
+    inFlight: Map<string, number>,
+    global: number,
+  ): Promise<Job[]> {
+    const { config, store } = this.deps;
+    const picked: Job[] = [];
+    for (const job of candidates) {
+      const dep = job.depends_on.find((d) => byId.get(d)?.state !== "merged");
+      if (dep !== undefined) {
+        await this.setQueuedReason(job, "dependency", { text: `waiting for ${dep} to merge`, depends_on: dep });
+        continue;
+      }
+      if (global >= config.max_concurrent_jobs) {
+        await this.setQueuedReason(job, "global_limit", { max_concurrent_jobs: config.max_concurrent_jobs });
+        continue;
+      }
+      const project = this.ctx.project(job);
+      const n = perProject.get(project.id) ?? 0;
+      if (n >= project.limits.max_concurrent) {
+        await this.setQueuedReason(job, "project_limit", { max_concurrent: project.limits.max_concurrent });
+        continue;
+      }
+      const over = await this.budgetReached(project, job);
+      if (over) {
+        await this.setQueuedReason(job, "budget", over);
+        continue;
+      }
+      if (job.state === "implementing" && job.implement_runs === 0) {
+        const busy = inFlight.get(project.id) ?? 0;
+        if (busy >= project.limits.review_queue_cap) {
+          await this.setQueuedReason(job, "review_queue", { in_flight: busy });
+          continue;
+        }
+        inFlight.set(project.id, busy + 1);
+        if (job.note === HELD_QUEUE) await store.updateJob(job.id, { note: null });
+      }
+      await this.setQueuedReason(job, null);
+      picked.push(job);
+      perProject.set(project.id, n + 1);
+      global++;
+    }
+    return picked;
+  }
+
+  /**
+   * Store a changed `queued_reason`. A new non-null reason also appends one `held` event;
+   * clearing the reason appends none. The same reason again writes nothing.
+   */
+  private async setQueuedReason(job: Job, reason: QueuedReason | null, details: Record<string, unknown> = {}): Promise<void> {
+    if ((job.queued_reason ?? null) === reason) return;
+    await this.deps.store.updateJob(job.id, { queued_reason: reason });
+    if (reason === null) return;
+    const text = reason === "dependency" ? undefined : REASON_TEXT[reason];
+    await this.ctx.event(job, "held", { reason, ...(text ? { text } : {}), ...details });
+  }
+
+  /** The month's spend when the budget holds this new job back; null when the job may start. Writes nothing. */
+  private async budgetReached(project: Project, job: Job): Promise<{ spent: number; budget: number } | null> {
     const budget = project.limits.monthly_budget_usd;
-    if (!budget) return true;
+    if (!budget) return null;
     const isNew = job.state === "grilling" && job.round === 0 && job.station_attempt === 0;
-    if (!isNew) return true;
+    if (!isNew) return null;
     const month = new Date().toISOString().slice(0, 7);
     const spent = (await this.deps.store.listJobs({ projectId: project.id }))
       .filter((j) => j.updated_at.startsWith(month))
       .reduce((s, j) => s + j.cost_usd, 0);
-    if (spent < budget) return true;
+    return spent < budget ? null : { spent, budget };
+  }
+
+  /** Budget-aware admission: past the monthly budget, no new work starts; started work finishes. */
+  private async withinBudget(project: Project, job: Job): Promise<boolean> {
+    const over = await this.budgetReached(project, job);
+    if (!over) return true;
+    const { spent, budget } = over;
     if (job.note !== "held: monthly budget reached") {
       await this.deps.store.updateJob(job.id, { note: "held: monthly budget reached" });
       await this.ctx.event(job, "held", { reason: "monthly budget reached", spent, budget });
