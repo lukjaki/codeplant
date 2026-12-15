@@ -54,19 +54,20 @@ Agents never change `.codeplant/` (recipe and knowledge): humans make these chan
 3. Merge that change request, add the `codeplant` label to an issue (or comment `/codeplant`), then run:
 
 ```bash
-./dist/cli.js run
+./dist/cli.js start
 ```
 
-Answer the grilling rounds in the issue comments and approve the spec with `/approve-spec`. Review the pull request codeplant opens: comment `/fix` after your review comments to send them back through the factory, or `/merge` to enqueue it. To watch the floor while `run` works:
+`start` runs the factory and serves the dashboard in one process. It prints the dashboard URL (http://127.0.0.1:7420 by default). Press Ctrl-C to stop it.
 
-```bash
-./dist/cli.js dashboard
-```
+Answer the grilling rounds in the issue comments and approve the spec with `/approve-spec`. Review the pull request codeplant opens: comment `/fix` after your review comments to send them back through the factory, or `/merge` to enqueue it.
 
 Other commands:
 
+- `start [--port <n>] [--host <host>] [--poll-interval <seconds>]`: run the factory and the dashboard in one process. `--poll-interval` overrides `poll_interval_seconds` for this process only.
+- `run`: run the factory without the dashboard.
 - `run --once`: advance every job until idle, then exit.
-- `serve [--port <n>] [--host <host>]` and `dashboard [--port <n>]`.
+- `dashboard [--port <n>]`: serve the dashboard only, while a separate `run` does the work.
+- `serve [--port <n>] [--host <host>]`: run the team server (webhooks, OAuth, API and dashboard).
 - `jobs [--all] [--json]` (`codeplant jobs --json` prints the job list as a JSON array for scripts), `events <job>`.
 - `ledger [--json]`, `baseline collect --since <date>`, `baseline report`.
 - `init`, `secrets set <name>`, `secrets list`, `config example`.

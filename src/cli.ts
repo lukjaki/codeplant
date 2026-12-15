@@ -8,6 +8,7 @@ import { Engine } from "./engine/engine.js";
 import { runInit } from "./init.js";
 import { formatJobsJson, selectJobs } from "./jobs.js";
 import { buildLedger } from "./ledger.js";
+import { startLocal } from "./local.js";
 import { driverFactory, forgeFactory, makeSandbox, openStore, secretProvider } from "./runtime.js";
 import { CodeplantServer } from "./server/server.js";
 import { buildStatus, formatStatusJson, formatStatusText } from "./status.js";
@@ -66,6 +67,16 @@ program
     } finally {
       await store.close();
     }
+  });
+
+program
+  .command("start")
+  .description("local mode in one process: run the factory and serve the dashboard (no auth, loopback only)")
+  .option("--port <n>", "port (default from config)")
+  .option("--host <host>", "bind address (default from config)")
+  .option("--poll-interval <seconds>", "poll the forge every <seconds> (default from config)")
+  .action(async (opts: { port?: string; host?: string; pollInterval?: string }) => {
+    await startLocal({ config: config(), ...opts, build: makeEngine, log });
   });
 
 program

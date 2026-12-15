@@ -26,7 +26,7 @@ A dry run of the full Verify gate on a synthetic change passed every check in ab
 
 3. Answer grilling rounds in the issue, approve the spec with `/approve-spec`, run `run --once` again after each reply.
 4. Review the pull request (it targets `pilot`). Comment, then `/fix`, or `/merge`.
-5. In a second terminal, the floor: `./dist/cli.js dashboard` → http://127.0.0.1:7420.
+5. When you stop stepping by hand, run `./dist/cli.js start`. It gives the factory and the floor in one terminal: it advances jobs and serves the dashboard at http://127.0.0.1:7420. Press Ctrl-C to stop it.
 
 Inspect a job with `./dist/cli.js jobs`, `./dist/cli.js events codeplant-3`, and the archived runs (brief, outputs, agent log) in `~/.codeplant/data/jobs/<job>/runs/`.
 

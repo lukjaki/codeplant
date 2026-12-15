@@ -288,14 +288,15 @@ export class ScriptedDriver implements AgentDriver {
   readonly name = "scripted";
   readonly calls: StationName[] = [];
 
-  constructor(private readonly script: Partial<Record<StationName, (ctx: ScriptContext) => void>>) {}
+  /** A handler may return a promise; `run()` waits for it (tests use this to block a station). */
+  constructor(private readonly script: Partial<Record<StationName, (ctx: ScriptContext) => void | Promise<void>>>) {}
 
   async run(req: AgentRunRequest): Promise<AgentRunResult> {
     this.calls.push(req.station);
     const handler = this.script[req.station];
     if (!handler) throw new Error(`no script for station ${req.station}`);
     const brief = readFileSync(join(req.workspace, ".codeplant/in/brief.md"), "utf8");
-    handler({
+    await handler({
       workspace: req.workspace,
       station: req.station,
       brief,
