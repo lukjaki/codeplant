@@ -40,6 +40,16 @@ describe("contract schemas", () => {
     expect(messages).toContain("bug specs require a repro section");
   });
 
+  it("requires a rationale for regression-test criteria and at least one criterion that proves the change", () => {
+    const reg = { id: "AC-2", given: "g", when: "w", then: "t", verification: "regression-test" };
+    const noWhy = SpecSchema.safeParse({ ...spec, acceptance_criteria: [spec.acceptance_criteria[0], reg] });
+    expect(noWhy.success).toBe(false);
+    expect(noWhy.success ? [] : noWhy.error.issues.map((i) => i.message).join()).toContain("rationale");
+    expect(SpecSchema.safeParse({ ...spec, acceptance_criteria: [spec.acceptance_criteria[0], { ...reg, rationale: "shares code" }] }).success).toBe(true);
+    const onlyReg = SpecSchema.safeParse({ ...spec, acceptance_criteria: [{ ...reg, id: "AC-1", rationale: "x" }] });
+    expect(onlyReg.success ? [] : onlyReg.error.issues.map((i) => i.message).join()).toContain("prove the change itself");
+  });
+
   it("requires well-formed question ids in rounds", () => {
     const r = RoundSchema.safeParse({ contract: "codeplant/0.1", round: 1, questions: [{ id: "1", title: "t", body: "b", recommended: "r" }] });
     expect(r.success).toBe(false);

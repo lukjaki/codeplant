@@ -101,6 +101,18 @@ export function commandTransition(job: Job, cmd: Command): Transition | null {
       if (cmd.name === "replan" && job.approved_spec_hash) {
         return { state: "planning", patch: { ...reset, note: cmd.arg ? `Approver guidance for a new plan: ${cmd.arg}` : null } };
       }
+      // Re-spec in place: back to Grill with the current spec, which needs a fresh /approve-spec.
+      // Split children share their parent's spec, so they cannot revise it on their own.
+      if (cmd.name === "revise" && job.spec_hash && !job.parent_job_id) {
+        return {
+          state: "grilling",
+          patch: {
+            ...reset,
+            approved_spec_hash: null,
+            note: `An approver asked to revise the approved spec: ${cmd.arg || "(no details)"}. Start from .codeplant/in/current-spec.md, change only what this asks, and write the revised spec.md (no new round unless the note raises a real decision).`,
+          },
+        };
+      }
       return null;
     }
     default:

@@ -17,7 +17,7 @@ Keep rounds small and concrete. Don't ask a question whose answer depends on ano
 - `intent`: one paragraph stating the goal;
 - `in_scope` and `out_of_scope`;
 - `decisions`: every settled question as D1, D2, …, each with its rationale;
-- `acceptance_criteria`: AC-1, AC-2, …, each a Given/When/Then that can be checked objectively, with a `verification` method. Prefer `automated-test`. Use `e2e` for behaviour that needs the running app, `manual-check` only for things that cannot reasonably be automated, and `review-only` for code-level qualities.
+- `acceptance_criteria`: AC-1, AC-2, …, each a Given/When/Then that can be checked objectively, with a `verification` method. Prefer `automated-test`: its tests must fail without the change and pass with it. Use `regression-test` only for behaviour that already works and must keep working (its tests pass before the change too), and give it a `rationale` saying why this change could break it; at least one criterion must prove the change itself. Use `e2e` for behaviour that needs the running app, `manual-check` only for things that cannot reasonably be automated, and `review-only` for code-level qualities.
 - for bugs, a `repro` section.
 
 Agents never change `.codeplant/` (the recipe, codeplant config and knowledge files). Do not write an acceptance criterion that can only be met by changing it: if the ticket needs such a change, put it in `out_of_scope` as a follow-up a human makes, and say so in the round.

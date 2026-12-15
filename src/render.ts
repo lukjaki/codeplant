@@ -30,7 +30,8 @@ export function renderSpecForApproval(spec: Spec, hash: string, approvers: strin
   }
   lines.push("**Acceptance criteria**", "", "| ID | Given | When | Then | Verified by |", "|---|---|---|---|---|");
   for (const ac of spec.acceptance_criteria) {
-    lines.push(`| ${ac.id} | ${cell(ac.given)} | ${cell(ac.when)} | ${cell(ac.then)} | ${ac.verification} |`);
+    const how = ac.verification === "regression-test" ? `regression-test (must keep working; not required to fail on base). Why at risk: ${ac.rationale}` : ac.verification;
+    lines.push(`| ${ac.id} | ${cell(ac.given)} | ${cell(ac.when)} | ${cell(ac.then)} | ${cell(how)} |`);
   }
   if (spec.repro) {
     lines.push("", "**Repro**", ...spec.repro.steps.map((s, i) => `${i + 1}. ${s}`), `Expected: ${spec.repro.expected}`, `Actual: ${spec.repro.actual}`);
@@ -74,7 +75,7 @@ export function renderEscalation(reason: string, details: string[]): string {
     reason,
     ...(details.length ? ["", ...details.map((d) => `- ${d}`)] : []),
     "",
-    "Approvers: `/retry <hint>` to try again with guidance, `/replan <guidance>` to go back to planning, or `/abandon`.",
+    "Approvers: `/retry <hint>` to try again with guidance, `/replan <guidance>` to go back to planning, `/revise <note>` to change the approved spec, or `/abandon`.",
     "",
     MARKER,
   ].join("\n");
@@ -120,9 +121,10 @@ export function renderChangeRequestBody(args: {
   for (const ac of spec.acceptance_criteria.filter((a) => args.acIds.includes(a.id))) {
     const tests = implement.tests.filter((t) => t.ac === ac.id);
     const testCell = tests.length ? tests.map((t) => `\`${t.file}\` › ${cell(t.name)}`).join("<br>") : "—";
-    const automated = ac.verification === "automated-test" || ac.verification === "e2e";
+    const automated = ac.verification === "automated-test" || ac.verification === "regression-test" || ac.verification === "e2e";
+    const basefail = ac.verification === "regression-test" ? "n/a (regression)" : automated ? mark(`basefail.${ac.id}`) : "—";
     lines.push(
-      `| ${ac.id} | ${cell(`Given ${ac.given}, when ${ac.when}, then ${ac.then}`)} | ${ac.verification} | ${testCell} | ${automated ? mark(`trace.${ac.id}`) : "👀 human"} | ${automated ? mark(`basefail.${ac.id}`) : "—"} | ${mark(`holdout.${ac.id}`)} |`,
+      `| ${ac.id} | ${cell(`Given ${ac.given}, when ${ac.when}, then ${ac.then}`)} | ${ac.verification} | ${testCell} | ${automated ? mark(`trace.${ac.id}`) : "👀 human"} | ${basefail} | ${mark(`holdout.${ac.id}`)} |`,
     );
   }
   if (flags.length) lines.push("", "### ⚠️ Needs a human look", "", ...flags.map((f) => `- **${f.id}**: ${f.summary}`));

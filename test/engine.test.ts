@@ -312,6 +312,45 @@ describe("factory pipeline", () => {
     expect((await job()).state).toBe("in_review");
   });
 
+  it("revises the approved spec of an escalated job in place with /revise", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const broken = standardScript({
+      implement: (ctx) => {
+        ctx.write("src/multiply.mjs", "export function multiply(a, b) {\n  return 0;\n}\n");
+        ctx.write("test/multiply.test.mjs", MULTIPLY_TEST);
+        ctx.write(".codeplant/out/implement.json", IMPLEMENT);
+      },
+    });
+    await approveSpec(engine(broken));
+    const before = await job();
+    expect(before.state).toBe("escalated");
+
+    let sawCurrentSpec = false;
+    let sawNote = false;
+    const revised = standardScript({
+      grill: (ctx) => {
+        sawCurrentSpec = existsSync(join(ctx.workspace, ".codeplant/in/current-spec.md"));
+        sawNote = ctx.brief.includes("revise the approved spec: say it returns the exact product");
+        ctx.write(".codeplant/out/spec.md", spec(1, ac("AC-1", "it returns the exact product")));
+      },
+    });
+    forge.comment(1, "alice", "/revise say it returns the exact product");
+    await engine(revised).runUntilIdle();
+    const after = await job();
+    expect(sawCurrentSpec).toBe(true);
+    expect(sawNote).toBe(true);
+    expect(after.state).toBe("awaiting_approval");
+    expect(after.approved_spec_hash).toBeNull();
+    expect(after.spec_hash).not.toBe(before.spec_hash);
+    expect(forge.commentsOn(1).at(-1)?.body).toContain("the exact product");
+
+    forge.comment(1, "alice", "/approve-spec");
+    // The earlier implementation is kept (as with /replan), so the new plan edits existing files.
+    const existing = PLAN.replace('"+src/multiply.mjs", "+test/multiply.test.mjs"', '"src/multiply.mjs", "test/multiply.test.mjs"');
+    await engine(standardScript({ plan: (ctx) => ctx.write(".codeplant/out/plan.md", existing), implement: writeGood })).runUntilIdle();
+    expect((await job()).state).toBe("in_review");
+  });
+
   it("escalates at once with the agent's message when the agent cannot run", async () => {
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     let calls = 0;

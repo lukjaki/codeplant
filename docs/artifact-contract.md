@@ -111,7 +111,8 @@ acceptance_criteria:
     given: "…"
     when: "…"
     then: "…"
-    verification: automated-test | e2e | manual-check | review-only
+    verification: automated-test | regression-test | e2e | manual-check | review-only
+    rationale: "…"          # regression-test only: why this change could break the behaviour
 repro:                     # bug only
   steps: [ "…" ]
   expected: "…"

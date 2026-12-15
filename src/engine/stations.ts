@@ -57,7 +57,10 @@ export async function grill(ctx: Ctx, job: Job): Promise<boolean> {
     else if (allowed(c.author)) untrusted.push({ source: `reply (comment ${c.id})`, author: c.author, content: c.body });
   }
 
-  const { outDir } = resetIO(ws.path);
+  const { inDir, outDir } = resetIO(ws.path);
+  const currentSpec = join(ctx.specDir(job), "spec.md");
+  const revising = !!job.spec_hash && existsSync(currentSpec);
+  if (revising) copyFileSync(currentSpec, join(inDir, "current-spec.md"));
   const nextRound = job.round + 1;
   const ref = forge.ticketRef(job.ticket_number);
   const brief = renderBrief({
@@ -66,7 +69,7 @@ export async function grill(ctx: Ctx, job: Job): Promise<boolean> {
     attempt: job.station_attempt + 1,
     role: [...READ_ONLY_ROLE, `This ticket is ${ref}. Rounds already posted: ${job.round}.`, KNOWLEDGE_HINT],
     skill: loadSkill("grill"),
-    inputs: [],
+    inputs: revising ? [{ file: ".codeplant/in/current-spec.md", description: "the spec written earlier; an approver asked to revise it" }] : [],
     outputs: [
       { file: ".codeplant/out/round.md", description: `if decisions remain: frontmatter with \`contract: codeplant/0.1\`, \`round: ${nextRound}\`, \`self_answered\`, \`questions\`.` },
       { file: ".codeplant/out/spec.md", description: `if nothing is left to decide: the spec frontmatter with \`ticket: "${ref}"\`, \`work_type\`, \`intent\`, scope, \`decisions\`, \`acceptance_criteria\` (and \`repro\` for bugs).` },
@@ -101,6 +104,11 @@ export async function grill(ctx: Ctx, job: Job): Promise<boolean> {
   if (!v.ok) return ctx.rejectOutput(job, "grill", v.errors);
   if (v.value.ticket !== ref) return ctx.rejectOutput(job, "grill", [`ticket must be "${ref}"`]);
   const hash = sha256(v.raw);
+  if (job.spec_hash && job.spec_hash !== hash) {
+    // Holdout tests were written from the old spec; the next Implement must get fresh ones.
+    rmSync(join(ctx.jobDir(job), "holdout.json"), { force: true });
+    rmSync(join(ctx.jobDir(job), "holdout"), { recursive: true, force: true });
+  }
   writeFileSync(join(ctx.specDir(job), "spec.md"), v.raw);
   const gate = await forge.postComment(job.ticket_number, renderSpecForApproval(v.value, hash, project.approvers));
   await ctx.transition(job, "awaiting_approval", {

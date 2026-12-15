@@ -74,6 +74,14 @@ describe("human commands", () => {
     expect(commandTransition(job("awaiting_repro_confirmation"), { name: "confirm-repro", arg: "" })?.state).toBe("planning");
     expect(commandTransition(job("awaiting_repro_confirmation"), { name: "approve-plan", arg: "" })).toBeNull();
   });
+
+  it("re-opens the approved spec of an escalated job with /revise, but not for split children", () => {
+    const t = commandTransition(job("escalated", { approved_spec_hash: "h", repair_attempts: 3 }), { name: "revise", arg: "make AC-4 a regression test" });
+    expect(t).toMatchObject({ state: "grilling", patch: { approved_spec_hash: null, repair_attempts: 0, escalation_reason: null } });
+    expect(t?.patch?.note).toContain("make AC-4 a regression test");
+    expect(commandTransition(job("escalated", { parent_job_id: "p-1" }), { name: "revise", arg: "x" })).toBeNull();
+    expect(commandTransition(job("escalated", { spec_hash: null }), { name: "revise", arg: "x" })).toBeNull();
+  });
 });
 
 describe("scheduler priority", () => {

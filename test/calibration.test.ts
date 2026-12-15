@@ -99,14 +99,23 @@ describe("gate calibration: planted defects", () => {
     base = await git(local, "rev-parse", "HEAD");
   });
 
-  async function verifyChange(c: Partial<Case>) {
+  async function verifyChange(c: Partial<Case>, over: { spec?: Spec; plan?: Plan; implement?: ImplementReport; acIds?: string[] } = {}) {
     await git(local, "checkout", "--quiet", "--force", "-B", `case-${Math.random().toString(36).slice(2)}`, base);
     writeFiles(local, { ...GOOD, ...(c.files ?? {}), ...(c.recipe ? { ".codeplant/recipe.yml": c.recipe } : {}) });
     for (const f of c.remove ?? []) rmSync(join(local, f));
     await git(local, "add", "-A");
     await git(local, ...ID, "commit", "--quiet", "-m", "change");
     const head = await git(local, "rev-parse", "HEAD");
-    return runFullVerify({ repo: local, baseSha: base, headSha: head, spec, plan, implement, acIds: ["AC-1"], scratch: join(root, "scratch") });
+    return runFullVerify({
+      repo: local,
+      baseSha: base,
+      headSha: head,
+      spec: over.spec ?? spec,
+      plan: over.plan ?? plan,
+      implement: over.implement ?? implement,
+      acIds: over.acIds ?? ["AC-1"],
+      scratch: join(root, "scratch"),
+    });
   }
 
   it("passes the good change (control)", async () => {
@@ -123,4 +132,57 @@ describe("gate calibration: planted defects", () => {
       if (c.result !== "flag") expect(r.result).not.toBe("pass");
     });
   }
+});
+
+// Regression criteria (added in the self-hosting pilot) guard behaviour that already works, so their
+// tests pass on base. They are exempt from base-fails, but that must not weaken anything else.
+describe("gate calibration: regression-test criteria", () => {
+  const withRegression: Spec = SpecSchema.parse({
+    ...spec,
+    acceptance_criteria: [
+      ...spec.acceptance_criteria,
+      { id: "AC-2", given: "two numbers", when: "added", then: "sum", verification: "regression-test", rationale: "multiply lives next to add" },
+    ],
+  });
+  const plan2: Plan = PlanSchema.parse({ ...plan, steps: [{ ...plan.steps[0]!, covers: ["AC-1", "AC-2"] }] });
+  const REGRESSION_TEST = { "test/add-still-works.test.mjs": 'import { add } from "../src/math.mjs";\n// AC-2 still adds\nif (add(2, 3) !== 5) throw new Error("AC-2");\n' };
+  const implement2: ImplementReport = { ...implement, tests: [...implement.tests, { ac: "AC-2", file: "test/add-still-works.test.mjs", name: "AC-2 still adds" }] };
+  let root: string;
+  let local: string;
+  let base: string;
+
+  beforeAll(async () => {
+    root = tempDir();
+    ({ local } = await makeRepo(root, { ...SAMPLE_REPO, ".codeplant/recipe.yml": COVERED, "package.json": '{"type":"module"}\n', "coverage.mjs": COVERAGE_SCRIPT }));
+    base = await git(local, "rev-parse", "HEAD");
+  });
+
+  async function verify(files: Record<string, string>, impl: ImplementReport) {
+    await git(local, "checkout", "--quiet", "--force", "-B", `reg-${Math.random().toString(36).slice(2)}`, base);
+    writeFiles(local, { ...GOOD, ...files });
+    await git(local, "add", "-A");
+    await git(local, ...ID, "commit", "--quiet", "-m", "change");
+    const head = await git(local, "rev-parse", "HEAD");
+    return runFullVerify({ repo: local, baseSha: base, headSha: head, spec: withRegression, plan: plan2, implement: impl, acIds: ["AC-1", "AC-2"], scratch: join(root, "scratch") });
+  }
+
+  it("passes a regression test that also passes on base (control)", async () => {
+    const r = await verify(REGRESSION_TEST, implement2);
+    expect(r.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    expect(r.checks.find((c) => c.id === "trace.AC-2")?.result).toBe("pass");
+    expect(r.checks.find((c) => c.id === "basefail.AC-2")).toBeUndefined();
+    expect(r.checks.find((c) => c.id === "basefail.AC-1")?.result).toBe("pass");
+  });
+
+  it("catches: a vacuous test for the other criterion still fails base-fails", async () => {
+    const r = await verify({ ...REGRESSION_TEST, "test/multiply.test.mjs": "// AC-1 multiplies\nif (2 * 3 !== 6) throw new Error('AC-1');\n" }, implement2);
+    expect(r.checks.find((c) => c.id === "basefail.AC-1")?.result).toBe("fail");
+    expect(r.result).not.toBe("pass");
+  });
+
+  it("catches: a regression criterion with no tagged test", async () => {
+    const r = await verify({}, implement);
+    expect(r.checks.find((c) => c.id === "trace.AC-2")?.result).toBe("fail");
+    expect(r.result).not.toBe("pass");
+  });
 });

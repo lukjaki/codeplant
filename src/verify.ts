@@ -164,9 +164,9 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
     if (!loaded.ok) return report(loaded.errors.map((e) => ({ id: "recipe", result: "misconfigured", summary: e })));
     const recipe = loaded.recipe;
     const scoped = input.spec.acceptance_criteria.filter((a) => input.acIds.includes(a.id));
-    const automated = scoped.filter((a) => a.verification === "automated-test" || a.verification === "e2e");
+    const automated = scoped.filter((a) => a.verification === "automated-test" || a.verification === "regression-test" || a.verification === "e2e");
     const missing = missingRecipeKeys(recipe, {
-      testSelect: scoped.some((a) => a.verification === "automated-test") || !!input.holdout,
+      testSelect: scoped.some((a) => a.verification === "automated-test" || a.verification === "regression-test") || !!input.holdout,
       e2e: scoped.some((a) => a.verification === "e2e"),
     });
     if (missing.length) return report(missing);
@@ -197,7 +197,8 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
       );
     }
 
-    // 3. Base fails: the same tests must fail without the change (automated-test ACs).
+    // 3. Base fails: the same tests must fail without the change (automated-test ACs only; regression-test
+    // criteria guard behaviour that already works, so their tests pass on base by design).
     const unit = automated.filter((a) => a.verification === "automated-test" && testsFor(a.id).length);
     if (unit.length && !checks.some((c) => c.result === "fail")) {
       await cleanWorktree(input.repo, baseDir, input.baseSha);

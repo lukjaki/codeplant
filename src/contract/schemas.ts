@@ -37,15 +37,28 @@ export const RoundSchema = z
   .superRefine((r, ctx) => uniqueIds(r.questions.map((q) => q.id), "questions", ctx));
 export type Round = z.infer<typeof RoundSchema>;
 
-export const VerificationMethod = z.enum(["automated-test", "e2e", "manual-check", "review-only"]);
+/**
+ * How a criterion is proven. `automated-test` tests must fail without the change and pass with it.
+ * `regression-test` is for behaviour that already works and must keep working: its tests must run
+ * and pass, but they pass on the base commit too, so the base-fails check does not apply.
+ */
+export const VerificationMethod = z.enum(["automated-test", "regression-test", "e2e", "manual-check", "review-only"]);
 
-export const AcceptanceCriterionSchema = z.object({
-  id: acId,
-  given: text,
-  when: text,
-  then: text,
-  verification: VerificationMethod,
-});
+export const AcceptanceCriterionSchema = z
+  .object({
+    id: acId,
+    given: text,
+    when: text,
+    then: text,
+    verification: VerificationMethod,
+    /** Required for regression-test: why this change could break the behaviour. */
+    rationale: z.string().trim().optional(),
+  })
+  .superRefine((a, ctx) => {
+    if (a.verification === "regression-test" && !a.rationale) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["rationale"], message: "regression-test criteria need a rationale: why this change could break the behaviour" });
+    }
+  });
 export type AcceptanceCriterion = z.infer<typeof AcceptanceCriterionSchema>;
 
 /** Grill output once the design tree is settled: the spec humans approve. */
@@ -75,6 +88,13 @@ export const SpecSchema = z
   .superRefine((s, ctx) => {
     uniqueIds(s.acceptance_criteria.map((a) => a.id), "acceptance_criteria", ctx);
     uniqueIds(s.decisions.map((d) => d.id), "decisions", ctx);
+    if (s.acceptance_criteria.every((a) => a.verification === "regression-test")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["acceptance_criteria"],
+        message: "at least one criterion must prove the change itself; regression-test criteria only guard existing behaviour",
+      });
+    }
     if (s.work_type === "bug" && !s.repro) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["repro"], message: "bug specs require a repro section" });
     }

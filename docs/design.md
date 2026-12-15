@@ -60,7 +60,7 @@ Skill: `grilling`. Station is read-only.
 - Grilling ends when every branch of the tree is decided. The agent then writes the **structured spec** ([ADR-0003](adr/0003-structured-spec.md)):
   - YAML frontmatter that codeplant validates against a schema.
   - Sections: *Intent*, *In scope / Out of scope*, *Decisions* (the settled tree, with rationale), *Acceptance criteria*, and *Repro* (bugs only).
-  - Each AC has an ID (`AC-n`), a Given/When/Then statement and a **verification method**: `automated-test` | `e2e` | `manual-check` | `review-only`.
+  - Each AC has an ID (`AC-n`), a Given/When/Then statement and a **verification method**: `automated-test` | `regression-test` | `e2e` | `manual-check` | `review-only`. `regression-test` marks behaviour that already works and must keep working: its tests must pass but are exempt from base-fails, it needs a rationale, and a spec cannot consist of regression criteria alone.
 - **Approval:** configured approvers comment `/approve-spec`, which binds the approval to the **spec hash**, or `/revise <note>`, which starts another grilling round. Editing the spec after approval invalidates the approval.
 - No auto-approval in v1.
 
@@ -99,7 +99,7 @@ Skill: `tdd`.
 **Deterministic. No agent and no LLM.** codeplant runs it from the recipe in a **clean container**, cheapest checks first:
 
 1. **Basics:** install, build, typecheck, lint, format, full test suite.
-2. **Traceability:** every `automated-test` / `e2e` AC has at least one tagged test, and all of them pass. Base-fails / head-passes is re-confirmed.
+2. **Traceability:** every `automated-test` / `regression-test` / `e2e` AC has at least one tagged test, and all of them pass. Base-fails / head-passes is re-confirmed for `automated-test` ACs.
 3. **Holdout tests:** acceptance tests written from the approved spec by a separate agent, never shown to Implement ([ADR-0016](adr/0016-holdout-tests.md)).
 4. **Diff hygiene:** guardrails re-checked; secret scan; new dependencies outside the allowlist get flagged; size within the plan; suspicious changes force human review (new network calls, new CI steps, obfuscated code).
 5. **Diff coverage:** changed lines meet the per-project threshold.
@@ -280,7 +280,7 @@ Defenses are layered and mostly mechanical:
 | `/approve-spec` | ticket | approver | Approve the spec (bound to its hash) |
 | `/revise <note>` | ticket | approver | Start another grilling round |
 | `/confirm-repro` | ticket | approver | Accept a manual reproduction |
-| `/retry <hint>` · `/replan` · `/abandon` | ticket | approver | Resolve an escalation |
+| `/retry <hint>` · `/replan` · `/revise <note>` · `/abandon` | ticket | approver | Resolve an escalation (`/revise` re-opens the approved spec: Grill revises it and it needs `/approve-spec` again) |
 | `/fix` | change request | reviewer | Start a scoped repair from review comments |
 | `/merge` | change request | reviewer with merge rights | Enqueue in the merge queue |
 | `/attribute <CR>` | bug ticket | approver | Confirm or set defect attribution |
