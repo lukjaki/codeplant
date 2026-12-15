@@ -202,7 +202,7 @@ commands:
   lint: pnpm eslint .
   format_check: pnpm prettier --check .
   test: pnpm vitest run
-  test_select: pnpm vitest run -t "{tag}"      # {tag} → "AC-1"
+  test_select: node scripts/test-select.mjs "{tag}"  # {tag} → "AC-1"; must exit non-zero when no test matches
   coverage: pnpm vitest run --coverage --reporter=json
   run: pnpm start                               # optional
   preview: ./scripts/preview.sh                 # optional
@@ -210,6 +210,8 @@ commands:
 coverage_report: coverage/coverage-final.json
 protected_paths: [ "prisma/migrations/**", "src/auth/**", ".github/**" ]
 ```
+`test_select` must exit non-zero when no test name contains `{tag}`. Plain `vitest run -t "{tag}"` exits 0 on an empty match, so wrap it. [scripts/test-select.mjs](../scripts/test-select.mjs) is an example of such a wrapper for vitest. Verify probes `test_select` with a tag that no test can match. When the probe exits 0, the check `trace.select` reports `misconfigured`.
+
 If a gate needs a command the recipe doesn't define, that gate reports `misconfigured`. **Gates fail closed.**
 
 ## 7. Versioning

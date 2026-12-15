@@ -17,6 +17,8 @@ Verify is run entirely by codeplant from the recipe, in a clean container, in th
 Additional rules:
 - If a gate's prerequisites are missing, it reports `MISCONFIGURED` and **blocks**.
 - Failures enter a bounded **repair loop**: retry limit (default 3), no-progress detection, then escalation offering `/retry`, `/replan` and `/abandon`.
+- `test_select` must exit non-zero when no test matches the tag. Before the trace checks, Verify runs it once on head with a tag that no test can contain (`codeplant-no-such-test-<hex>`). When this **empty-match probe** exits 0, Verify reports the check `trace.select` as `misconfigured` and stops. No `trace.AC-n`, `basefail.AC-n` or `holdout.AC-n` check runs, so none can pass on "nothing ran". The probe never runs on base, so a test that cannot load on base still counts as a base failure.
+- Every test file that the Implement report (or the repro test) lists must exist on head. Otherwise `trace.AC-n` fails and names each missing file. Base-fails never skips a listed file.
 - A **gate calibration suite** (a fixture repo with planted defects) proves in CI that each gate catches its defect.
 
 ## Consequences

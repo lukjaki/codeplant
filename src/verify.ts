@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { checkGuardrails } from "./checks.js";
@@ -165,8 +165,9 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
     const recipe = loaded.recipe;
     const scoped = input.spec.acceptance_criteria.filter((a) => input.acIds.includes(a.id));
     const automated = scoped.filter((a) => a.verification === "automated-test" || a.verification === "regression-test" || a.verification === "e2e");
+    const needsTestSelect = scoped.some((a) => a.verification === "automated-test" || a.verification === "regression-test") || !!input.holdout;
     const missing = missingRecipeKeys(recipe, {
-      testSelect: scoped.some((a) => a.verification === "automated-test" || a.verification === "regression-test") || !!input.holdout,
+      testSelect: needsTestSelect,
       e2e: scoped.some((a) => a.verification === "e2e"),
     });
     if (missing.length) return report(missing);
@@ -176,7 +177,23 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
     const checks = await runBasics(headDir, recipe, run);
     if (checks.some((c) => c.result === "fail")) return report(checks);
 
-    // 2. Traceability: each automated AC has tagged tests that pass on head.
+    // 2a. Empty-match probe (head only): test_select must exit non-zero when no test matches the tag,
+    // otherwise its exit code cannot show that any tagged test ran (CONV-5).
+    if (needsTestSelect) {
+      const probe = selectCommand(recipe, "automated-test", `codeplant-no-such-test-${randomBytes(6).toString("hex")}`)!;
+      const r = await run(probe, headDir, timeout);
+      if (r.code === 0 && !r.timedOut) {
+        checks.push({
+          id: "trace.select",
+          result: "misconfigured",
+          summary: "commands.test_select exits 0 when no test matches the tag, so it cannot show that tagged tests ran; it must exit non-zero on an empty match",
+          command: probe,
+        });
+        return report(checks);
+      }
+    }
+
+    // 2b. Traceability: each automated AC has tagged tests that exist and pass on head.
     const testsFor = (ac: string) => {
       const t = input.implement.tests.filter((x) => x.ac === ac);
       if (input.reproTest?.ac === ac) t.push(input.reproTest);
@@ -186,6 +203,11 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
       const tests = testsFor(ac.id);
       if (!tests.length) {
         checks.push(failCheck(`trace.${ac.id}`, "no test tagged with this acceptance criterion", `no tests for ${ac.id}`));
+        continue;
+      }
+      const absent = [...new Set(tests.map((t) => t.file).filter((f) => !existsSync(join(headDir, f))))];
+      if (absent.length) {
+        checks.push(failCheck(`trace.${ac.id}`, `listed test file(s) do not exist on head: ${absent.join(", ")}`, absent.map((f) => `missing: ${f}`).join("\n")));
         continue;
       }
       const cmd = selectCommand(recipe, ac.verification, ac.id)!;
@@ -205,12 +227,15 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
       try {
         if (recipe.commands.install) await run(recipe.commands.install, baseDir, timeout, "egress");
         for (const ac of unit) {
-          for (const t of testsFor(ac.id)) {
-            const src = join(headDir, t.file);
-            if (existsSync(src)) {
-              mkdirSync(dirname(join(baseDir, t.file)), { recursive: true });
-              cpSync(src, join(baseDir, t.file));
-            }
+          const files = testsFor(ac.id).map((t) => t.file);
+          const absent = files.filter((f) => !existsSync(join(headDir, f)));
+          if (absent.length) {
+            checks.push(failCheck(`basefail.${ac.id}`, `listed test file(s) do not exist on head: ${absent.join(", ")}`, absent.map((f) => `missing: ${f}`).join("\n")));
+            continue;
+          }
+          for (const f of files) {
+            mkdirSync(dirname(join(baseDir, f)), { recursive: true });
+            cpSync(join(headDir, f), join(baseDir, f));
           }
           const cmd = selectCommand(recipe, ac.verification, ac.id)!;
           const r = await run(cmd, baseDir, timeout);
