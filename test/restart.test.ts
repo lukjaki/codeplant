@@ -78,11 +78,15 @@ describe("ticket restart after an ended job", () => {
     const { engine, project } = engineFor();
     forge.addTicket(1, "One", "body", "alice");
     forge.addTicket(2, "Two", "body", "alice");
+    forge.addTicket(3, "Three", "body", "alice");
     await store.createJob("app", 1, { state: "merged" });
     await store.createJob("app", 2, { state: "done" });
+    await store.createJob("app", 3, { state: "abandoned" });
     expect(await engine.intakeTicket(project, 1, "alice")).toBeNull();
     expect(await engine.intakeTicket(project, 2, "alice")).toBeNull();
-    expect((await store.listJobs()).map((j) => j.id).sort()).toEqual(["app-1", "app-2"]);
+    // Control: the same trigger restarts an abandoned ticket, so the refusals above come from the state check.
+    expect((await engine.intakeTicket(project, 3, "alice"))?.id).toBe("app-3-2");
+    expect((await store.listJobs()).map((j) => j.id).sort()).toEqual(["app-1", "app-2", "app-3", "app-3-2"]);
   });
 
   it("AC-4 creates no job and leaves the job unchanged for a ticket whose job is grilling or escalated", async () => {
@@ -105,6 +109,8 @@ describe("ticket restart after an ended job", () => {
     expect(await engine.intakeTicket(project, 1, "mallory")).toBeNull();
     expect(await engine.intakeTicket(project, 1, null)).toBeNull();
     expect(await store.listJobs()).toHaveLength(1);
+    // Control: a user on trigger_allowlist restarts the same ticket, so the refusals above come from the allowlist check.
+    expect((await engine.intakeTicket(project, 1, "alice"))?.id).toBe("app-1-2");
   });
 
   it("AC-6 an old trigger label on an abandoned ticket creates no job over two polling runs", async () => {
@@ -204,8 +210,14 @@ describe("ticket restart after an ended job", () => {
     await store.createJob("app", 1, { state: "done" });
     await store.createJob("app", 1, { id: "app-1-a", parent_job_id: "app-1", state: "merged" });
     await store.createJob("app", 1, { id: "app-1-b", parent_job_id: "app-1", state: "abandoned" });
+    forge.addTicket(2, "Two", "body", "alice");
+    await store.createJob("app", 2, { state: "done" });
+    await store.createJob("app", 2, { id: "app-2-a", parent_job_id: "app-2", state: "abandoned" });
+    await store.createJob("app", 2, { id: "app-2-b", parent_job_id: "app-2", state: "abandoned" });
     expect(await engine.intakeTicket(project, 1, "alice")).toBeNull();
-    expect(await store.listJobs()).toHaveLength(3);
+    // Control: a split ticket whose child jobs are all abandoned restarts, so the refusal above comes from the merged child job.
+    expect((await engine.intakeTicket(project, 2, "alice"))?.id).toBe("app-2-2");
+    expect((await store.listJobs()).filter((j) => j.ticket_number === 1)).toHaveLength(3);
   });
 
   it("AC-14 a third top-level job gets id app-1-3 and branch codeplant/1-3", async () => {
