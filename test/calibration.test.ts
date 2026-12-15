@@ -107,7 +107,7 @@ describe("gate calibration: planted defects", () => {
 
   async function verifyChange(
     c: Partial<Case>,
-    over: { spec?: Spec; plan?: Plan; implement?: ImplementReport; acIds?: string[]; holdout?: Record<string, string> } = {},
+    over: { spec?: Spec; plan?: Plan; implement?: ImplementReport; acIds?: string[]; holdout?: Record<string, string>; holdoutTests?: string[] } = {},
   ) {
     await git(local, "checkout", "--quiet", "--force", "-B", `case-${Math.random().toString(36).slice(2)}`, base);
     writeFiles(local, { ...GOOD, ...(c.files ?? {}), ...(c.recipe ? { ".codeplant/recipe.yml": c.recipe } : {}) });
@@ -122,7 +122,7 @@ describe("gate calibration: planted defects", () => {
         mkdirSync(dirname(join(dir, file)), { recursive: true });
         writeFileSync(join(dir, file), content);
       }
-      holdout = { dir, report: { contract: "codeplant/0.1", tests: Object.keys(over.holdout).map((file) => ({ ac: "AC-1", file, name: "AC-1 holdout" })) } };
+      holdout = { dir, report: { contract: "codeplant/0.1", tests: (over.holdoutTests ?? Object.keys(over.holdout)).map((file) => ({ ac: "AC-1", file, name: "AC-1 holdout" })) } };
     }
     return runFullVerify({
       repo: local,
@@ -172,6 +172,20 @@ describe("gate calibration: planted defects", () => {
     );
     expect(r.checks.filter((c) => c.id.startsWith("holdout.") && c.result === "pass"), JSON.stringify(r.checks, null, 1)).toEqual([]);
     expect(r.result).toBe("misconfigured");
+  });
+
+  it("runs holdout tests that import a helper file the holdout report does not list", async () => {
+    const r = await verifyChange(
+      {},
+      {
+        holdout: {
+          "test/holdout/multiply.holdout.test.mjs": 'import { twice } from "./holdout-helpers.mjs";\n// AC-1 holdout\nif (twice(3) !== 6) throw new Error("holdout");\n',
+          "test/holdout/holdout-helpers.mjs": 'import { multiply } from "../../src/multiply.mjs";\nexport const twice = (n) => multiply(n, 2);\n',
+        },
+        holdoutTests: ["test/holdout/multiply.holdout.test.mjs"],
+      },
+    );
+    expect(r.checks.find((c) => c.id === "holdout.AC-1")?.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
   });
 
   for (const c of CASES) {

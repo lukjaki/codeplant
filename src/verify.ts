@@ -314,12 +314,12 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
 
     // 6. Holdout tests (never seen by Implement).
     if (input.holdout) {
-      for (const t of input.holdout.report.tests) {
-        const src = join(input.holdout.dir, t.file);
-        if (existsSync(src)) {
-          mkdirSync(dirname(join(headDir, t.file)), { recursive: true });
-          cpSync(src, join(headDir, t.file));
-        }
+      // Copy the folders that hold the listed test files, not only the files themselves: tests
+      // often import a shared helper that has no tests of its own. Other holdout output (say a
+      // file under src/) is never copied, so holdout files cannot replace the change's code.
+      for (const d of new Set(input.holdout.report.tests.map((t) => dirname(t.file)))) {
+        const src = join(input.holdout.dir, d);
+        if (existsSync(src)) cpSync(src, join(headDir, d), { recursive: true });
       }
       const acs = [...new Set(input.holdout.report.tests.map((t) => t.ac))].filter((a) => input.acIds.includes(a));
       for (const ac of acs) {
