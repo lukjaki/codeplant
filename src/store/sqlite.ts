@@ -1,9 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isOn } from "../flags.js";
 import {
   type Attribution,
   type BaselineChangeRequest,
+  type Heartbeat,
   type Job,
   type JobEvent,
   type JobPatch,
@@ -48,11 +50,22 @@ CREATE TABLE IF NOT EXISTS attributions (
 );
 `;
 
+/** Created on the first heartbeat call while `factory_activity` is on, so a flag-off store stays as before. */
+const HEARTBEATS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS heartbeats (
+  host TEXT NOT NULL,
+  pid INTEGER NOT NULL,
+  doc TEXT NOT NULL,
+  PRIMARY KEY (host, pid)
+);
+`;
+
 type Row = Record<string, unknown>;
 
 /** Local-mode store: node:sqlite, jobs as JSON documents (no migrations for new fields). */
 export class SqliteStore implements JobStore {
   private readonly db: DatabaseSync;
+  private heartbeatsReady = false;
 
   constructor(
     path: string,
@@ -179,6 +192,28 @@ export class SqliteStore implements JobStore {
     return (
       this.db.prepare(`SELECT doc FROM attributions WHERE project_id = ? ORDER BY rowid`).all(projectId) as Row[]
     ).map((r) => JSON.parse(String(r.doc)) as Attribution);
+  }
+
+  private ensureHeartbeats(): void {
+    if (this.heartbeatsReady) return;
+    this.db.exec(HEARTBEATS_SCHEMA);
+    this.heartbeatsReady = true;
+  }
+
+  async writeHeartbeat(hb: Heartbeat): Promise<void> {
+    if (!isOn("factory_activity")) return;
+    this.ensureHeartbeats();
+    this.db
+      .prepare(`INSERT INTO heartbeats (host, pid, doc) VALUES (?, ?, ?) ON CONFLICT (host, pid) DO UPDATE SET doc = excluded.doc`)
+      .run(hb.host, hb.pid, JSON.stringify(hb));
+  }
+
+  async listHeartbeats(): Promise<Heartbeat[]> {
+    if (!isOn("factory_activity")) return [];
+    this.ensureHeartbeats();
+    return (this.db.prepare(`SELECT doc FROM heartbeats ORDER BY host, pid`).all() as Row[]).map(
+      (r) => JSON.parse(String(r.doc)) as Heartbeat,
+    );
   }
 
   async close(): Promise<void> {

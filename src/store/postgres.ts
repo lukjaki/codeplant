@@ -1,10 +1,12 @@
 import pg from "pg";
 import type { Notification, Pool as PgPool, PoolClient } from "pg";
+import { isOn } from "../flags.js";
 import {
   TERMINAL_STATES,
   newJob,
   type Attribution,
   type BaselineChangeRequest,
+  type Heartbeat,
   type Job,
   type JobEvent,
   type JobPatch,
@@ -64,6 +66,16 @@ CREATE TABLE IF NOT EXISTS attributions (
 );
 `;
 
+/** Created on the first heartbeat call while `factory_activity` is on, so a flag-off store stays as before. */
+const HEARTBEATS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS heartbeats (
+  host TEXT NOT NULL,
+  pid INTEGER NOT NULL,
+  doc JSONB NOT NULL,
+  PRIMARY KEY (host, pid)
+);
+`;
+
 type Row = Record<string, unknown>;
 
 function toIso(v: unknown): string {
@@ -86,6 +98,8 @@ function rowToEvent(r: Row): JobEvent {
  * indexed columns kept in sync (state, timestamps), so new job fields need no migration.
  */
 export class PostgresStore implements JobStore {
+  private heartbeatsReady: Promise<void> | null = null;
+
   private constructor(
     private readonly pool: PgPool,
     private readonly now: () => Date,
@@ -306,5 +320,44 @@ export class PostgresStore implements JobStore {
       [projectId],
     );
     return r.rows.map((row: Row) => row.doc as Attribution);
+  }
+
+  /** Create the heartbeats table once per instance, under the same advisory lock as `connect()`. */
+  private ensureHeartbeats(): Promise<void> {
+    this.heartbeatsReady ??= (async () => {
+      const client = await this.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock($1)", [SCHEMA_LOCK_KEY]);
+        await client.query(HEARTBEATS_SCHEMA);
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    })().catch((err: unknown) => {
+      this.heartbeatsReady = null;
+      throw err;
+    });
+    return this.heartbeatsReady;
+  }
+
+  async writeHeartbeat(hb: Heartbeat): Promise<void> {
+    if (!isOn("factory_activity")) return;
+    await this.ensureHeartbeats();
+    await this.pool.query(
+      `INSERT INTO heartbeats (host, pid, doc) VALUES ($1, $2, $3::jsonb)
+       ON CONFLICT (host, pid) DO UPDATE SET doc = excluded.doc`,
+      [hb.host, hb.pid, JSON.stringify(hb)],
+    );
+  }
+
+  async listHeartbeats(): Promise<Heartbeat[]> {
+    if (!isOn("factory_activity")) return [];
+    await this.ensureHeartbeats();
+    const r = await this.pool.query(`SELECT doc FROM heartbeats ORDER BY host, pid`);
+    return r.rows.map((row: Row) => row.doc as Heartbeat);
   }
 }

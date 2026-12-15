@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Attribution, BaselineChangeRequest, JobPatch, JobStore } from "../src/store/types.js";
+import { setFlag } from "../src/flags.js";
+import type { Attribution, BaselineChangeRequest, Heartbeat, JobPatch, JobStore } from "../src/store/types.js";
 
 /**
  * Store-agnostic JobStore conformance suite. `make` must return a fresh, empty store for each
@@ -262,6 +263,49 @@ export function storeConformance(name: string, make: () => Promise<JobStore>): v
         expect(after[0]).toEqual(attr({ status: "confirmed", cause: "test-gap", confirmed_by: "bob" }));
         expect(await store.listAttributions("p2")).toEqual([attr({ project_id: "p2" })]);
         expect(await store.listAttributions("p3")).toEqual([]);
+      });
+    });
+
+    describe("heartbeats", () => {
+      const hb = (over: Partial<Heartbeat> = {}): Heartbeat => ({
+        host: "host-a",
+        pid: 100,
+        written_at: "2026-03-01T10:00:00.000Z",
+        last_tick_at: null,
+        poll_interval_seconds: 30,
+        jobs: [],
+        ...over,
+      });
+
+      it("AC-1 heartbeats are keyed by host and pid, and a rewrite replaces only its own record", async () => {
+        setFlag("factory_activity", true);
+        const other = hb({ host: "host-b", pid: 100 });
+        await store.writeHeartbeat(hb());
+        await store.writeHeartbeat(other);
+        await store.writeHeartbeat(hb({ pid: 200 }));
+        const rewritten = hb({
+          written_at: "2026-03-01T10:00:30.000Z",
+          last_tick_at: "2026-03-01T10:00:29.000Z",
+          jobs: [{ job_id: "p1-7", station: "implement", started_at: "2026-03-01T10:00:05.000Z" }],
+        });
+        await store.writeHeartbeat(rewritten);
+        expect(await store.listHeartbeats()).toEqual([rewritten, hb({ pid: 200 }), other]);
+      });
+
+      it("heartbeat methods do nothing while factory_activity is off", async () => {
+        await store.writeHeartbeat(hb());
+        expect(await store.listHeartbeats()).toEqual([]);
+        setFlag("factory_activity", true);
+        expect(await store.listHeartbeats()).toEqual([]);
+      });
+    });
+
+    describe("queued_reason", () => {
+      it("AC-11 createJob stores queued_reason as null", async () => {
+        setFlag("factory_activity", true);
+        const job = await store.createJob("p1", 7);
+        expect(job.queued_reason).toBeNull();
+        expect((await store.getJob("p1-7"))?.queued_reason).toBeNull();
       });
     });
   });
