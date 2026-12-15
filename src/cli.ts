@@ -1,13 +1,16 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { Command } from "commander";
+import { parse as parseYaml } from "yaml";
 import { collectBaseline, summarizeBaseline } from "./baseline.js";
 import { runClean } from "./clean.js";
 import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, type Project } from "./config.js";
 import { Engine } from "./engine/engine.js";
 import { runDoctor } from "./doctor.js";
-import { isOn } from "./flags.js";
+import { applyFlags, isOn } from "./flags.js";
 import { runInit } from "./init.js";
+import { runSetup } from "./setup.js";
 import { formatJobsJson, selectJobs } from "./jobs.js";
 import { buildLedger } from "./ledger.js";
 import { runFactory, startDashboard, startLocal } from "./local.js";
@@ -333,6 +336,49 @@ program
     process.exitCode = report.exitCode;
   });
 
+preloadFlags();
+if (isOn("setup_command")) {
+  program
+    .command("setup")
+    .description("ask a few questions and add or update a project in the config")
+    .option("-y, --yes", "do not ask; use the options and the defaults")
+    .option("--update", "with --yes: change a project that exists already")
+    .option("--offline", "skip the live agent prompt and the forge checks of doctor")
+    .option("--project-id <id>", "project id")
+    .option("--forge <forge>", "github or gitlab")
+    .option("--gitlab-url <url>", "GitLab base URL")
+    .option("--repo <repo>", "owner/name (GitLab: group/subgroup/name)")
+    .option("--base-branch <branch>", "base branch")
+    .option("--path <path>", "local path of the clone")
+    .option("--trigger-allowlist <logins>", "comma-separated logins")
+    .option("--approvers <logins>", "comma-separated logins")
+    .option("--driver <driver>", "claude-code, codex or acp")
+    .option("--agent-command <command>", "the agent command")
+    .action(async (opts: Record<string, string | boolean | undefined>) => {
+      const configPath = program.opts<{ config: string }>().config;
+      const str = (k: string) => (typeof opts[k] === "string" ? (opts[k] as string) : undefined);
+      const result = await runSetup({
+        configPath,
+        yes: opts.yes === true,
+        update: opts.update === true,
+        offline: opts.offline === true,
+        projectId: str("projectId"),
+        forge: str("forge"),
+        gitlabUrl: str("gitlabUrl"),
+        repo: str("repo"),
+        baseBranch: str("baseBranch"),
+        localPath: str("path"),
+        triggerAllowlist: str("triggerAllowlist"),
+        approvers: str("approvers"),
+        driver: str("driver"),
+        agentCommand: str("agentCommand"),
+        input: opts.yes === true ? undefined : process.stdin,
+        output: process.stdout,
+      });
+      process.exitCode = result.exitCode;
+    });
+}
+
 program
   .command("config")
   .description("configuration helpers")
@@ -341,6 +387,24 @@ program
   .action(() => {
     process.stdout.write(EXAMPLE_CONFIG);
   });
+
+/** Turn on the flags of the --config file (or the default config) before the commands are registered. */
+function preloadFlags(): void {
+  const argv = process.argv.slice(2);
+  let path = DEFAULT_CONFIG_PATH;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if ((a === "-c" || a === "--config") && argv[i + 1]) path = argv[i + 1]!;
+    else if (a.startsWith("--config=")) path = a.slice("--config=".length);
+  }
+  if (!existsSync(path)) return;
+  try {
+    const data = parseYaml(readFileSync(path, "utf8")) as { flags?: unknown } | null;
+    if (Array.isArray(data?.flags)) applyFlags(data.flags.filter((f): f is string => typeof f === "string"));
+  } catch {
+    // loadConfig reports a broken config when a command reads it
+  }
+}
 
 program.parseAsync().catch((e: unknown) => {
   console.error(`codeplant: ${(e as Error).message}`);
