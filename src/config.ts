@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { formatIssues } from "./contract/validate.js";
+import { applyFlags } from "./flags.js";
 
 /**
  * Governance configuration (ADR-0013). Local mode reads ~/.codeplant/config.yml; the team
@@ -88,6 +89,8 @@ export const ConfigSchema = z.object({
   docker_image: z.string().default("node:22-bookworm"),
   egress_proxy: z.string().optional(),
   max_concurrent_jobs: z.number().int().positive().default(4),
+  /** codeplant's own feature flags to turn on (src/flags.ts); all are off otherwise. */
+  flags: z.array(z.string()).default([]),
   secrets: z
     .object({
       provider: z.enum(["file", "env"]).default("file"),
@@ -142,7 +145,10 @@ export function loadConfig(path = DEFAULT_CONFIG_PATH): Config {
   if (!existsSync(path)) {
     throw new Error(`no config at ${path}. Run \`codeplant config example > ${path}\` and edit it.`);
   }
-  return parseConfig(parseYaml(readFileSync(path, "utf8")));
+  const cfg = parseConfig(parseYaml(readFileSync(path, "utf8")));
+  const unknown = applyFlags(cfg.flags);
+  if (unknown.length) console.error(`codeplant: ignoring unknown feature flag(s) in ${path}: ${unknown.join(", ")}`);
+  return cfg;
 }
 
 /** The agent spec for a station: per-station override, else the project default. */
@@ -159,6 +165,7 @@ data_dir: ~/.codeplant/data
 poll_interval_seconds: 60
 sandbox: host                      # docker for one container per job (serve mode)
 # database_url: postgres://…       # serve mode; SQLite in data_dir otherwise
+# flags: [new_feature]             # turn on codeplant's own feature flags (all off otherwise)
 server:
   port: 7420
   # oauth: { provider: github, client_id: Iv1.xxx }   # secret "oauth_client_secret"
