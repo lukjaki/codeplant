@@ -1,6 +1,6 @@
 import type { CliResult } from "./cli.js";
 import { requireDesktopApp } from "./flag.js";
-import type { SupervisorState } from "./supervisor.js";
+import type { Supervisor, SupervisorState } from "./supervisor.js";
 
 /** The tray menu model: a state label and whether each item is enabled. */
 export interface MenuState {
@@ -21,9 +21,11 @@ const LABELS: Record<SupervisorState, string> = {
   stopping: "Factory stopping…",
 };
 
-export function menuState(input: { cli: CliResult; supervisor: SupervisorState }): MenuState {
+/** `supervisor` is the object from createSupervisor or its state string. */
+export function menuState(input: { cli: CliResult; supervisor: SupervisorState | Pick<Supervisor, "state"> }): MenuState {
   requireDesktopApp();
-  const { cli, supervisor } = input;
+  const { cli } = input;
+  const supervisor = typeof input.supervisor === "string" ? input.supervisor : input.supervisor.state();
   const owned = supervisor === "running-owned";
   const running = owned || supervisor === "running-external";
   return {

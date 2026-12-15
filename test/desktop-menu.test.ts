@@ -40,6 +40,12 @@ describe("desktop menu state", () => {
     });
   });
 
+  it("AC-6 accepts the supervisor object as well as its state string", () => {
+    const supervisor = { state: () => "running-external" as const };
+    expect(menuState({ cli: FOUND, supervisor })).toEqual(menuState({ cli: FOUND, supervisor: "running-external" }));
+    expect(menuState({ cli: NOT_FOUND, supervisor: { state: () => "stopped" as const } }).start).toBe(false);
+  });
+
   it("menuState throws while desktop_app is off", () => {
     setFlag("desktop_app", false);
     expect(() => menuState({ cli: FOUND, supervisor: "stopped" })).toThrow(/desktop_app/);
