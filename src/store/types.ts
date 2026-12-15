@@ -85,6 +85,8 @@ export interface Job {
   cost_usd: number;
   /** Merge queue: the base+heads combination last checked (avoids re-verifying an unchanged batch). */
   merge_checked: string | null;
+  /** When the cleanup removed the job's worktree, scratch directory and branch (flag `job_cleanup`). */
+  cleaned_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -189,6 +191,7 @@ export function newJob(projectId: string, ticketNumber: number, now: string, ini
     verified_head_sha: null,
     cost_usd: 0,
     merge_checked: null,
+    cleaned_at: null,
     created_at: now,
     updated_at: now,
     ...rest,
