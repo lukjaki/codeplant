@@ -7,6 +7,7 @@ import { AgentFailedError, Ctx, type EngineDeps } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
 import { STATIONS } from "./stations.js";
+import { sweep } from "./sweep.js";
 import { syncTicketStatus } from "./ticket-status.js";
 
 export type { EngineDeps } from "./ctx.js";
@@ -24,6 +25,9 @@ const STAGE_PRIORITY: Partial<Record<JobState, number>> = {
 
 const HELD_QUEUE = "held: review queue full";
 
+/** The sweep of orphan files runs on the first tick and then once an hour (ticket #25). */
+const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+
 export function priority(job: Job): number {
   const stage = STAGE_PRIORITY[job.state] ?? 9;
   return job.repair_attempts > 0 ? stage - 10 : stage;
@@ -39,6 +43,7 @@ export class Engine {
   private readonly ignoredTriggers = new Set<string>();
   private readonly running = new Map<string, number>();
   private readonly stalled = new Set<string>();
+  private lastSweep: number | undefined;
 
   constructor(readonly deps: EngineDeps) {
     this.ctx = new Ctx(deps);
@@ -78,8 +83,23 @@ export class Engine {
       }
     }
     await this.watchdog();
-    if (isOn("job_cleanup")) await this.cleanup();
+    if (isOn("job_cleanup")) {
+      await this.cleanup();
+      await this.maybeSweep();
+    }
     return progress;
+  }
+
+  /** Sweep data_dir on the first tick and then once an hour (flag `job_cleanup`). */
+  private async maybeSweep(): Promise<void> {
+    const now = Date.now();
+    if (this.lastSweep !== undefined && now - this.lastSweep < SWEEP_INTERVAL_MS) return;
+    this.lastSweep = now;
+    try {
+      await sweep(this.ctx, { running: new Set(this.running.keys()), now: new Date(now) });
+    } catch (e) {
+      this.log(`sweep failed: ${(e as Error).message}`);
+    }
   }
 
   /** Remove the files of terminal jobs that no station uses any more (flag `job_cleanup`). Not progress. */
