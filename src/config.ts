@@ -82,6 +82,8 @@ export type StationAgentKey = (typeof STATION_AGENT_KEYS)[number];
 
 export const ConfigSchema = z.object({
   data_dir: z.string().default("~/.codeplant/data"),
+  /** Delete jobs/<id>/runs/ this many days after a job became terminal (flag `job_cleanup`). Kept forever when absent. */
+  data_retention_days: z.number().positive().optional(),
   poll_interval_seconds: z.number().positive().default(60),
   /** Postgres for `serve`; SQLite in data_dir when absent. */
   database_url: z.string().optional(),
