@@ -15,6 +15,12 @@ export interface SweepOptions {
   /** Ids of jobs that a station runs for now; the sweep leaves them alone. */
   running?: ReadonlySet<string>;
   now?: Date;
+  /** Report what the sweep would remove and change nothing (`codeplant clean --dry-run`). */
+  dryRun?: boolean;
+  /** A reason to leave a terminal job alone (no cleanup, no retention), or null. */
+  skip?: (job: Job) => Promise<string | null> | string | null;
+  /** Called once for each job that `skip` leaves alone. */
+  onSkip?: (job: Job, reason: string) => void;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -27,12 +33,22 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export async function sweep(ctx: Ctx, opts: SweepOptions = {}): Promise<SweepRemoval[]> {
   const running = opts.running ?? new Set<string>();
   const now = opts.now ?? new Date();
+  const dryRun = opts.dryRun ?? false;
   const removals: SweepRemoval[] = [];
+  const skipped = new Set<string>();
 
   for (const job of await ctx.store.listJobs({ states: [...TERMINAL_STATES] })) {
     if (running.has(job.id) || job.cleaned_at) continue;
+    if (opts.skip) {
+      const reason = await opts.skip(job);
+      if (reason !== null) {
+        skipped.add(job.id);
+        opts.onSkip?.(job, reason);
+        continue;
+      }
+    }
     try {
-      removals.push(...(await cleanupJob(ctx, job)));
+      removals.push(...(await cleanupJob(ctx, job, { dryRun })));
     } catch (e) {
       ctx.log(`[${job.id}] cleanup failed: ${(e as Error).message}`);
     }
@@ -40,8 +56,8 @@ export async function sweep(ctx: Ctx, opts: SweepOptions = {}): Promise<SweepRem
 
   const jobs = await ctx.store.listJobs();
   const known = new Set(jobs.map((j) => j.id));
-  removals.push(...(await removeOrphans(ctx, known)));
-  for (const project of ctx.config.projects) {
+  removals.push(...(await removeOrphans(ctx, known, dryRun)));
+  for (const project of dryRun ? [] : ctx.config.projects) {
     try {
       await git(project.local_path, "worktree", "prune");
     } catch (e) {
@@ -52,21 +68,25 @@ export async function sweep(ctx: Ctx, opts: SweepOptions = {}): Promise<SweepRem
   const days = ctx.config.data_retention_days;
   if (days !== undefined) {
     for (const job of jobs) {
-      if (!TERMINAL_STATES.includes(job.state) || running.has(job.id)) continue;
-      const removal = await removeOldRuns(ctx, job, now.getTime() - days * DAY_MS);
+      if (!TERMINAL_STATES.includes(job.state) || running.has(job.id) || skipped.has(job.id)) continue;
+      const removal = await removeOldRuns(ctx, job, now.getTime() - days * DAY_MS, dryRun);
       if (removal) removals.push(removal);
     }
   }
   return removals;
 }
 
-async function removeOrphans(ctx: Ctx, known: ReadonlySet<string>): Promise<SweepRemoval[]> {
+async function removeOrphans(ctx: Ctx, known: ReadonlySet<string>, dryRun: boolean): Promise<SweepRemoval[]> {
   const removals: SweepRemoval[] = [];
   const keepScratch = new Set(ctx.config.projects.map((p) => `merge-${p.id}`));
 
   for (const name of subdirectories(join(ctx.config.data_dir, "worktrees"))) {
     if (known.has(name)) continue;
     const path = join(ctx.config.data_dir, "worktrees", name);
+    if (dryRun) {
+      removals.push({ job_id: null, kind: "orphan_worktree", path });
+      continue;
+    }
     const fallback = !(await removeWorktree(path));
     if (fallback) {
       rmSync(path, { recursive: true, force: true });
@@ -80,6 +100,10 @@ async function removeOrphans(ctx: Ctx, known: ReadonlySet<string>): Promise<Swee
   for (const name of subdirectories(join(ctx.config.data_dir, "scratch"))) {
     if (known.has(name) || keepScratch.has(name)) continue;
     const path = join(ctx.config.data_dir, "scratch", name);
+    if (dryRun) {
+      removals.push({ job_id: null, kind: "orphan_scratch", path });
+      continue;
+    }
     rmSync(path, { recursive: true, force: true });
     ctx.log(`sweep: removed orphan scratch directory ${path}`);
     removals.push({ job_id: null, kind: "orphan_scratch", path });
@@ -107,7 +131,7 @@ function owningClone(path: string): string | null {
 }
 
 /** Delete jobs/<id>/runs/ when the job became terminal before `cutoff` (ms since the epoch). */
-async function removeOldRuns(ctx: Ctx, job: Job, cutoff: number): Promise<SweepRemoval | null> {
+async function removeOldRuns(ctx: Ctx, job: Job, cutoff: number, dryRun: boolean): Promise<SweepRemoval | null> {
   const runs = join(ctx.config.data_dir, "jobs", job.id, "runs");
   if (!existsSync(runs)) return null;
   const terminal = (await ctx.store.listEvents(job.id)).filter(
@@ -115,6 +139,7 @@ async function removeOldRuns(ctx: Ctx, job: Job, cutoff: number): Promise<SweepR
   );
   const last = terminal.at(-1);
   if (!last || Date.parse(last.ts) >= cutoff) return null;
+  if (dryRun) return { job_id: job.id, kind: "runs", path: runs };
   rmSync(runs, { recursive: true, force: true });
   await ctx.event(job, "runs_removed", { path: runs, terminal_at: last.ts });
   ctx.log(`[${job.id}] removed ${runs}`);
