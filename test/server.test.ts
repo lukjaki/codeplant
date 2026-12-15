@@ -116,6 +116,40 @@ describe("codeplant serve", () => {
     });
   });
 
+  describe("serve regressions", () => {
+    it("AC-9 serve still logs codeplant serve: http://<host>:<port>", async () => {
+      const root = tempDir();
+      const config = parseConfig({ data_dir: join(root, "data"), projects: [{ id: "app", repo: "acme/app", local_path: root, trigger_allowlist: ["alice"], approvers: ["alice"] }] });
+      const st = new SqliteStore(":memory:");
+      const e = new Engine({ config, store: st, forge: () => new FakeForge(), driver: () => new ScriptedDriver({}) });
+      e.runUntilIdle = async () => 0;
+      const logs: string[] = [];
+      server = new CodeplantServer({ config, store: st, engine: e, secrets: new EnvSecretProvider({}), log: (m) => logs.push(m) });
+      const { port } = await server.start(0, "127.0.0.1");
+      expect(logs).toContain(`codeplant serve: http://127.0.0.1:${port}`);
+    });
+
+    it("AC-9 stop() still waits for the running tick", async () => {
+      await start();
+      let release = () => {};
+      let entered = false;
+      engine.runUntilIdle = () =>
+        new Promise<number>((r) => {
+          entered = true;
+          release = () => r(0);
+        });
+      server.wake(0);
+      while (!entered) await new Promise((r) => setTimeout(r, 10));
+      let stopped = false;
+      const stopping = server.stop().then(() => (stopped = true));
+      await new Promise((r) => setTimeout(r, 200));
+      expect(stopped).toBe(false);
+      release();
+      await stopping;
+      expect(stopped).toBe(true);
+    });
+  });
+
   describe("with OAuth", () => {
     beforeEach(() =>
       start({ oauth: { provider: "github", client_id: "cid" } }, { CODEPLANT_OAUTH_CLIENT_SECRET: "cs", CODEPLANT_SESSION_SECRET: "ss" }),

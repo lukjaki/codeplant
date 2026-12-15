@@ -21,6 +21,8 @@ export interface ServeOptions {
   /** Directory of the built dashboard (defaults to <package>/dashboard/dist). */
   dashboardDir?: string;
   log?: (m: string) => void;
+  /** Log the `codeplant serve: <url>` line on start (default true; `codeplant start` prints its own line). */
+  banner?: boolean;
 }
 
 const MIME: Record<string, string> = {
@@ -107,18 +109,33 @@ export class CodeplantServer {
     this.pingTimer = setInterval(() => this.broadcastRaw("event: ping\ndata: {}\n\n"), 25_000);
     this.schedulePoll();
     this.wake();
-    this.log(`codeplant serve: http://${host}:${actual}`);
+    if (this.opts.banner !== false) this.log(`codeplant serve: http://${host}:${actual}`);
     return { port: actual };
   }
 
   async stop(): Promise<void> {
+    this.halt();
+    while (this.ticking) await new Promise((r) => setTimeout(r, 50));
+    await new Promise<void>((ok) => (this.server ? this.server.close(() => ok()) : ok()));
+  }
+
+  /** Stop at once: like `stop()`, but does not wait for the running engine tick. */
+  async close(): Promise<void> {
+    this.halt();
+    const server = this.server;
+    if (!server) return;
+    await new Promise<void>((ok) => {
+      server.close(() => ok());
+      server.closeAllConnections();
+    });
+  }
+
+  private halt(): void {
     this.stopped = true;
     for (const t of [this.wakeTimer, this.pollTimer]) if (t) clearTimeout(t);
     if (this.pingTimer) clearInterval(this.pingTimer);
     for (const c of this.clients) c.res.end();
     this.clients.clear();
-    while (this.ticking) await new Promise((r) => setTimeout(r, 50));
-    await new Promise<void>((ok) => (this.server ? this.server.close(() => ok()) : ok()));
   }
 
   // ── engine loop ────────────────────────────────────────────────────────────
