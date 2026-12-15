@@ -3,6 +3,7 @@ import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Command } from "commander";
 import { collectBaseline, summarizeBaseline } from "./baseline.js";
+import { runClean } from "./clean.js";
 import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, type Project } from "./config.js";
 import { Engine } from "./engine/engine.js";
 import { runDoctor } from "./doctor.js";
@@ -176,6 +177,32 @@ program
     await store.close();
     const status = buildStatus(cfg.projects, jobs, latestStateTs, new Date());
     process.stdout.write(opts.json ? formatStatusJson(status) : formatStatusText(status));
+  });
+
+// Hidden while the flag `job_cleanup` is off; the flag removal lists it in --help and the README.
+program
+  .command("clean", { hidden: true })
+  .description("remove worktrees, scratch directories and branches of finished jobs, and orphan directories")
+  .option("--dry-run", "print what clean would remove and change nothing")
+  .action(async (opts: { dryRun?: boolean }) => {
+    const cfg = config();
+    if (!isOn("job_cleanup")) {
+      console.error("error: unknown command 'clean'");
+      process.exitCode = 1;
+      return;
+    }
+    const store = await openStore(cfg);
+    try {
+      process.exitCode = await runClean({
+        config: cfg,
+        store,
+        dryRun: opts.dryRun,
+        print: (line) => console.log(line),
+        log: (m) => console.error(m),
+      });
+    } finally {
+      await store.close();
+    }
   });
 
 program

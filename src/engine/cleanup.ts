@@ -18,8 +18,12 @@ export type Removal = { job_id: string; kind: "worktree" | "scratch"; path: stri
  *   job gets one cleanup_skipped event; a later call tries again.
  *
  * The caller makes sure that no station runs for the job.
+ *
+ * With `dryRun` it returns the same removals and changes nothing: no git writes, no deletes,
+ * no events and no cleaned_at (`codeplant clean --dry-run`).
  */
-export async function cleanupJob(ctx: Ctx, job: Job): Promise<Removal[]> {
+export async function cleanupJob(ctx: Ctx, job: Job, opts: { dryRun?: boolean } = {}): Promise<Removal[]> {
+  if (opts.dryRun) return plannedRemovals(ctx, job);
   const repo = ctx.project(job).local_path;
   const worktree = join(ctx.config.data_dir, "worktrees", job.id);
   const scratch = join(ctx.config.data_dir, "scratch", job.id);
@@ -58,6 +62,21 @@ export async function cleanupJob(ctx: Ctx, job: Job): Promise<Removal[]> {
 
   await ctx.store.updateJob(job.id, { cleaned_at: new Date().toISOString() });
   for (const r of removals) ctx.log(`[${job.id}] removed ${r.kind === "branch" ? `branch ${r.branch}` : r.path}`);
+  return removals;
+}
+
+/** What cleanupJob would remove for the job, without a change. */
+async function plannedRemovals(ctx: Ctx, job: Job): Promise<Removal[]> {
+  const repo = ctx.project(job).local_path;
+  const worktree = join(ctx.config.data_dir, "worktrees", job.id);
+  const scratch = join(ctx.config.data_dir, "scratch", job.id);
+  if (job.state === "abandoned" && existsSync(worktree) && (await uncommittedFiles(worktree)).length) return [];
+  const removals: Removal[] = [];
+  if (existsSync(worktree)) removals.push({ job_id: job.id, kind: "worktree", path: worktree });
+  if (existsSync(scratch)) removals.push({ job_id: job.id, kind: "scratch", path: scratch });
+  if (job.branch && (await branchExists(repo, job.branch)) && (await mayDeleteBranch(repo, job))) {
+    removals.push({ job_id: job.id, kind: "branch", branch: job.branch });
+  }
   return removals;
 }
 
