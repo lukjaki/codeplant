@@ -47,7 +47,7 @@ export async function grill(ctx: Ctx, job: Job): Promise<boolean> {
   const forge = ctx.forge(job);
   const ws = await ctx.workspace(job);
   const ticket = await forge.getTicket(job.ticket_number);
-  const comments = await forge.listComments(job.ticket_number, job.comment_floor);
+  const comments = await forge.listComments(job.ticket_number, job.comment_floor ?? 0);
   const maxSeen = comments.reduce((m, c) => Math.max(m, c.id), job.last_comment_id);
   const allowed = (a: string) => project.approvers.includes(a) || project.trigger_allowlist.includes(a);
 

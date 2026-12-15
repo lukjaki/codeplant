@@ -181,6 +181,21 @@ describe("ticket restart after an ended job", () => {
     expect(brief).not.toContain("OLD-REPLY-TEXT");
   });
 
+  it("AC-10 Grill of a job stored without comment_floor still sees the replies", async () => {
+    let brief = "";
+    const { engine, project } = engineFor(new ScriptedDriver({ grill: (c) => void (brief = c.brief) }));
+    forge.addTicket(1, "Add multiply", "TICKET-BODY-TEXT", "alice");
+    await engine.intakeTicket(project, 1, "alice");
+    const job = (await store.listJobs({ projectId: "app" }))[0]!;
+    // A job document written before comment_floor existed has no such field.
+    const db = (store as unknown as { db: { exec(sql: string): void } }).db;
+    db.exec("UPDATE jobs SET doc = json_remove(doc, '$.comment_floor')");
+    expect((await store.getJob(job.id))?.comment_floor).toBeUndefined();
+    forge.comment(1, "alice", "LEGACY-REPLY-TEXT");
+    await engine.tick();
+    expect(brief).toContain("LEGACY-REPLY-TEXT");
+  });
+
   it("AC-11 restart posts one comment that names app-1-2 and ends with the codeplant marker", async () => {
     const { engine, project } = engineFor();
     forge.addTicket(1, "One", "body", "alice");
