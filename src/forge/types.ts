@@ -107,6 +107,14 @@ export interface Forge {
   checkRepoAccess(): Promise<RepoAccess>;
   /** Whether a label with exactly this name exists in the repo. */
   labelExists(name: string): Promise<boolean>;
+
+  /** Login (GitHub) or username (GitLab) of the user the token belongs to (used by `codeplant setup`). */
+  currentUser(): Promise<string>;
+  /**
+   * Create a repo label (used by `codeplant setup`). `color` is six hex digits without "#".
+   * Fails if the label already exists, so call `labelExists` first.
+   */
+  createLabel(name: string, opts: { color: string; description: string }): Promise<void>;
 }
 
 /** Normalised webhook events. `serve` turns these into "look at this job now" wake-ups. */

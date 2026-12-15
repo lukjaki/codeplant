@@ -122,6 +122,12 @@ export class FakeForge implements Forge {
   badToken = false;
   repoMissing = false;
   readonly repoLabels = new Set<string>(["codeplant"]);
+  /** Login currentUser returns; null makes currentUser throw. */
+  tokenUser: string | null = "octocat";
+  /** Make createLabel throw. */
+  failCreateLabel = false;
+  /** Descriptions of labels created with createLabel, by name. */
+  readonly labelDescriptions = new Map<string, string>();
   /** Count of checkRepoAccess and labelExists calls. */
   accessCalls = 0;
   private nextId = 100;
@@ -290,6 +296,17 @@ export class FakeForge implements Forge {
   async labelExists(name: string): Promise<boolean> {
     this.accessCalls++;
     return this.repoLabels.has(name);
+  }
+
+  async currentUser(): Promise<string> {
+    if (this.tokenUser === null) throw new Error("Bad credentials");
+    return this.tokenUser;
+  }
+
+  async createLabel(name: string, opts: { color: string; description: string }): Promise<void> {
+    if (this.failCreateLabel) throw new Error(`cannot create label "${name}"`);
+    this.repoLabels.add(name);
+    this.labelDescriptions.set(name, opts.description);
   }
 }
 

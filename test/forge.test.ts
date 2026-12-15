@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { setFlag } from "../src/flags.js";
 import { GitHubForge } from "../src/forge/github.js";
 import { ticketUrl } from "../src/forge/urls.js";
 import { GitLabApiError, GitLabForge } from "../src/forge/gitlab.js";
@@ -80,6 +81,29 @@ describe("GitLabForge", () => {
     expect(await forge.labelExists("codeplant")).toBe(true);
     expect(calls[0]!.headers["private-token"]).toBe("glpat-x");
     expect(await gitlab({ [`GET ${GL}/labels/codeplant`]: { status: 404, body: {} } }).forge.labelExists("codeplant")).toBe(false);
+  });
+
+  it("AC-17 GitLab currentUser calls GET /api/v4/user and returns the username", async () => {
+    setFlag("setup_command", true);
+    const { forge, calls } = gitlab({ "GET /api/v4/user": { body: { id: 1, username: "alice" } } });
+    expect(await forge.currentUser()).toBe("alice");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers["private-token"]).toBe("glpat-x");
+  });
+
+  it("AC-17 GitLab createLabel posts name, #color and description to /projects/group%2Fsub%2Frepo/labels", async () => {
+    setFlag("setup_command", true);
+    const { forge, calls } = gitlab({ [`POST ${GL}/labels`]: { status: 201, body: { id: 5, name: "codeplant" } } });
+    await forge.createLabel("codeplant", { color: "0e8a16", description: "Start codeplant on this ticket" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body).toEqual({ name: "codeplant", color: "#0e8a16", description: "Start codeplant on this ticket" });
+  });
+
+  it("currentUser and createLabel refuse to run while setup_command is off", async () => {
+    const { forge, calls } = gitlab({});
+    await expect(forge.currentUser()).rejects.toThrow(/setup_command/);
+    await expect(forge.createLabel("codeplant", { color: "0e8a16", description: "x" })).rejects.toThrow(/setup_command/);
+    expect(calls).toHaveLength(0);
   });
 
   it("builds refs, sends PRIVATE-TOKEN and URL-encodes the project path", async () => {
@@ -351,6 +375,28 @@ describe("GitHubForge", () => {
   it("AC-18 labelExists returns true for a known label and false for a 404", async () => {
     expect(await github({ [`GET ${GH}/labels/codeplant`]: { body: { name: "codeplant" } } }).forge.labelExists("codeplant")).toBe(true);
     expect(await github({ [`GET ${GH}/labels/codeplant`]: { status: 404, body: { message: "Not Found" } } }).forge.labelExists("codeplant")).toBe(false);
+  });
+
+  it("AC-17 GitHub currentUser calls GET /user and returns the login", async () => {
+    setFlag("setup_command", true);
+    const { forge, calls } = github({ "GET /user": { body: { login: "octocat", id: 1 } } });
+    expect(await forge.currentUser()).toBe("octocat");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("AC-17 GitHub createLabel posts name, color and description to /repos/acme/app/labels", async () => {
+    setFlag("setup_command", true);
+    const { forge, calls } = github({ [`POST ${GH}/labels`]: { status: 201, body: { id: 5, name: "codeplant" } } });
+    await forge.createLabel("codeplant", { color: "0e8a16", description: "Start codeplant on this ticket" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body).toEqual({ name: "codeplant", color: "0e8a16", description: "Start codeplant on this ticket" });
+  });
+
+  it("currentUser and createLabel refuse to run while setup_command is off", async () => {
+    const { forge, calls } = github({});
+    await expect(forge.currentUser()).rejects.toThrow(/setup_command/);
+    await expect(forge.createLabel("codeplant", { color: "0e8a16", description: "x" })).rejects.toThrow(/setup_command/);
+    expect(calls).toHaveLength(0);
   });
 
   it("exposes kind and ticket labels", async () => {
