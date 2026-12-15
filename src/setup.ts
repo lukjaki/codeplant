@@ -51,7 +51,11 @@ export interface SetupOptions {
   path?: string;
   /** Opens the forge of a project, for the token user lookup. Default: `forge` when it is a function, else the real forge. */
   openForge?: (project: Project) => Promise<Forge>;
-  /** The secret provider for the forge token. Default: the provider of the config. */
+  /**
+   * The secret provider for the forge token and doctor. Default: the provider of the config.
+   * With an injected forge (`openForge`, or a function in `forge`) and no `secrets`, setup stops
+   * after the write and skips the token, label and doctor steps.
+   */
   secrets?: (config: Config) => SecretProvider;
 }
 
@@ -596,6 +600,11 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     }
 
     // 8. Store the token, create the trigger label and run doctor (D6).
+    // A caller that injects a forge but no secret provider (the write-only runs of the sibling
+    // change request) stops after the write: the token and doctor steps would otherwise use the
+    // real secrets store of the user against a fake forge.
+    const forgeInjected = opts.openForge !== undefined || typeof opts.forge === "function";
+    if (forgeInjected && !opts.secrets) return { exitCode: 0, written };
     const config = loadConfig(configPath);
     const saved = config.projects.find((p) => p.id === id);
     if (saved) {
