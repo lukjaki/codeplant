@@ -61,6 +61,9 @@ export interface MergedChangeRequest {
   mergeSha: string | null;
 }
 
+/** Result of a forge access check: the token works and can read the repo, or why not. */
+export type RepoAccess = { status: "ok" } | { status: "bad_token" | "no_repo"; message: string };
+
 export type LabelTarget = { kind: "ticket" | "change_request"; number: number };
 
 export interface MergeResult {
@@ -99,6 +102,11 @@ export interface Forge {
 
   addLabels(target: LabelTarget, labels: string[]): Promise<void>;
   removeLabel(target: LabelTarget, label: string): Promise<void>;
+
+  /** Check that the token is accepted and can read the repo (used by `codeplant doctor`). */
+  checkRepoAccess(): Promise<RepoAccess>;
+  /** Whether a label with exactly this name exists in the repo. */
+  labelExists(name: string): Promise<boolean>;
 }
 
 /** Normalised webhook events. `serve` turns these into "look at this job now" wake-ups. */

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentDriver, AgentRunRequest, AgentRunResult, StationName } from "../src/drivers/types.js";
 import type {
+  RepoAccess,
   ChangeRequest,
   ChangeRequestInfo,
   Comment,
@@ -117,6 +118,12 @@ export class FakeForge implements Forge {
   /** Every closeTicket call, in order, so tests can assert "closed exactly once". */
   readonly closedTickets: number[] = [];
   commitToCr = new Map<string, number[]>();
+  /** Switches for access checks (`codeplant doctor`). */
+  badToken = false;
+  repoMissing = false;
+  readonly repoLabels = new Set<string>(["codeplant"]);
+  /** Count of checkRepoAccess and labelExists calls. */
+  accessCalls = 0;
   private nextId = 100;
 
   constructor(
@@ -271,6 +278,18 @@ export class FakeForge implements Forge {
   async removeLabel(target: LabelTarget, label: string): Promise<void> {
     const list = target.kind === "ticket" ? this.tickets.get(target.number)?.labels : this.cr(target.number).labels;
     if (list?.includes(label)) list.splice(list.indexOf(label), 1);
+  }
+
+  async checkRepoAccess(): Promise<RepoAccess> {
+    this.accessCalls++;
+    if (this.badToken) return { status: "bad_token", message: "Bad credentials" };
+    if (this.repoMissing) return { status: "no_repo", message: "Not Found" };
+    return { status: "ok" };
+  }
+
+  async labelExists(name: string): Promise<boolean> {
+    this.accessCalls++;
+    return this.repoLabels.has(name);
   }
 }
 
