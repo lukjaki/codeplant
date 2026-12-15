@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { GitHubForge } from "../src/forge/github.js";
+import { ticketUrl } from "../src/forge/urls.js";
 import { GitLabApiError, GitLabForge } from "../src/forge/gitlab.js";
 import { GitHubWebhookParser, GitLabWebhookParser, webhookParser } from "../src/forge/webhooks.js";
 
@@ -537,5 +538,17 @@ describe("webhookParser", () => {
   it("returns the parser for the forge kind", () => {
     expect(webhookParser("github")).toBeInstanceOf(GitHubWebhookParser);
     expect(webhookParser("gitlab").kind).toBe("gitlab");
+  });
+});
+
+describe("ticketUrl", () => {
+  it("AC-1 ticketUrl builds GitHub and GitLab issue URLs from the project config", () => {
+    expect(ticketUrl({ forge: "github", repo: "owner/repo", gitlab_base_url: "https://gitlab.com" }, 18)).toBe("https://github.com/owner/repo/issues/18");
+    expect(ticketUrl({ forge: "gitlab", repo: "group/name", gitlab_base_url: "https://gitlab.example.com" }, 18)).toBe(
+      "https://gitlab.example.com/group/name/-/issues/18",
+    );
+    expect(ticketUrl({ forge: "gitlab", repo: "group/name", gitlab_base_url: "https://gitlab.example.com/" }, 18)).toBe(
+      "https://gitlab.example.com/group/name/-/issues/18",
+    );
   });
 });
