@@ -40,6 +40,13 @@ describe("desktop jobs", () => {
     expect(waitingCount(JOBS)).toBe(3);
   });
 
+  it("AC-7 the count follows a job update given as a bare job", () => {
+    const jobs = applyJobUpdate(JOBS, job("a-2", "alpha", "awaiting_approval", 2));
+    expect(waitingCount(jobs)).toBe(4);
+    expect(waitingCount(JOBS)).toBe(3);
+    expect(applyJobUpdate(JOBS, { id: "x" })).toEqual(JOBS);
+  });
+
   it("fetchJobs reads /api/jobs and drops malformed items", async () => {
     const http = new FakeHttp();
     http.jobs = { status: 200, body: [{ ...JOBS[0], work_type: "feature" }, { id: "x" }, null, JOBS[1]] };

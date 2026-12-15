@@ -50,12 +50,12 @@ export async function fetchJobs(http: Http, address: ServerAddress): Promise<Job
 }
 
 /**
- * Applies the data of one `job_event` message from /api/stream ({ event, job }).
+ * Applies one job update: the data of a `job_event` message from /api/stream ({ event, job }), or a bare job.
  * Returns a new list with the job replaced or added; a message without a valid job leaves the list as it is.
  */
 export function applyJobUpdate(jobs: readonly JobInfo[], message: unknown): JobInfo[] {
   requireDesktopApp();
-  const job = isRecord(message) ? toJobInfo(message.job) : undefined;
+  const job = isRecord(message) ? ("job" in message ? toJobInfo(message.job) : toJobInfo(message)) : undefined;
   if (!job) return [...jobs];
   const i = jobs.findIndex((j) => j.id === job.id);
   if (i < 0) return [...jobs, job];
