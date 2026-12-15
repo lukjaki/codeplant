@@ -198,6 +198,15 @@ describe("per-job cleanup", () => {
     const active = await jobWithFiles(e, 10, "implementing", { ahead: 1, extra: { depends_on: ["app-99"] } });
     const merged = await jobWithFiles(e, 11, "merged");
     const head = await branchHead("codeplant/10");
+    const mergedHead = await branchHead("codeplant/11");
+    const before = await worktreeList();
+
+    // Before the first tick: nothing has changed yet, also for the merged job.
+    expect(await worktreeList()).toBe(before);
+    expect(existsSync(merged.worktree!)).toBe(true);
+    expect(await branchHead("codeplant/11")).toBe(mergedHead);
+    expect(await eventTypes(merged.id)).toEqual([]);
+    expect((await store.getJob(merged.id))!.cleaned_at ?? null).toBeNull();
 
     await e.tick();
     expect(existsSync(merged.worktree!)).toBe(false);
