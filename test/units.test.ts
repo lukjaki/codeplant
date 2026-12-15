@@ -114,6 +114,28 @@ describe("plan checks", () => {
     expect(r.humanOnly).toEqual([".codeplant/recipe.yml"]);
   });
 
+  it("applies the size budget to each split group, not to the whole plan", () => {
+    const groups = (second: number) => [
+      { acs: ["AC-1"], size: { files: 10, est_lines: 300 } },
+      { acs: ["AC-2"], depends_on: [0], size: { files: second, est_lines: 300 } },
+    ];
+    const big = { size: { files: 20, est_lines: 600 } };
+    expect(checkPlan(spec, plan({ ...big, split: groups(10) }), dir, recipe, project).triggers).toEqual([]);
+    expect(checkPlan(spec, plan({ ...big, split: groups(30) }), dir, recipe, project).triggers).toEqual([
+      `split group 1: size 30 files / ~300 lines is over the project budget (${project.limits.max_plan_files} files / ${project.limits.max_plan_lines} lines)`,
+    ]);
+    expect(checkPlan(spec, plan(big), dir, recipe, project).triggers).toHaveLength(1);
+  });
+
+  it("requires each split group's size and a valid flag name", () => {
+    const base = { contract: "codeplant/0.1", approach: "x", steps: [{ id: "S1", description: "d", files: ["src/math.mjs"], covers: ["AC-1"] }], size: { files: 1, est_lines: 1 } };
+    const r = PlanSchema.safeParse({ ...base, split: [{ acs: ["AC-1"] }, { acs: ["AC-2"] }] });
+    expect(r.success).toBe(false);
+    expect(JSON.stringify(r.error?.issues)).toContain("each split group needs its own size");
+    expect(PlanSchema.safeParse({ ...base, flag: "new checkout" }).success).toBe(false);
+    expect(PlanSchema.safeParse({ ...base, flag: "new_checkout-2" }).success).toBe(true);
+  });
+
   it("raises human-review triggers for size, protected paths and assumptions", () => {
     const r = checkPlan(
       spec,

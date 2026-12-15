@@ -12,6 +12,7 @@ export const JOB_STATES = [
   "awaiting_repro_confirmation",
   "planning",
   "awaiting_plan_approval",
+  "awaiting_release",
   "implementing",
   "verifying",
   "reviewing",
@@ -35,6 +36,7 @@ export const WAITING_STATES: readonly JobState[] = [
   "awaiting_approval",
   "awaiting_repro_confirmation",
   "awaiting_plan_approval",
+  "awaiting_release",
   "in_review",
   "queued_for_merge",
   "escalated",
@@ -51,6 +53,12 @@ export interface Job {
   depends_on: string[];
   /** Acceptance criteria this job covers (all of the spec unless split). */
   ac_ids: string[] | null;
+  /**
+   * Feature flag a split feature ships behind: set on the parent and every child. With `flag_removal`,
+   * this job removes the flag once every child has merged and an approver comments `/release`.
+   */
+  feature_flag?: string | null;
+  flag_removal?: boolean;
   branch: string | null;
   worktree: string | null;
   base_sha: string | null;
@@ -157,6 +165,8 @@ export function newJob(projectId: string, ticketNumber: number, now: string, ini
     parent_job_id: null,
     depends_on: [],
     ac_ids: null,
+    feature_flag: null,
+    flag_removal: false,
     branch: null,
     worktree: null,
     base_sha: null,

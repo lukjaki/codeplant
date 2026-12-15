@@ -39,11 +39,13 @@ export function checkPlan(spec: Spec, plan: Plan, workspace: string, recipe: Rec
     if (!f.isNew && !exists) errors.push(`${f.path} does not exist (prefix new files with "+")`);
   }
 
-  if (plan.size.files > project.limits.max_plan_files || plan.size.est_lines > project.limits.max_plan_lines) {
-    triggers.push(
-      `size ${plan.size.files} files / ~${plan.size.est_lines} lines is over the project budget ` +
-        `(${project.limits.max_plan_files} files / ${project.limits.max_plan_lines} lines)`,
-    );
+  // A split plan becomes one change request per group, so the size budget applies to each group.
+  const { max_plan_files: maxFiles, max_plan_lines: maxLines } = project.limits;
+  const sized = plan.split.length > 1 ? plan.split.map((g, i) => ({ label: `split group ${i}: `, size: g.size ?? plan.size })) : [{ label: "", size: plan.size }];
+  for (const { label, size } of sized) {
+    if (size.files > maxFiles || size.est_lines > maxLines) {
+      triggers.push(`${label}size ${size.files} files / ~${size.est_lines} lines is over the project budget (${maxFiles} files / ${maxLines} lines)`);
+    }
   }
   const protectedHits = files.filter((f) => matchesAny(f.path, recipe.protected_paths)).map((f) => f.path);
   if (protectedHits.length) triggers.push(`touches protected paths: ${protectedHits.join(", ")}`);

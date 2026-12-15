@@ -8,6 +8,7 @@ const LABEL_FOR_STATE: Record<JobState, string | null> = {
   awaiting_approval: "codeplant:awaiting-approval",
   awaiting_repro_confirmation: "codeplant:awaiting-approval",
   awaiting_plan_approval: "codeplant:awaiting-approval",
+  awaiting_release: "codeplant:awaiting-approval",
   reproducing: "codeplant:in-progress",
   planning: "codeplant:in-progress",
   implementing: "codeplant:in-progress",

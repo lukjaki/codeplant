@@ -245,3 +245,58 @@ describe("gate calibration: regression-test criteria", () => {
     expect(r.result).not.toBe("pass");
   });
 });
+
+// Feature flags (ADR-0021): a change that ships behind a flag must leave the base branch's own
+// tests passing with the flag off; the change that removes a released flag only has to keep passing.
+describe("gate calibration: feature flags", () => {
+  let root: string;
+  let local: string;
+  let base: string;
+
+  beforeAll(async () => {
+    root = tempDir();
+    ({ local } = await makeRepo(root, { ...SAMPLE_REPO, "package.json": '{"type":"module"}\n' }));
+    base = await git(local, "rev-parse", "HEAD");
+  });
+
+  async function verify(files: Record<string, string>, opts: { darkFlag?: string; regressionOnly?: boolean }) {
+    await git(local, "checkout", "--quiet", "--force", "-B", `flag-${Math.random().toString(36).slice(2)}`, base);
+    writeFiles(local, { ...GOOD, ...files });
+    await git(local, "add", "-A");
+    await git(local, ...ID, "commit", "--quiet", "-m", "change");
+    const head = await git(local, "rev-parse", "HEAD");
+    return runFullVerify({ repo: local, baseSha: base, headSha: head, spec, plan, implement, acIds: ["AC-1"], scratch: join(root, "scratch"), ...opts });
+  }
+
+  it("passes a change that leaves existing behaviour alone with the flag off (control)", async () => {
+    const r = await verify({}, { darkFlag: "multiply" });
+    expect(r.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    expect(r.checks.find((c) => c.id === "flag.default-off")?.result).toBe("pass");
+  });
+
+  it("runs no dark check for a change that is not behind a flag", async () => {
+    const r = await verify({}, {});
+    expect(r.checks.find((c) => c.id === "flag.default-off")).toBeUndefined();
+  });
+
+  it("catches: existing behaviour changed with the flag off, and the old test edited to match", async () => {
+    const r = await verify(
+      {
+        "src/math.mjs": "export function add(a, b) {\n  return a + b + 1;\n}\n",
+        "test/add.test.mjs": 'import { add } from "../src/math.mjs";\nif (add(2, 3) !== 6) throw new Error("add is broken");\n',
+      },
+      { darkFlag: "multiply" },
+    );
+    const dark = r.checks.find((c) => c.id === "flag.default-off");
+    expect(dark?.result, JSON.stringify(r.checks, null, 1)).toBe("fail");
+    expect(dark?.summary).toContain("1 new test file(s) left out, 1 edited test file(s) set back");
+    expect(r.result).toBe("fail");
+  });
+
+  it("skips base-fails when removing a released flag (the tests already passed before)", async () => {
+    const r = await verify({}, { regressionOnly: true });
+    expect(r.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    expect(r.checks.some((c) => c.id.startsWith("basefail."))).toBe(false);
+    expect(r.checks.find((c) => c.id === "trace.AC-1")?.result).toBe("pass");
+  });
+});

@@ -40,6 +40,17 @@ export const RecipeSchema = z.object({
   /** New dependencies outside this list are flagged for human attention. */
   dependency_allowlist: z.array(z.string()).default([]),
   protected_paths: z.array(z.string()).default([]),
+  /**
+   * How this repo does feature flags. Features that split into several change requests ship
+   * behind a flag, so each one can merge to the base branch with the feature switched off.
+   */
+  feature_flags: z
+    .object({
+      /** For agents: how to declare a flag, check it in code, turn it on in a test, and remove it. Flags must be off by default. */
+      guide: z.string().trim().min(1),
+    })
+    .strict()
+    .optional(),
   timeouts: z.object({ command_seconds: z.number().positive().default(900) }).default({}),
 });
 export type Recipe = z.infer<typeof RecipeSchema>;

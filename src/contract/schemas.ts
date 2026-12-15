@@ -101,6 +101,8 @@ export const SpecSchema = z
   });
 export type Spec = z.infer<typeof SpecSchema>;
 
+export const FLAG_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
+
 /** Plan output. Paths prefixed with "+" are new files. */
 export const PlanSchema = z
   .object({
@@ -124,10 +126,26 @@ export const PlanSchema = z
       est_lines: z.number().int().nonnegative(),
     }),
     split: z
-      .array(z.object({ acs: z.array(acId).min(1), depends_on: z.array(z.number().int()).default([]) }))
+      .array(
+        z.object({
+          acs: z.array(acId).min(1),
+          depends_on: z.array(z.number().int()).default([]),
+          /** This group's own size: the size budget applies per change request, not to the whole plan. */
+          size: z.object({ files: z.number().int().nonnegative(), est_lines: z.number().int().nonnegative() }).optional(),
+        }),
+      )
       .default([]),
+    /** Feature flag the split change requests ship behind (features that split; see the recipe's feature_flags). */
+    flag: z.string().regex(FLAG_NAME, "must be letters, digits, '_' or '-', starting with a letter").optional(),
   })
-  .superRefine((p, ctx) => uniqueIds(p.steps.map((s) => s.id), "steps", ctx));
+  .superRefine((p, ctx) => {
+    uniqueIds(p.steps.map((s) => s.id), "steps", ctx);
+    if (p.split.length > 1) {
+      p.split.forEach((g, i) => {
+        if (!g.size) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["split", i, "size"], message: "each split group needs its own size" });
+      });
+    }
+  });
 export type Plan = z.infer<typeof PlanSchema>;
 
 /** Implement output, written next to the code changes. */

@@ -133,6 +133,13 @@ describe("human commands", () => {
     expect(commandTransition(job("escalated", { parent_job_id: "p-1" }), { name: "revise", arg: "x" })).toBeNull();
     expect(commandTransition(job("escalated", { spec_hash: null }), { name: "revise", arg: "x" })).toBeNull();
   });
+
+  it("starts removing a feature flag only on /release, and only while waiting for it", () => {
+    expect(commandTransition(job("awaiting_release", { flag_removal: true }), { name: "release", arg: "" })?.state).toBe("planning");
+    expect(commandTransition(job("awaiting_release"), { name: "approve-plan", arg: "" })).toBeNull();
+    expect(commandTransition(job("awaiting_plan_approval"), { name: "release", arg: "" })).toBeNull();
+    expect(commandTransition(job("awaiting_release"), { name: "abandon", arg: "" })?.state).toBe("abandoned");
+  });
 });
 
 describe("scheduler priority", () => {

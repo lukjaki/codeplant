@@ -664,53 +664,176 @@ describe("factory pipeline", () => {
     expect((await store.listJobs()).find((j) => j.state === "implementing")?.note).toBe("held: review queue full");
   });
 
-  it("splits a large plan into dependent change requests", async () => {
-    forge.addTicket(1, "Add multiply and square", "Two helpers.", "alice");
+  describe("large features: split behind a feature flag", () => {
+    const FLAG_RECIPE = `${RECIPE}feature_flags:\n  guide: |\n    Flags live in src/flags.mjs as \`export const flags = { name: false }\`. Code checks \`flags.name\`; tests set \`flags.name = true\`.\n`;
     const twoAcs = ac("AC-1", "multiply returns the product") + ac("AC-2", "square returns the square");
-    const splitPlan = PLAN.replace("size: { files: 2, est_lines: 10 }", "size: { files: 4, est_lines: 20 }\nsplit:\n  - acs: [AC-1]\n  - acs: [AC-2]\n    depends_on: [0]").replace(
-      "covers: [AC-1]",
-      "covers: [AC-1, AC-2]",
-    );
+    const splitPlan = (group1Files = 10) => `---
+contract: codeplant/0.1
+approach: Multiply first, then square behind a flag.
+steps:
+  - id: S1
+    description: multiply
+    files: ["+src/multiply.mjs", "+test/multiply.test.mjs"]
+    covers: [AC-1]
+  - id: S2
+    description: square
+    files: ["+src/square.mjs", "+src/flags.mjs", "+test/square.test.mjs"]
+    covers: [AC-2]
+size: { files: 20, est_lines: 600 }
+flag: square
+split:
+  - acs: [AC-1]
+    size: { files: 10, est_lines: 300 }
+  - acs: [AC-2]
+    depends_on: [0]
+    size: { files: ${group1Files}, est_lines: 300 }
+---
+`;
     const squarePlan = `---
 contract: codeplant/0.1
-approach: Square via multiply.
+approach: Square via multiply, behind the square flag.
 steps:
   - id: S1
     description: square
-    files: ["+src/square.mjs", "+test/square.test.mjs"]
+    files: ["+src/square.mjs", "+src/flags.mjs", "+test/square.test.mjs"]
     covers: [AC-2]
-    tests: [test/square.test.mjs]
-size: { files: 2, est_lines: 8 }
+size: { files: 3, est_lines: 12 }
 ---
 `;
-    const driver = standardScript({
-      grill: (ctx) => ctx.write(".codeplant/out/spec.md", spec(1, twoAcs)),
-      plan: (ctx) => {
-        if (ctx.brief.includes("Plan ONLY for AC-2")) ctx.write(".codeplant/out/plan.md", squarePlan);
-        else if (ctx.brief.includes("Plan ONLY for AC-1")) ctx.write(".codeplant/out/plan.md", PLAN);
-        else ctx.write(".codeplant/out/plan.md", splitPlan);
-      },
-      implement: (ctx) => {
-        if (ctx.brief.includes("Your acceptance criteria: AC-2")) {
-          ctx.write("src/square.mjs", 'import { multiply } from "./multiply.mjs";\nexport const square = (a) => multiply(a, a);\n');
-          ctx.write("test/square.test.mjs", 'import { square } from "../src/square.mjs";\n// AC-2 squares\nif (square(3) !== 9) throw new Error("AC-2 failed");\n');
-          ctx.write(".codeplant/out/implement.json", implementReport([{ ac: "AC-2", file: "test/square.test.mjs", name: "AC-2 squares" }]));
-        } else writeGood(ctx);
-      },
+    const removalPlan = `---
+contract: codeplant/0.1
+approach: Drop the square flag.
+steps:
+  - id: S1
+    description: remove the flag check and the flag
+    files: ["src/square.mjs", "src/flags.mjs", "test/square.test.mjs"]
+    covers: [AC-1, AC-2]
+size: { files: 3, est_lines: 10 }
+---
+`;
+    const briefs: Record<string, string> = {};
+
+    async function useFlagRecipe() {
+      writeFiles(local, { ".codeplant/recipe.yml": FLAG_RECIPE });
+      await git(local, ...ID, "commit", "--quiet", "-am", "Describe feature flags");
+      await git(local, "push", "--quiet", "origin", "HEAD:main");
+    }
+
+    function featureScript(plan = splitPlan()) {
+      return standardScript({
+        grill: (ctx) => ctx.write(".codeplant/out/spec.md", spec(1, twoAcs)),
+        plan: (ctx) => {
+          if (ctx.brief.includes("removal of the feature flag")) ctx.write(".codeplant/out/plan.md", removalPlan);
+          else if (ctx.brief.includes("Plan ONLY for AC-2")) ctx.write(".codeplant/out/plan.md", squarePlan);
+          else if (ctx.brief.includes("Plan ONLY for AC-1")) ctx.write(".codeplant/out/plan.md", PLAN);
+          else ctx.write(".codeplant/out/plan.md", plan);
+        },
+        implement: (ctx) => {
+          const tests = [
+            { ac: "AC-1", file: "test/multiply.test.mjs", name: "AC-1 multiplies two numbers" },
+            { ac: "AC-2", file: "test/square.test.mjs", name: "AC-2 squares" },
+          ];
+          if (ctx.brief.includes("Your job: remove the flag")) {
+            briefs.removal = ctx.brief;
+            ctx.write("src/square.mjs", 'import { multiply } from "./multiply.mjs";\nexport const square = (a) => multiply(a, a);\n');
+            ctx.write("src/flags.mjs", "export const flags = {};\n");
+            ctx.write("test/square.test.mjs", 'import { square } from "../src/square.mjs";\n// AC-2 squares\nif (square(3) !== 9) throw new Error("AC-2 failed");\n');
+            ctx.write(".codeplant/out/implement.json", implementReport(tests));
+          } else if (ctx.brief.includes("Your acceptance criteria: AC-2")) {
+            briefs.square = ctx.brief;
+            ctx.write("src/flags.mjs", "export const flags = { square: false };\n");
+            ctx.write(
+              "src/square.mjs",
+              'import { flags } from "./flags.mjs";\nimport { multiply } from "./multiply.mjs";\nexport const square = (a) => {\n  if (!flags.square) throw new Error("square is off");\n  return multiply(a, a);\n};\n',
+            );
+            ctx.write("test/square.test.mjs", 'import { flags } from "../src/flags.mjs";\nimport { square } from "../src/square.mjs";\n// AC-2 squares\nflags.square = true;\nif (square(3) !== 9) throw new Error("AC-2 failed");\n');
+            ctx.write(".codeplant/out/implement.json", implementReport([tests[1]!]));
+          } else writeGood(ctx);
+        },
+      });
+    }
+
+    const crFor = (head: string) => forge.changeRequests.find((c) => c.head === head)!;
+
+    it("ships each part behind the flag, then removes the flag on /release", async () => {
+      await useFlagRecipe();
+      forge.addTicket(1, "Add multiply and square", "Two helpers.", "alice");
+      const e = engine(featureScript());
+      await e.runUntilIdle();
+      forge.comment(1, "alice", "/approve-spec");
+      await e.runUntilIdle();
+      // Over budget as a whole (20 files) but each group is within it, so no plan approval is needed.
+      expect((await job("app-1")).state).toBe("done");
+      expect((await job("app-1")).feature_flag).toBe("square");
+      expect(forge.commentsOn(1).some((c) => c.body.includes("merges behind the feature flag `square`"))).toBe(true);
+      expect((await job("app-1-a")).state).toBe("in_review");
+      expect((await job("app-1-b")).state).toBe("planning");
+      expect(crFor("codeplant/1-a").body).toContain("Behind the feature flag `square`");
+
+      forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
+      await e.runUntilIdle();
+      expect((await job("app-1-b")).state).toBe("in_review");
+      expect(briefs.square).toContain("behind the feature flag `square`");
+      expect(briefs.square).toContain(".codeplant/in/feature-flags.md");
+      const report = JSON.parse(readFileSync(join(root, "data", "jobs", "app-1-b", "verify-report.json"), "utf8"));
+      expect(report.checks.find((c: { id: string }) => c.id === "flag.default-off")).toMatchObject({ result: "pass" });
+
+      forge.crComment(crFor("codeplant/1-b").number, "alice", "/merge");
+      await e.runUntilIdle();
+      expect((await job("app-1-b")).state).toBe("merged");
+      // Every part merged, but the flag is still there: the ticket waits for /release.
+      expect((await job("app-1-flag")).state).toBe("awaiting_release");
+      expect(forge.closedTickets).toEqual([]);
+      expect(forge.tickets.get(1)!.labels).toContain("codeplant:awaiting-approval");
+      expect(forge.commentsOn(1).at(-1)?.body).toContain("ready to release");
+
+      forge.comment(1, "alice", "/release");
+      await e.runUntilIdle();
+      expect((await job("app-1-flag")).state).toBe("in_review");
+      expect(briefs.removal).toContain("remove the flag");
+      const removal = crFor("codeplant/1-flag");
+      expect(removal.title).toContain("[remove flag square]");
+      expect(removal.body).toContain("Removes the released feature flag `square`");
+      expect(removal.body).toContain("n/a (flag removal)");
+
+      forge.crComment(removal.number, "alice", "/merge");
+      await e.runUntilIdle();
+      expect((await job("app-1-flag")).state).toBe("merged");
+      expect(forge.closedTickets).toEqual([1]);
+      expect(forge.commentsOn(1).at(-1)?.body).toContain("`square` is removed");
     });
-    const e = engine(driver);
-    await e.runUntilIdle();
-    forge.comment(1, "alice", "/approve-spec");
-    await e.runUntilIdle();
-    expect((await job("app-1")).state).toBe("done");
-    expect((await job("app-1-a")).state).toBe("in_review");
-    // b depends on a: it waits until a is merged, then builds on top of it.
-    expect((await job("app-1-b")).state).toBe("planning");
-    forge.crComment(forge.changeRequests[0]!.number, "alice", "/merge");
-    await e.runUntilIdle();
-    expect((await job("app-1-a")).state).toBe("merged");
-    expect((await job("app-1-b")).state).toBe("in_review");
-    expect(forge.changeRequests.map((c) => c.head)).toEqual(["codeplant/1-a", "codeplant/1-b"]);
+
+    it("splits after /approve-plan when a group needs a human check", async () => {
+      await useFlagRecipe();
+      forge.addTicket(1, "Add multiply and square", "Two helpers.", "alice");
+      const e = engine(featureScript(splitPlan(30)));
+      await e.runUntilIdle();
+      forge.comment(1, "alice", "/approve-spec");
+      await e.runUntilIdle();
+      expect((await job("app-1")).state).toBe("awaiting_plan_approval");
+      const gate = forge.commentsOn(1).at(-1)!.body;
+      expect(gate).toContain("split group 1: size 30 files");
+      expect(gate).toContain("Split into 2 change requests");
+      forge.comment(1, "alice", "/approve-plan");
+      await e.runUntilIdle();
+      expect((await job("app-1")).state).toBe("done");
+      expect((await job("app-1-a")).state).toBe("in_review");
+      expect((await job("app-1-a")).feature_flag).toBe("square");
+      expect((await job("app-1-b")).ac_ids).toEqual(["AC-2"]);
+    });
+
+    it("asks for the recipe's flag guide before splitting a feature", async () => {
+      forge.addTicket(1, "Add multiply and square", "Two helpers.", "alice");
+      const e = engine(featureScript());
+      await e.runUntilIdle();
+      forge.comment(1, "alice", "/approve-spec");
+      await e.runUntilIdle();
+      const j = await job("app-1");
+      expect(j.state).toBe("escalated");
+      expect(j.resume_state).toBe("planning");
+      expect(j.escalation_reason).toContain("ship behind a feature flag");
+      expect(await store.getJob("app-1-a")).toBeUndefined();
+    });
   });
 
   it("reproduces a bug with a failing test, fixes it, and proposes the introducing change request", async () => {

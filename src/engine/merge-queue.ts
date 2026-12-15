@@ -6,7 +6,7 @@ import type { Job } from "../store/types.js";
 import { exec, git } from "../util/exec.js";
 import { runCleanBasics } from "../verify.js";
 import type { Ctx } from "./ctx.js";
-import { maybeFinishParent } from "./human.js";
+import { markMerged } from "./human.js";
 
 /**
  * Batching, bisecting merge queue (ADR-0016). Queued change requests are combined onto the
@@ -29,8 +29,7 @@ export async function mergeQueuePass(ctx: Ctx, project: Project): Promise<number
     const cr = await forge.getChangeRequest(job.cr_number!);
     titles.set(job.id, cr.title);
     if (cr.state === "merged") {
-      await ctx.transition(job, "merged");
-      await maybeFinishParent(ctx, job);
+      await markMerged(ctx, job);
     } else if (cr.state === "closed") await ctx.transition(job, "abandoned", { note: "change request closed while queued" });
     else if (cr.headSha !== job.verified_head_sha) await ctx.transition(job, "in_review", { note: "head changed while queued" });
     else live.push(job);
@@ -55,8 +54,7 @@ export async function mergeQueuePass(ctx: Ctx, project: Project): Promise<number
       const r = await forge.mergeChangeRequest(job.cr_number!, { expectedHeadSha: job.verified_head_sha!, method, ...(commit ? { commit } : {}) });
       if (r.merged) {
         await ctx.event(job, "merge_queue", { action: "merged", batch: batch.map((b) => b.cr_number), sha: r.sha });
-        await ctx.transition(job, "merged");
-        await maybeFinishParent(ctx, job);
+        await markMerged(ctx, job);
         merged++;
       } else {
         await ctx.event(job, "merge_failed", { message: r.message });

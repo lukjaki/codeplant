@@ -51,6 +51,13 @@ export function renderPlan(plan: Plan, triggers: string[]): string {
   const lines = [`### codeplant · plan`, "", `**Approach:** ${plan.approach}`, ""];
   for (const s of plan.steps) lines.push(`- **${s.id}** ${s.description} _(covers ${s.covers.join(", ") || "—"})_`);
   lines.push("", `Size: ${plan.size.files} files, ~${plan.size.est_lines} lines.`);
+  if (plan.split.length > 1) {
+    lines.push("", `**Split into ${plan.split.length} change requests**${plan.flag ? `, each merged behind the feature flag \`${plan.flag}\` (off until \`/release\`)` : ""}:`);
+    plan.split.forEach((g, i) => {
+      const size = g.size ? ` · ${g.size.files} files, ~${g.size.est_lines} lines` : "";
+      lines.push(`- group ${i}: ${g.acs.join(", ")}${g.depends_on.length ? ` (after group ${g.depends_on.join(", ")})` : ""}${size}`);
+    });
+  }
   if (plan.risks.length) lines.push("", "**Risks**", ...plan.risks.map((r) => `- ${r}`));
   if (plan.assumptions.length) lines.push("", "**Open assumptions**", ...plan.assumptions.map((a) => `- ${a}`));
   if (triggers.length) {
@@ -98,6 +105,8 @@ export function renderChangeRequestBody(args: {
   headSha: string;
   repairAttempts: number;
   costUsd: number;
+  /** The feature flag this change ships behind, or removes. */
+  featureFlag?: { name: string; removal: boolean };
 }): string {
   const { spec, implement, verify } = args;
   const check = (id: string) => verify.checks.find((c) => c.id === id);
@@ -112,6 +121,14 @@ export function renderChangeRequestBody(args: {
     `> ✅ **Verified evidence** for \`${args.headSha.slice(0, 12)}\`. Any push not made by codeplant invalidates it and triggers a new Verify.`,
     "",
     `**Intent:** ${spec.intent}`,
+    ...(args.featureFlag
+      ? [
+          "",
+          args.featureFlag.removal
+            ? `🚩 **Removes the released feature flag \`${args.featureFlag.name}\`.** Once this merges, the feature is on for everyone.`
+            : `🚩 **Behind the feature flag \`${args.featureFlag.name}\`, off by default.** Merging this changes nothing users see until the flag is turned on (see \`flag.default-off\`).`,
+        ]
+      : []),
     "",
     "### Acceptance criteria evidence",
     "",
@@ -122,7 +139,7 @@ export function renderChangeRequestBody(args: {
     const tests = implement.tests.filter((t) => t.ac === ac.id);
     const testCell = tests.length ? tests.map((t) => `\`${t.file}\` › ${cell(t.name)}`).join("<br>") : "—";
     const automated = ac.verification === "automated-test" || ac.verification === "regression-test" || ac.verification === "e2e";
-    const basefail = ac.verification === "regression-test" ? "n/a (regression)" : automated ? mark(`basefail.${ac.id}`) : "—";
+    const basefail = args.featureFlag?.removal ? "n/a (flag removal)" : ac.verification === "regression-test" ? "n/a (regression)" : automated ? mark(`basefail.${ac.id}`) : "—";
     lines.push(
       `| ${ac.id} | ${cell(`Given ${ac.given}, when ${ac.when}, then ${ac.then}`)} | ${ac.verification} | ${testCell} | ${automated ? mark(`trace.${ac.id}`) : "👀 human"} | ${basefail} | ${mark(`holdout.${ac.id}`)} |`,
     );

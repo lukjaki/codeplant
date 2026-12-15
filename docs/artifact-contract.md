@@ -147,9 +147,17 @@ steps:
 risks: [ "…" ]
 assumptions: [ ]           # any entry here triggers a human gate
 size: { files: 4, est_lines: 180 }
-split: [ ]                 # optional: groups of AC IDs, one change request each, with depends_on
+split:                     # optional: one change request per group
+  - acs: [ "AC-1" ]
+    size: { files: 3, est_lines: 90 }        # required per group: the size budget applies to each group
+  - acs: [ "AC-2" ]
+    depends_on: [ 0 ]                        # starts once group 0 has merged
+    size: { files: 2, est_lines: 90 }
+flag: orders_empty_state   # required when a feature splits: every group merges behind this flag, off by default
 ---
 ```
+
+A feature that splits ships behind `flag` (ADR-0021). Each child change request must leave the base branch's own tests passing with the flag off (`flag.default-off` in Verify). When every child has merged, codeplant creates one more job, which waits for an approver's `/release` and then removes the flag. If the recipe has no `feature_flags` section, a plan that splits a feature escalates instead.
 
 ### 5.4 Implement → repo changes + `out/implement.json`
 ```json
@@ -209,6 +217,10 @@ commands:
   e2e: pnpm playwright test --grep "{tag}"      # optional
 coverage_report: coverage/coverage-final.json
 protected_paths: [ "prisma/migrations/**", "src/auth/**", ".github/**" ]
+feature_flags:                                  # optional; required before a feature can split
+  guide: |
+    Flags are keys in src/flags.ts, false by default. Check one with isOn("name").
+    In tests, call setFlag("name", true). To remove a flag, delete its key and every isOn("name") check.
 ```
 `test_select` must exit non-zero when no test name contains `{tag}`. Plain `vitest run -t "{tag}"` exits 0 on an empty match, so wrap it. [scripts/test-select.mjs](../scripts/test-select.mjs) is an example of such a wrapper for vitest. Verify probes `test_select` with a tag that no test can match. When the probe exits 0, the check `trace.select` reports `misconfigured`.
 

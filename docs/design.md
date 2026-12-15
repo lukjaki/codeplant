@@ -83,7 +83,8 @@ Station is read-only.
   - a size estimate
 - **Automatic checks:** every AC is covered; every path exists or is explicitly new; the size is within the project budget.
 - **Human gate only when a trigger fires:** over budget, protected paths (migrations, auth, infra, public API), or unresolved assumptions.
-- **Splitting:** oversized work is split into several change requests, each covering a subset of the ACs. Independent parts run in parallel ([ADR-0015](adr/0015-parallelism.md)).
+- **Splitting:** oversized work is split into several change requests, each covering a subset of the ACs, with its own size estimate: the size budget applies per change request. Independent parts run in parallel ([ADR-0015](adr/0015-parallelism.md)). A plan that needs `/approve-plan` splits once it is approved.
+- **Feature flags instead of feature branches** ([ADR-0021](adr/0021-feature-flags.md)): a feature that splits ships behind one flag, named in the plan. Every child change request merges to the base branch with the flag off; Verify proves that the base branch's own tests still pass with it off. When all children have merged, an approver turns the flag on where they want to try it and comments `/release`. codeplant then opens one last change request that removes the flag.
 
 ### 2.5 Implement
 
@@ -103,7 +104,8 @@ Skill: `tdd`.
 3. **Holdout tests:** acceptance tests written from the approved spec by a separate agent, never shown to Implement ([ADR-0016](adr/0016-holdout-tests.md)).
 4. **Diff hygiene:** guardrails re-checked; secret scan; new dependencies outside the allowlist get flagged; size within the plan; suspicious changes force human review (new network calls, new CI steps, obfuscated code).
 5. **Diff coverage:** changed lines meet the per-project threshold.
-6. **Runtime (if the recipe declares it):** start or preview-deploy the app; run e2e tests tagged with AC IDs; take screenshots for `manual-check` ACs.
+6. **Flag off (`flag.default-off`, flagged changes only):** the change with the base branch's own tests (new test files left out, edited ones set back) passes with the flag off, so merging it changes nothing users see.
+7. **Runtime (if the recipe declares it):** start or preview-deploy the app; run e2e tests tagged with AC IDs; take screenshots for `manual-check` ACs.
 
 **Fail closed:** if the recipe lacks something a gate needs, the gate reports `MISCONFIGURED` and blocks. It never skips silently.
 
@@ -280,6 +282,7 @@ Defenses are layered and mostly mechanical:
 | `/approve-spec` | ticket | approver | Approve the spec (bound to its hash) |
 | `/revise <note>` | ticket | approver | Start another grilling round |
 | `/confirm-repro` | ticket | approver | Accept a manual reproduction |
+| `/release` | ticket | approver | Every part of a flagged feature has merged: remove the feature flag (one last change request) |
 | `/retry <hint>` · `/replan` · `/revise <note>` · `/abandon` | ticket | approver | Resolve an escalation (`/revise` re-opens the approved spec: Grill revises it and it needs `/approve-spec` again) |
 | `/fix` | change request | reviewer | Start a scoped repair from review comments |
 | `/merge` | change request | reviewer with merge rights | Enqueue in the merge queue |

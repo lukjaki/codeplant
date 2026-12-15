@@ -6,6 +6,7 @@ export const COMMANDS = [
   "confirm-repro",
   "approve-plan",
   "replan",
+  "release",
   "retry",
   "abandon",
   "fix",

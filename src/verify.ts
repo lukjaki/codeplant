@@ -11,7 +11,7 @@ import {
   type VerifyCheck,
   type VerifyReport,
 } from "./contract/schemas.js";
-import { addedLines, diffCoverage, diffLines, findSecrets, findSuspicious, newDependencies, parseLcov, weakenedTests } from "./diff.js";
+import { addedLines, diffCoverage, TEST_FILE, diffLines, findSecrets, findSuspicious, newDependencies, parseLcov, weakenedTests } from "./diff.js";
 import { BASIC_CHECKS, loadRecipe, type Recipe } from "./recipe.js";
 import { exec, type ExecResult, git, tail } from "./util/exec.js";
 
@@ -144,6 +144,13 @@ export interface FullVerifyInput {
   holdout?: { report: Holdout; dir: string };
   /** The bug's reproduction test (also checked fail-on-base / pass-on-head). */
   reproTest?: { ac: string; file: string; name: string };
+  /**
+   * The feature flag this change ships behind (off by default). Verify then also runs the base
+   * branch's own tests against the change, to prove nothing changes while the flag is off.
+   */
+  darkFlag?: string;
+  /** Every criterion only has to keep passing (removing a released flag): no base-fails check. */
+  regressionOnly?: boolean;
   /** Where clean worktrees are created. */
   scratch: string;
   run?: ShellRun;
@@ -221,7 +228,7 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
 
     // 3. Base fails: the same tests must fail without the change (automated-test ACs only; regression-test
     // criteria guard behaviour that already works, so their tests pass on base by design).
-    const unit = automated.filter((a) => a.verification === "automated-test" && testsFor(a.id).length);
+    const unit = input.regressionOnly ? [] : automated.filter((a) => a.verification === "automated-test" && testsFor(a.id).length);
     if (unit.length && !checks.some((c) => c.result === "fail")) {
       await cleanWorktree(input.repo, baseDir, input.baseSha);
       try {
@@ -252,7 +259,6 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
       }
     }
 
-    // 4. Diff hygiene.
     const nameStatus = await git(headDir, "diff", "--name-status", "--no-renames", input.baseSha, input.headSha);
     const changes = nameStatus
       .split("\n")
@@ -261,6 +267,13 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
         const [status, ...rest] = l.split("\t");
         return { status: status ?? "?", path: rest.join("\t") };
       });
+
+    // 3b. Dark launch: with the flag off, the base branch's own tests still pass on the change.
+    if (input.darkFlag && !checks.some((c) => c.result === "fail")) {
+      checks.push(await darkCheck(input, recipe, changes, run, timeout));
+    }
+
+    // 4. Diff hygiene.
     const diff = (await exec("git", ["diff", "-U0", "--no-color", input.baseSha, input.headSha], { cwd: headDir })).stdout;
     const lines = diffLines(diff);
     const guard = [...checkGuardrails(changes, input.plan, recipe, { allowKnowledge: true }), ...weakenedTests(lines)];
@@ -323,6 +336,41 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
     return report(checks);
   } finally {
     await dropWorktree(input.repo, headDir);
+  }
+}
+
+/**
+ * `flag.default-off`: the change's code with the base branch's tests (test files the change added
+ * are removed, test files it edited are restored). Those tests know nothing of the flag, so they
+ * run with it off; if they still pass, users see no difference until someone turns it on.
+ */
+async function darkCheck(input: FullVerifyInput, recipe: Recipe, changes: { status: string; path: string }[], run: ShellRun, timeout: number): Promise<VerifyCheck> {
+  const id = "flag.default-off";
+  const command = recipe.commands.test!;
+  const dir = join(input.scratch, "dark");
+  await cleanWorktree(input.repo, dir, input.headSha);
+  try {
+    const tests = changes.filter((c) => TEST_FILE.test(c.path));
+    for (const t of tests) {
+      if (t.status === "A") rmSync(join(dir, t.path), { force: true });
+      else await git(dir, "checkout", "--quiet", input.baseSha, "--", t.path);
+    }
+    if (recipe.commands.install) await run(recipe.commands.install, dir, timeout, "egress");
+    const r = await run(command, dir, timeout);
+    const added = tests.filter((t) => t.status === "A").length;
+    const edited = tests.length - added;
+    const parts = [added ? `${added} new test file(s) left out` : "", edited ? `${edited} edited test file(s) set back` : ""].filter(Boolean);
+    const restored = parts.length ? ` (${parts.join(", ")})` : "";
+    return r.code === 0 && !r.timedOut
+      ? { id, result: "pass", summary: `the base branch's tests pass with \`${input.darkFlag}\` off${restored}`, command }
+      : failCheck(
+          id,
+          `the base branch's tests fail with \`${input.darkFlag}\` off, so the change is visible before the flag is turned on${restored}`,
+          `${r.stdout}\n${r.stderr}`,
+          command,
+        );
+  } finally {
+    await dropWorktree(input.repo, dir);
   }
 }
 

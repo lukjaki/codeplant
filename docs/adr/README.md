@@ -24,3 +24,4 @@ Each ADR records one settled decision: its context, the decision, consequences, 
 | [0018](0018-own-core-reuse-edges.md) | Own core, reusing commodity parts at the edges |
 | [0019](0019-recipes.md) | Stack-agnostic core with per-repo recipes |
 | [0020](0020-apache-2-open-source.md) | Fully open source under Apache-2.0 with a DCO |
+| [0021](0021-feature-flags.md) | Large features ship behind a feature flag, not on a feature branch |

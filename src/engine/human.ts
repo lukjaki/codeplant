@@ -7,7 +7,9 @@ import { renderNotice } from "../render.js";
 import type { Job, JobPatch, JobState } from "../store/types.js";
 import { resetToRemoteBranch } from "../workspace.js";
 import { applyAttribute } from "./attribution.js";
+import { syncTicketStatus } from "./ticket-status.js";
 import type { Ctx } from "./ctx.js";
+import { splitJob } from "./stations.js";
 
 interface Transition {
   state: JobState;
@@ -67,6 +69,11 @@ export async function handleTicketComments(ctx: Ctx, job: Job): Promise<boolean>
 
   if (next) {
     if (next.state === "abandoned") await forge.postComment(job.ticket_number, renderNotice("codeplant: job abandoned."));
+    // An approved plan that splits becomes its child jobs now, not one big change.
+    if (job.state === "awaiting_plan_approval" && next.state === "implementing") {
+      const plan = ctx.storedPlan(job);
+      if (plan.split.length > 1) return splitJob(ctx, await ctx.store.updateJob(job.id, { last_comment_id: lastId, ...FRESH }), plan);
+    }
     await ctx.transition(job, next.state, { ...next.patch, last_comment_id: lastId });
     return true;
   }
@@ -94,6 +101,9 @@ export function commandTransition(job: Job, cmd: Command): Transition | null {
     case "awaiting_plan_approval":
       if (cmd.name === "approve-plan") return { state: "implementing", patch: FRESH };
       if (cmd.name === "replan") return { state: "planning", patch: { ...FRESH, note: `Approver guidance for a new plan: ${cmd.arg || "(none)"}` } };
+      return null;
+    case "awaiting_release":
+      if (cmd.name === "release") return { state: "planning", patch: FRESH };
       return null;
     case "escalated": {
       const reset = { ...FRESH, repair_attempts: 0, last_failure_signature: null, escalation_reason: null };
@@ -130,8 +140,7 @@ export async function handleChangeRequest(ctx: Ctx, job: Job): Promise<boolean> 
   const forge = ctx.forge(job);
   const cr = await forge.getChangeRequest(job.cr_number);
   if (cr.state === "merged") {
-    await ctx.transition(job, "merged", { note: null });
-    await maybeFinishParent(ctx, job);
+    await markMerged(ctx, job, { note: null });
     return true;
   }
   if (cr.state === "closed") {
@@ -227,11 +236,71 @@ async function ticketAbandon(ctx: Ctx, job: Job): Promise<boolean> {
   return false;
 }
 
+async function siblingsOf(ctx: Ctx, job: Job): Promise<Job[]> {
+  return (await ctx.store.listJobs({ projectId: job.project_id })).filter((j) => j.parent_job_id === job.parent_job_id);
+}
+
+/**
+ * When the last change request of a flagged split feature merges, create the job that removes the
+ * flag (ADR-0021). It waits in `awaiting_release` until an approver comments `/release`.
+ */
+async function prepareFlagRemoval(ctx: Ctx, job: Job): Promise<Job | null> {
+  if (!job.parent_job_id || !job.feature_flag || job.flag_removal) return null;
+  const siblings = await siblingsOf(ctx, job);
+  if (siblings.some((s) => s.flag_removal)) return null;
+  if (!siblings.every((s) => s.id === job.id || s.state === "merged")) return null;
+  const parent = await ctx.store.getJob(job.parent_job_id);
+  if (!parent) return null;
+  const spec = ctx.approvedSpec(job);
+  return ctx.store.createJob(job.project_id, job.ticket_number, {
+    id: `${parent.id}-flag`,
+    state: "awaiting_release",
+    work_type: parent.work_type,
+    parent_job_id: parent.id,
+    ac_ids: spec.acceptance_criteria.map((a) => a.id),
+    feature_flag: job.feature_flag,
+    flag_removal: true,
+    depends_on: siblings.map((s) => s.id),
+    spec_hash: parent.spec_hash,
+    approved_spec_hash: parent.approved_spec_hash,
+    last_comment_id: job.last_comment_id,
+    branch: `codeplant/${job.ticket_number}-flag`,
+  });
+}
+
+async function announceRelease(ctx: Ctx, removal: Job): Promise<void> {
+  const gate = await ctx.forge(removal).postComment(
+    removal.ticket_number,
+    renderNotice(
+      [
+        "### codeplant · ready to release",
+        "",
+        `Every change request for this feature has merged behind the feature flag \`${removal.feature_flag}\`, which is still off.`,
+        "",
+        `Approvers: turn it on wherever you want to try it, then comment \`/release\`. codeplant will open one last change request that removes \`${removal.feature_flag}\` and the code for it being off, so the feature is on for everyone once that merges. \`/abandon\` keeps the flag.`,
+      ].join("\n"),
+    ),
+  );
+  await ctx.store.updateJob(removal.id, { gate_comment_id: gate });
+  await ctx.event(removal, "awaiting_release", { flag: removal.feature_flag });
+  await syncTicketStatus(ctx, removal, "awaiting_release");
+}
+
+/** A job's change request merged: record it and move the split feature it belongs to along. */
+export async function markMerged(ctx: Ctx, job: Job, patch: JobPatch = {}): Promise<void> {
+  // Create the flag-removal job first, so the ticket stays open until the flag is gone.
+  const removal = await prepareFlagRemoval(ctx, job);
+  await ctx.transition(job, "merged", patch);
+  if (removal) await announceRelease(ctx, removal);
+  await maybeFinishParent(ctx, job);
+}
+
 /** When every split child is merged, the parent's ticket gets a closing note. */
-export async function maybeFinishParent(ctx: Ctx, job: Job): Promise<void> {
+async function maybeFinishParent(ctx: Ctx, job: Job): Promise<void> {
   if (!job.parent_job_id) return;
-  const siblings = (await ctx.store.listJobs({ projectId: job.project_id })).filter((j) => j.parent_job_id === job.parent_job_id);
+  const siblings = await siblingsOf(ctx, job);
   if (siblings.every((s) => s.state === "merged")) {
-    await ctx.forge(job).postComment(job.ticket_number, renderNotice("codeplant: all split change requests are merged."));
+    const done = job.flag_removal ? `codeplant: the feature flag \`${job.feature_flag}\` is removed; the feature is on for everyone.` : "codeplant: all split change requests are merged.";
+    await ctx.forge(job).postComment(job.ticket_number, renderNotice(done));
   }
 }

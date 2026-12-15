@@ -103,23 +103,23 @@ describe("ticket status labels", () => {
     expect(forge.tickets.get(1)!.labels).toContain("codeplant");
   });
 
-  it("AC-3 maps each of the 18 job states to exactly the D2 label", () => {
+  it("AC-3 maps each of the 19 job states to exactly the D2 label", () => {
     const d2: Record<string, JobState[]> = {
       "codeplant:grilling": ["grilling", "awaiting_reply"],
-      "codeplant:awaiting-approval": ["awaiting_approval", "awaiting_repro_confirmation", "awaiting_plan_approval"],
+      "codeplant:awaiting-approval": ["awaiting_approval", "awaiting_repro_confirmation", "awaiting_plan_approval", "awaiting_release"],
       "codeplant:in-progress": ["reproducing", "planning", "implementing", "verifying", "reviewing", "shipping"],
       "codeplant:in-review": ["in_review", "queued_for_merge"],
       "codeplant:escalated": ["escalated"],
       "codeplant:done": ["merged", "done"],
     };
-    expect(JOB_STATES).toHaveLength(18);
+    expect(JOB_STATES).toHaveLength(19);
     for (const [label, states] of Object.entries(d2)) for (const s of states) expect(statusLabel(s), s).toBe(label);
     expect(statusLabel("abandoned")).toBeNull();
     expect(statusLabel("declined")).toBeNull();
     expect([...STATUS_LABELS].sort()).toEqual(Object.keys(d2).sort());
   });
 
-  it("AC-3 leaves exactly the D2 label after a transition into each of the 18 states", async () => {
+  it("AC-3 leaves exactly the D2 label after a transition into each of the 19 states", async () => {
     let j = await job("grilling");
     const c = ctx();
     const order: JobState[] = [...JOB_STATES.slice(1), "grilling"];

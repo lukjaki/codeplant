@@ -9,6 +9,7 @@ import {
   HoldoutSchema,
   type ImplementReport,
   ImplementReportSchema,
+  type Plan,
   PlanSchema,
   type Repro,
   ReproSchema,
@@ -21,7 +22,7 @@ import {
 import { validateFile } from "../contract/validate.js";
 import { TEST_FILE } from "../diff.js";
 import type { StationName } from "../drivers/types.js";
-import { loadRecipe } from "../recipe.js";
+import { loadRecipe, type Recipe } from "../recipe.js";
 import {
   renderChangeRequestBody,
   renderDecline,
@@ -39,6 +40,35 @@ import { proposeAttribution } from "./attribution.js";
 import { type Ctx, READ_ONLY_ROLE, sha256 } from "./ctx.js";
 
 const KNOWLEDGE_HINT = "Read .codeplant/knowledge/ (glossary, ADRs, conventions, examples) if it exists, and follow it.";
+
+const FLAG_INPUT = ".codeplant/in/feature-flags.md";
+
+/**
+ * Brief lines for a job that works on a feature flag: building a split feature behind it, or
+ * removing it after release. Copies the recipe's flag guide into the job's inputs.
+ */
+function flagBrief(job: Job, recipe: Recipe, inDir: string): { role: string[]; inputs: { file: string; description: string }[] } {
+  const flag = job.feature_flag;
+  if (!flag || !recipe.feature_flags) return { role: [], inputs: [] };
+  writeFileSync(join(inDir, "feature-flags.md"), recipe.feature_flags.guide);
+  const inputs = [{ file: FLAG_INPUT, description: "how this repo declares, checks, enables (in tests) and removes feature flags" }];
+  if (job.flag_removal) {
+    return {
+      role: [
+        `Every part of this feature has merged behind the feature flag \`${flag}\`, and an approver released it. Your job: remove the flag.`,
+        `Delete the flag's definition, every check of it and the code path for the flag being off, and make tests stop turning it on. Behaviour must be what it was with \`${flag}\` on. Every criterion must keep passing.`,
+      ],
+      inputs,
+    };
+  }
+  return {
+    role: [
+      `This feature ships in several change requests behind the feature flag \`${flag}\` (off by default). Gate everything this change adds behind it, following ${FLAG_INPUT}; declare the flag if it does not exist yet.`,
+      `With \`${flag}\` off, behaviour must be exactly as before: codeplant runs the base branch's own tests against this change with the flag off. Tests for the new behaviour must turn \`${flag}\` on themselves.`,
+    ],
+    inputs,
+  };
+}
 
 // ── Grill ──────────────────────────────────────────────────────────────────
 
@@ -222,7 +252,20 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
 
   const { inDir, outDir } = resetIO(ws.path);
   copyFileSync(join(ctx.specDir(job), "spec.md"), join(inDir, "spec.md"));
-  const scope = job.ac_ids ? [`Plan ONLY for ${acIds.join(", ")}; other criteria are handled by sibling change requests. Do not propose a split.`] : [];
+  const scope = job.flag_removal
+    ? [`Plan ONLY the removal of the feature flag \`${job.feature_flag}\`; it must cover ${acIds.join(", ")} (all must keep passing). Do not propose a split.`]
+    : job.ac_ids
+      ? [`Plan ONLY for ${acIds.join(", ")}; other criteria are handled by sibling change requests. Do not propose a split.`]
+      : [];
+  const flags = flagBrief(job, recipe.recipe, inDir);
+  const splitHint =
+    !job.ac_ids && spec.work_type === "feature"
+      ? [
+          recipe.recipe.feature_flags
+            ? "If you propose a split, the change requests ship behind one feature flag: name it in `flag` (see the repo's feature_flags guide in .codeplant/recipe.yml) and give each split group its own `size`."
+            : "If you propose a split, give each split group its own `size`.",
+        ]
+      : [];
   const brief = renderBrief({
     station: "plan",
     jobId: job.id,
@@ -232,10 +275,12 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
       KNOWLEDGE_HINT,
       "List every file each step needs, including any under .codeplant/ (recipe, config, knowledge). Agents may never change .codeplant/, so codeplant hands such a plan to a human before anyone implements it.",
       ...scope,
+      ...flags.role,
+      ...splitHint,
     ],
     skill: loadSkill("plan"),
-    inputs: [{ file: ".codeplant/in/spec.md", description: "the approved spec" }],
-    outputs: [{ file: ".codeplant/out/plan.md", description: "frontmatter: `contract`, `approach`, `steps` (id, description, files, covers, tests), `risks`, `assumptions`, `size`, optional `split`." }],
+    inputs: [{ file: ".codeplant/in/spec.md", description: "the approved spec" }, ...flags.inputs],
+    outputs: [{ file: ".codeplant/out/plan.md", description: "frontmatter: `contract`, `approach`, `steps` (id, description, files, covers, tests), `risks`, `assumptions`, `size`, optional `split` (groups with `acs`, `depends_on`, `size`) and `flag`." }],
     doneWhen: [`Every acceptance criterion in scope (${acIds.join(", ")}) is covered by a step.`],
     notes: ctx.notes(job),
   });
@@ -268,10 +313,24 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
     if (dup.length) errors.push(`split assigns ${[...new Set(dup)].join(", ")} more than once`);
     v.value.split.forEach((g, i) => g.depends_on.forEach((d) => (d < 0 || d >= i) && errors.push(`split group ${i} depends on invalid group ${d}`)));
   }
+  // A feature that splits ships behind a flag, so each change request can merge with it switched off.
+  const needsFlag = !job.ac_ids && spec.work_type === "feature" && v.value.split.length > 1;
+  if (needsFlag && !recipe.recipe.feature_flags) {
+    return ctx.escalate(
+      job,
+      `The plan splits this feature into ${v.value.split.length} change requests, which ship behind a feature flag, but the recipe does not say how this repo does feature flags.`,
+      [
+        "Add `feature_flags.guide` to .codeplant/recipe.yml on the base branch: how to declare a flag (off by default), check it in code, turn it on in a test, and remove it.",
+        "Then comment /retry to plan again.",
+      ],
+      "planning",
+    );
+  }
+  if (needsFlag && !v.value.flag) errors.push("a feature that splits ships behind a feature flag: name it in `flag`");
   if (errors.length) return ctx.rejectOutput(job, "plan", errors);
   writeFileSync(join(ctx.jobDir(job), "plan.md"), v.raw);
 
-  if (v.value.split.length > 1 && !triggers.length) return split(ctx, job, v.value.split);
+  if (v.value.split.length > 1 && !triggers.length) return splitJob(ctx, job, v.value);
   const commentId = await forge.postComment(job.ticket_number, renderPlan(v.value, triggers));
   await ctx.transition(job, triggers.length ? "awaiting_plan_approval" : "implementing", {
     gate_comment_id: triggers.length ? commentId : job.gate_comment_id,
@@ -281,8 +340,14 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
   return true;
 }
 
-/** Split one job into sibling change requests (ADR-0015); independent ones run in parallel. */
-async function split(ctx: Ctx, job: Job, groups: { acs: string[]; depends_on: number[] }[]): Promise<boolean> {
+/**
+ * Split one job into sibling change requests (ADR-0015); independent ones run in parallel.
+ * A feature's children ship behind the plan's flag (ADR-0021). Runs straight after Plan, or on
+ * `/approve-plan` when the plan needed a human check first.
+ */
+export async function splitJob(ctx: Ctx, job: Job, plan: Plan): Promise<boolean> {
+  const groups = plan.split;
+  const flag = job.work_type === "feature" ? (plan.flag ?? null) : null;
   const ids = groups.map((_, i) => `${job.id}-${String.fromCharCode(97 + i)}`);
   for (const [i, g] of groups.entries()) {
     await ctx.store.createJob(job.project_id, job.ticket_number, {
@@ -291,6 +356,7 @@ async function split(ctx: Ctx, job: Job, groups: { acs: string[]; depends_on: nu
       work_type: job.work_type,
       parent_job_id: job.id,
       ac_ids: g.acs,
+      feature_flag: flag,
       depends_on: g.depends_on.map((d) => ids[d]!),
       spec_hash: job.spec_hash,
       approved_spec_hash: job.approved_spec_hash,
@@ -298,14 +364,25 @@ async function split(ctx: Ctx, job: Job, groups: { acs: string[]; depends_on: nu
       branch: `${job.branch ?? `codeplant/${job.ticket_number}`}-${String.fromCharCode(97 + i)}`,
     });
   }
-  await ctx.event(job, "split", { children: ids });
+  await ctx.event(job, "split", { children: ids, ...(flag ? { flag } : {}) });
   await ctx.forge(job).postComment(
     job.ticket_number,
     renderNotice(
-      ["### codeplant · split into separate change requests", "", ...groups.map((g, i) => `- \`${ids[i]}\`: ${g.acs.join(", ")}${g.depends_on.length ? ` (after ${g.depends_on.map((d) => ids[d]).join(", ")})` : ""}`)].join("\n"),
+      [
+        "### codeplant · split into separate change requests",
+        "",
+        ...groups.map((g, i) => `- \`${ids[i]}\`: ${g.acs.join(", ")}${g.depends_on.length ? ` (after ${g.depends_on.map((d) => ids[d]).join(", ")})` : ""}`),
+        ...(flag
+          ? [
+              "",
+              `Each one merges behind the feature flag \`${flag}\`, switched off, so the base branch never holds a half-built feature that users can see.`,
+              "When all of them have merged, comment `/release` to remove the flag.",
+            ]
+          : []),
+      ].join("\n"),
     ),
   );
-  await ctx.transition(job, "done", { note: null });
+  await ctx.transition(job, "done", { note: null, feature_flag: flag });
   return true;
 }
 
@@ -324,15 +401,22 @@ async function writeHoldout(ctx: Ctx, job: Job): Promise<boolean> {
     copyFileSync(join(ctx.jobDir(job), "plan.md"), join(inDir, "plan.md"));
     const spec = ctx.approvedSpec(job);
     const acIds = ctx.acIds(job, spec).filter((id) => spec.acceptance_criteria.find((a) => a.id === id)?.verification !== "review-only");
+    const recipe = loadRecipe(ws.path);
+    const flags = recipe.ok ? flagBrief(job, recipe.recipe, inDir) : { role: [], inputs: [] };
     const brief = renderBrief({
       station: "holdout",
       jobId: job.id,
       attempt: job.station_attempt + 1,
-      role: [...READ_ONLY_ROLE, "Write tests into .codeplant/out/holdout/ at the repo-relative path each test should have."],
+      role: [
+        ...READ_ONLY_ROLE,
+        "Write tests into .codeplant/out/holdout/ at the repo-relative path each test should have.",
+        ...(flags.role.length ? [`The feature ships behind the flag \`${job.feature_flag}\`, off by default: every test must turn it on itself, following ${FLAG_INPUT}.`] : []),
+      ],
       skill: loadSkill("holdout"),
       inputs: [
         { file: ".codeplant/in/spec.md", description: "the approved spec" },
         { file: ".codeplant/in/plan.md", description: "the approved plan (for file and API names)" },
+        ...flags.inputs,
       ],
       outputs: [
         { file: ".codeplant/out/holdout.json", description: `{"contract":"codeplant/0.1","tests":[{"ac":"AC-n","file":"<repo-relative path>","name":"AC-n …"}]} covering ${acIds.join(", ")}` },
@@ -364,7 +448,8 @@ async function writeHoldout(ctx: Ctx, job: Job): Promise<boolean> {
 export async function implement(ctx: Ctx, job: Job): Promise<boolean> {
   const project = ctx.project(job);
   // Holdout tests are written first, in a separate worktree Implement never sees.
-  if (project.holdout.enabled && !existsSync(join(ctx.jobDir(job), "holdout.json"))) return writeHoldout(ctx, job);
+  // Removing a released flag changes no behaviour: the feature's own tests are the check.
+  if (project.holdout.enabled && !job.flag_removal && !existsSync(join(ctx.jobDir(job), "holdout.json"))) return writeHoldout(ctx, job);
 
   // The review-queue cap is enforced by the scheduler (Engine.runnable).
   const ws = await ctx.workspace(job);
@@ -407,6 +492,8 @@ async function implementOnce(ctx: Ctx, job: Job, dir: string, label = ""): Promi
     inputs.push({ file: ".codeplant/in/review-findings.json", description: "blocking review findings; resolve every one" });
   }
   const spec = ctx.approvedSpec(job);
+  const flags = flagBrief(job, recipe.recipe, inDir);
+  inputs.push(...flags.inputs);
   const runs = job.implement_runs + 1;
   const brief = renderBrief({
     station: "implement",
@@ -417,6 +504,7 @@ async function implementOnce(ctx: Ctx, job: Job, dir: string, label = ""): Promi
       "Never change anything under .codeplant/ (write knowledge proposals to .codeplant/out/knowledge/ instead), CI configuration, or protected paths outside the plan.",
       "Never delete, skip or weaken existing tests.",
       `Your acceptance criteria: ${ctx.acIds(job, spec).join(", ")}.`,
+      ...flags.role,
       KNOWLEDGE_HINT,
     ],
     skill: loadSkill("implement"),
@@ -520,6 +608,8 @@ async function verifyAt(ctx: Ctx, job: Job, sha: string, implementReport?: Imple
     acIds: ctx.acIds(job, spec),
     holdout: holdoutReport ? { report: HoldoutSchema.parse(holdoutReport) as Holdout, dir: join(jobDir, "holdout") } : undefined,
     reproTest: repro?.mode === "automated" && repro.test ? { ac: repro.ac, file: repro.test.file, name: repro.test.name } : undefined,
+    darkFlag: job.feature_flag && !job.flag_removal ? job.feature_flag : undefined,
+    regressionOnly: !!job.flag_removal,
     scratch: ctx.scratch(job, "verify"),
     run: await ctx.shellRun(job),
   });
@@ -657,6 +747,7 @@ export async function ship(ctx: Ctx, job: Job): Promise<boolean> {
     headSha: sha,
     repairAttempts: job.repair_attempts,
     costUsd: job.cost_usd,
+    featureFlag: job.feature_flag ? { name: job.feature_flag, removal: !!job.flag_removal } : undefined,
   });
   let number = job.cr_number;
   let url = job.cr_url;
@@ -664,7 +755,7 @@ export async function ship(ctx: Ctx, job: Job): Promise<boolean> {
     await forge.updateChangeRequestBody(number, body);
     await forge.postChangeRequestComment(number, renderNotice(`codeplant: updated and re-verified at \`${sha.slice(0, 12)}\`.`));
   } else {
-    const suffix = job.ac_ids ? ` [${job.ac_ids.join(", ")}]` : "";
+    const suffix = job.flag_removal ? ` [remove flag ${job.feature_flag}]` : job.ac_ids ? ` [${job.ac_ids.join(", ")}]` : "";
     const cr = await forge.openChangeRequest({ head: ws.branch, base: project.base_branch, title: `${ticket.title}${suffix} (codeplant #${job.ticket_number})`, body });
     number = cr.number;
     url = cr.url;
