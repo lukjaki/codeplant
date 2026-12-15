@@ -26,6 +26,8 @@ export function placementOf(state: JobState): Placement {
     case "planning":
       return { kind: "working", station: "plan" };
     case "awaiting_plan_approval":
+    // a flag-removal job waiting for /release; release sends it to planning
+    case "awaiting_release":
       return { kind: "waiting", station: "plan" };
     case "implementing":
       return { kind: "working", station: "implement" };

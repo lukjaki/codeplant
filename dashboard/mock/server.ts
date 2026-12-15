@@ -282,7 +282,7 @@ const WORKING: Partial<Record<JobState, Station>> = {
 };
 const WAITING: Partial<Record<JobState, Station>> = {
   awaiting_reply: "grill", awaiting_approval: "grill", awaiting_repro_confirmation: "reproduce",
-  awaiting_plan_approval: "plan", in_review: "ship", queued_for_merge: "merge_queue",
+  awaiting_plan_approval: "plan", awaiting_release: "plan", in_review: "ship", queued_for_merge: "merge_queue",
 };
 
 function stationStats(): StationStats[] {

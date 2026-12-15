@@ -15,6 +15,7 @@ const WAITING: Partial<Record<JobState, { status: string; move: string }>> = {
   awaiting_approval: { status: "SPEC READY", move: "Approve spec" },
   awaiting_repro_confirmation: { status: "CONFIRM REPRO", move: "Confirm repro" },
   awaiting_plan_approval: { status: "PLAN READY", move: "Approve plan" },
+  awaiting_release: { status: "READY TO RELEASE", move: "/release to remove the flag" },
   in_review: { status: "IN REVIEW", move: "Review and /merge" },
 };
 

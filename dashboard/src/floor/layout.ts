@@ -106,6 +106,7 @@ export function calloutText(c: Crate, max = 34): string {
     awaiting_approval: "awaiting spec approval",
     awaiting_repro_confirmation: "confirm repro",
     awaiting_plan_approval: "awaiting plan approval",
+    awaiting_release: "ready to release",
     in_review: "in human review",
   };
   return `${head} ${waitingOn[c.job.state] ?? c.job.state}`;

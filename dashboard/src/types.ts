@@ -8,6 +8,7 @@ export const JOB_STATES = [
   "awaiting_repro_confirmation",
   "planning",
   "awaiting_plan_approval",
+  "awaiting_release",
   "implementing",
   "verifying",
   "reviewing",

@@ -35,7 +35,7 @@ There are deliberately no endpoints for approving or merging. Approvals stay on 
 type JobState =
   | "grilling" | "awaiting_reply" | "awaiting_approval"
   | "reproducing" | "awaiting_repro_confirmation"
-  | "planning" | "awaiting_plan_approval"
+  | "planning" | "awaiting_plan_approval" | "awaiting_release"
   | "implementing" | "verifying" | "reviewing" | "shipping"
   | "in_review" | "queued_for_merge"
   | "escalated" | "done" | "merged" | "abandoned" | "declined";
@@ -108,6 +108,7 @@ The floor shows these machines, in this order: `intake`, `grill`, `reproduce`, `
 | awaiting_repro_confirmation | reproduce → holding bay |
 | planning | plan (working) |
 | awaiting_plan_approval | plan → holding bay |
+| awaiting_release | plan → holding bay (a flag-removal job waiting for `/release`) |
 | implementing | implement (working) |
 | verifying | verify (working) |
 | reviewing | review (working) |

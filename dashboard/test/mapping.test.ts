@@ -11,6 +11,7 @@ const TABLE: Record<JobState, { kind: string; station?: string }> = {
   awaiting_repro_confirmation: { kind: "waiting", station: "reproduce" },
   planning: { kind: "working", station: "plan" },
   awaiting_plan_approval: { kind: "waiting", station: "plan" },
+  awaiting_release: { kind: "waiting", station: "plan" },
   implementing: { kind: "working", station: "implement" },
   verifying: { kind: "working", station: "verify" },
   reviewing: { kind: "working", station: "review" },
@@ -32,7 +33,7 @@ describe("state → location mapping", () => {
   it("holding bay holds exactly the human-waiting and escalated states", () => {
     const bay = JOB_STATES.filter(inHoldingBay);
     expect(bay.sort()).toEqual(
-      ["awaiting_reply", "awaiting_approval", "awaiting_repro_confirmation", "awaiting_plan_approval", "in_review", "escalated"].sort(),
+      ["awaiting_reply", "awaiting_approval", "awaiting_repro_confirmation", "awaiting_plan_approval", "awaiting_release", "in_review", "escalated"].sort(),
     );
   });
 
