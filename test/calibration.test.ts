@@ -1,7 +1,7 @@
-import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { type ImplementReport, type Plan, PlanSchema, type Spec, SpecSchema } from "../src/contract/schemas.js";
+import { type Holdout, type ImplementReport, type Plan, PlanSchema, type Spec, SpecSchema } from "../src/contract/schemas.js";
 import { git } from "../src/util/exec.js";
 import { runFullVerify } from "../src/verify.js";
 import { makeRepo, RECIPE, SAMPLE_REPO, tempDir, writeFiles } from "./helpers.js";
@@ -49,6 +49,12 @@ let out = "SF:src/multiply.mjs\\n";
 for (let i = 1; i < lines; i++) out += \`DA:\${i},\${i <= 3 ? 1 : 0}\\n\`;
 writeFileSync("coverage/lcov.info", out + "end_of_record\\n");
 `;
+
+// A test_select runner that exits 0 when no test matches the tag, like `vitest run -t`.
+const LENIENT_RUNNER = SAMPLE_REPO["test/run.mjs"]!.replace(
+  'console.log("no tests match", tag);\n  process.exit(1);',
+  'console.log("no tests match", tag);\n  process.exit(0);',
+);
 
 const COVERED = RECIPE.replace("  coverage: false", "  coverage: node coverage.mjs");
 
@@ -99,13 +105,25 @@ describe("gate calibration: planted defects", () => {
     base = await git(local, "rev-parse", "HEAD");
   });
 
-  async function verifyChange(c: Partial<Case>, over: { spec?: Spec; plan?: Plan; implement?: ImplementReport; acIds?: string[] } = {}) {
+  async function verifyChange(
+    c: Partial<Case>,
+    over: { spec?: Spec; plan?: Plan; implement?: ImplementReport; acIds?: string[]; holdout?: Record<string, string> } = {},
+  ) {
     await git(local, "checkout", "--quiet", "--force", "-B", `case-${Math.random().toString(36).slice(2)}`, base);
     writeFiles(local, { ...GOOD, ...(c.files ?? {}), ...(c.recipe ? { ".codeplant/recipe.yml": c.recipe } : {}) });
     for (const f of c.remove ?? []) rmSync(join(local, f));
     await git(local, "add", "-A");
     await git(local, ...ID, "commit", "--quiet", "-m", "change");
     const head = await git(local, "rev-parse", "HEAD");
+    let holdout: { report: Holdout; dir: string } | undefined;
+    if (over.holdout) {
+      const dir = tempDir();
+      for (const [file, content] of Object.entries(over.holdout)) {
+        mkdirSync(dirname(join(dir, file)), { recursive: true });
+        writeFileSync(join(dir, file), content);
+      }
+      holdout = { dir, report: { contract: "codeplant/0.1", tests: Object.keys(over.holdout).map((file) => ({ ac: "AC-1", file, name: "AC-1 holdout" })) } };
+    }
     return runFullVerify({
       repo: local,
       baseSha: base,
@@ -114,6 +132,7 @@ describe("gate calibration: planted defects", () => {
       plan: over.plan ?? plan,
       implement: over.implement ?? implement,
       acIds: over.acIds ?? ["AC-1"],
+      holdout,
       scratch: join(root, "scratch"),
     });
   }
@@ -122,6 +141,37 @@ describe("gate calibration: planted defects", () => {
     const r = await verifyChange({});
     expect(r.checks.filter((c) => c.result === "fail" || c.result === "misconfigured")).toEqual([]);
     expect(r.result).toBe("pass");
+  });
+
+  it("AC-4 passes the good change (control)", async () => {
+    const r = await verifyChange({});
+    expect(r.checks.filter((c) => c.result === "fail" || c.result === "misconfigured")).toEqual([]);
+    expect(r.checks.find((c) => c.id === "trace.select")).toBeUndefined();
+    expect(r.result).toBe("pass");
+  });
+
+  it("AC-1 catches: test_select runner that exits 0 on an empty match", async () => {
+    const r = await verifyChange({ files: { "test/run.mjs": LENIENT_RUNNER } });
+    expect(r.checks.find((c) => c.id === "trace.select")?.result, JSON.stringify(r.checks, null, 1)).toBe("misconfigured");
+    expect(r.checks.filter((c) => c.id.startsWith("trace.AC-") && c.result === "pass")).toEqual([]);
+    expect(r.result).toBe("misconfigured");
+  });
+
+  it("AC-2 catches: a listed test file that does not exist on head", async () => {
+    const r = await verifyChange({}, { implement: { ...implement, tests: [...implement.tests, { ac: "AC-1", file: "test/missing.test.mjs", name: "AC-1 missing" }] } });
+    const trace = r.checks.find((c) => c.id === "trace.AC-1");
+    expect(trace?.result, JSON.stringify(r.checks, null, 1)).toBe("fail");
+    expect(`${trace?.summary}\n${trace?.log_excerpt ?? ""}`).toContain("test/missing.test.mjs");
+    expect(r.result).not.toBe("pass");
+  });
+
+  it("AC-3 catches: holdout with a runner that exits 0 on an empty match", async () => {
+    const r = await verifyChange(
+      { files: { "test/run.mjs": LENIENT_RUNNER } },
+      { holdout: { "test/holdout.test.mjs": 'import { multiply } from "../src/multiply.mjs";\nif (multiply(2, 2) !== 4) throw new Error("holdout");\n' } },
+    );
+    expect(r.checks.filter((c) => c.id.startsWith("holdout.") && c.result === "pass"), JSON.stringify(r.checks, null, 1)).toEqual([]);
+    expect(r.result).toBe("misconfigured");
   });
 
   for (const c of CASES) {
@@ -169,6 +219,15 @@ describe("gate calibration: regression-test criteria", () => {
   it("passes a regression test that also passes on base (control)", async () => {
     const r = await verify(REGRESSION_TEST, implement2);
     expect(r.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    expect(r.checks.find((c) => c.id === "trace.AC-2")?.result).toBe("pass");
+    expect(r.checks.find((c) => c.id === "basefail.AC-2")).toBeUndefined();
+    expect(r.checks.find((c) => c.id === "basefail.AC-1")?.result).toBe("pass");
+  });
+
+  it("AC-5 passes a regression test that also passes on base (control)", async () => {
+    const r = await verify(REGRESSION_TEST, implement2);
+    expect(r.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    expect(r.checks.find((c) => c.id === "trace.select")).toBeUndefined();
     expect(r.checks.find((c) => c.id === "trace.AC-2")?.result).toBe("pass");
     expect(r.checks.find((c) => c.id === "basefail.AC-2")).toBeUndefined();
     expect(r.checks.find((c) => c.id === "basefail.AC-1")?.result).toBe("pass");

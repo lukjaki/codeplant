@@ -41,6 +41,8 @@ For each ticket, note in the issue or a pilot log:
 
 ## Known gaps to watch
 
-- `vitest -t <tag>` exits 0 when no test matches. This repo's `test_select` guards against it ([scripts/test-select.mjs](../scripts/test-select.mjs)), but the traceability gate itself should not depend on every recipe getting this right.
+The empty-match gap is closed. Verify now probes `test_select` with a tag that no test can match. When the probe exits 0, Verify reports `trace.select` as `misconfigured`. [scripts/test-select.mjs](../scripts/test-select.mjs) stays as a second guard.
+
+
 - The read-only stations are allowed the Write tool so they can write `.codeplant/out/`; any other file they touch is rolled back and the output rejected.
 - Merging is a squash into `pilot`. Merge `pilot` into `main` by hand once M0–M4 land.
