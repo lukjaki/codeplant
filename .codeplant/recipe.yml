@@ -28,5 +28,16 @@ protected_paths:
   - test/calibration.test.ts
   - package.json
   - pnpm-lock.yaml
+# Large features that split into several change requests ship behind one of these (ADR-0021).
+feature_flags:
+  guide: |
+    Flags live in src/flags.ts. Declare one by adding it to FLAGS with a one-line description;
+    every flag is off unless ~/.codeplant/config.yml lists it under `flags:`.
+    Check it in code with isOn("name") from src/flags.ts. Keep the code for the flag being off
+    exactly as it was.
+    In a test, call setFlag("name", true) before exercising the new behaviour. test/setup.ts
+    turns every flag off again after each test, so never reset flags yourself.
+    To remove a flag: delete its FLAGS entry and every isOn("name") check, keep the code for
+    the flag being on, and delete the setFlag("name", …) calls in tests.
 timeouts:
   command_seconds: 900
