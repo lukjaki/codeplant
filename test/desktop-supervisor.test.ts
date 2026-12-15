@@ -140,6 +140,43 @@ describe("desktop supervisor", () => {
     expect(supervisor.state()).toBe("stopped");
   });
 
+  it("AC-14 restart stops the owned child and spawns codeplant start once", async () => {
+    const { spawner, http, child, supervisor } = await runningOwned();
+    // The old server still answers /healthz twice after it exits; restart must wait for it.
+    child.kill = (signal) => {
+      child.signals.push(signal);
+      http.unhealthyAfter = 2;
+      child.exit(0);
+    };
+    let healthzWhenSpawned: boolean | undefined;
+    spawner.onSpawn = () => {
+      healthzWhenSpawned = http.healthy;
+      http.healthyAfter = 2;
+    };
+    expect(await supervisor.restart(CLI)).toBe("running-owned");
+    expect(child.signals).toEqual(["SIGTERM"]);
+    expect(healthzWhenSpawned).toBe(false);
+    expect(spawner.spawned).toHaveLength(2);
+    expect(spawner.spawned[1]?.args).toEqual(["start"]);
+    expect(spawner.spawned[1]?.options.env.PATH).toBe(CLI.envPath);
+    expect(supervisor.state()).toBe("running-owned");
+  });
+
+  it("AC-15 restart sends no signal to an external factory", async () => {
+    const { spawner, http, supervisor } = setup();
+    http.healthy = true;
+    await supervisor.poll();
+    expect(await supervisor.restart(CLI)).toBe("running-external");
+    expect(spawner.spawned).toHaveLength(0);
+    expect(spawner.signals).toEqual([]);
+  });
+
+  it("restart throws while desktop_app is off", async () => {
+    const { supervisor } = setup();
+    setFlag("desktop_app", false);
+    await expect(supervisor.restart(CLI)).rejects.toThrow(/desktop_app/);
+  });
+
   it("createSupervisor throws while desktop_app is off", () => {
     setFlag("desktop_app", false);
     expect(() => setup()).toThrow(/desktop_app/);

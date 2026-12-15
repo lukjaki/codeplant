@@ -1,6 +1,7 @@
 import type { CliResult } from "./cli.js";
 import { requireDesktopApp } from "./flag.js";
 import type { Supervisor, SupervisorState } from "./supervisor.js";
+import type { UpdateStatus } from "./update.js";
 
 /** The tray menu model: a state label and whether each item is enabled. */
 export interface MenuState {
@@ -21,18 +22,29 @@ const LABELS: Record<SupervisorState, string> = {
   stopping: "Factory stopping…",
 };
 
-/** `supervisor` is the object from createSupervisor or its state string. */
-export function menuState(input: { cli: CliResult; supervisor: SupervisorState | Pick<Supervisor, "state"> }): MenuState {
+export interface MenuInput {
+  cli: CliResult;
+  /** The object from createSupervisor or its state string. */
+  supervisor: SupervisorState | Pick<Supervisor, "state">;
+  /** The restartAfterUpdate setting. When given, Restart shows only while auto-restart is off (D8). */
+  restartAfterUpdate?: boolean;
+  /** The status from the update watcher. */
+  update?: UpdateStatus;
+}
+
+export function menuState(input: MenuInput): MenuState {
   requireDesktopApp();
   const { cli } = input;
   const supervisor = typeof input.supervisor === "string" ? input.supervisor : input.supervisor.state();
   const owned = supervisor === "running-owned";
   const running = owned || supervisor === "running-external";
+  let label = cli.kind === "not-found" && supervisor === "stopped" ? "codeplant CLI not found" : LABELS[supervisor];
+  if (input.update === "restart-pending") label = "Restart pending";
   return {
-    label: cli.kind === "not-found" && supervisor === "stopped" ? "codeplant CLI not found" : LABELS[supervisor],
+    label,
     start: cli.kind === "found" && supervisor === "stopped",
     stop: owned || supervisor === "starting",
-    restart: owned,
+    restart: owned && input.restartAfterUpdate !== true,
     openDashboard: running,
     settings: true,
     quit: true,

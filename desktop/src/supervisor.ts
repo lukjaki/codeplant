@@ -38,6 +38,11 @@ export interface Supervisor {
   stop(): Promise<void>;
   /** The app quits: the same as stop(). */
   quit(): Promise<void>;
+  /**
+   * Stops the owned child, waits until /healthz stops answering, then starts the factory again.
+   * Does nothing unless the app owns the factory (D8).
+   */
+  restart(cli: FoundCli): Promise<SupervisorState>;
 }
 
 interface Owned {
@@ -64,7 +69,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     await exited;
   }
 
-  return {
+  const supervisor: Supervisor = {
     pollMs,
     state: () => state,
 
@@ -120,5 +125,16 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
       requireDesktopApp();
       await stopOwned();
     },
+
+    async restart(cli) {
+      requireDesktopApp();
+      if (!owned) return state;
+      await stopOwned();
+      // The old server can answer /healthz for a short time after it exits; start() would then see it as external.
+      const deadline = clock.now() + startTimeoutMs;
+      while ((await healthy()) && clock.now() < deadline) await clock.sleep(startProbeMs);
+      return supervisor.start(cli);
+    },
   };
+  return supervisor;
 }
