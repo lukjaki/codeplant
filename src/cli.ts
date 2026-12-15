@@ -5,7 +5,7 @@ import { Command } from "commander";
 import { parse as parseYaml } from "yaml";
 import { collectBaseline, summarizeBaseline } from "./baseline.js";
 import { runClean } from "./clean.js";
-import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, parseConfig, type Project } from "./config.js";
+import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, type Project } from "./config.js";
 import { Engine } from "./engine/engine.js";
 import { runDoctor } from "./doctor.js";
 import { applyFlags, isOn } from "./flags.js";
@@ -348,12 +348,6 @@ if (isOn("setup_command")) {
         agentCommand: str("agentCommand"),
         input: opts.yes === true ? undefined : process.stdin,
         output: process.stdout,
-        openForge: async (project) => {
-          const cfg = existsSync(configPath) ? loadConfig(configPath) : parseConfig({ projects: [project] });
-          const forges = forgeFactory(secretProvider(cfg));
-          await forges.prepare([project]);
-          return forges.forge(project);
-        },
       });
       process.exitCode = result.exitCode;
     });

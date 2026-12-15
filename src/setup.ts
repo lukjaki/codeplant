@@ -3,10 +3,12 @@ import { dirname, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import type { Readable, Writable } from "node:stream";
 import { type Document, isMap, isSeq, parseDocument, parse as parseYaml } from "yaml";
-import { expandHome, parseConfig, type Project, ProjectSchema } from "./config.js";
+import { type Config, expandHome, loadConfig, parseConfig, type Project, ProjectSchema } from "./config.js";
 import { checkClone, findCommand } from "./doctor.js";
 import { isOn } from "./flags.js";
 import type { Forge } from "./forge/types.js";
+import { forgeFactory, secretProvider } from "./runtime.js";
+import type { SecretProvider } from "./secrets.js";
 import { exec } from "./util/exec.js";
 
 /**
@@ -21,7 +23,11 @@ export interface SetupOptions {
   update?: boolean;
   offline?: boolean;
   projectId?: string;
-  forge?: string;
+  /**
+   * The forge kind ("github" or "gitlab", the --forge option), or, as in runDoctor, a function
+   * that opens the forge of a project. A function gives no forge kind.
+   */
+  forge?: string | ForgeOpener;
   gitlabUrl?: string;
   repo?: string;
   baseBranch?: string;
@@ -35,8 +41,28 @@ export interface SetupOptions {
   output: Writable;
   /** PATH for the claude and codex lookup. */
   envPath?: string;
-  /** Opens the forge of a project, for the token user lookup. */
-  openForge: (project: Project) => Promise<Forge>;
+  /** Opens the forge of a project, for the token user lookup. Default: `forge` when it is a function, else the real forge. */
+  openForge?: (project: Project) => Promise<Forge>;
+  /** The secret provider for the forge token. Default: the provider of the config. */
+  secrets?: (config: Config) => SecretProvider;
+}
+
+export type ForgeOpener = (project: Project, secrets: SecretProvider) => Promise<Forge>;
+
+async function realForge(project: Project, secrets: SecretProvider): Promise<Forge> {
+  const forges = forgeFactory(secrets);
+  await forges.prepare([project]);
+  return forges.forge(project);
+}
+
+/** Opens the forge of a project with the options of runSetup. */
+function forgeOpener(opts: SetupOptions): (project: Project) => Promise<Forge> {
+  if (opts.openForge) return opts.openForge;
+  const open = typeof opts.forge === "function" ? opts.forge : realForge;
+  return async (project) => {
+    const config = existsSync(opts.configPath) ? loadConfig(opts.configPath) : parseConfig({ projects: [project] });
+    return open(project, (opts.secrets ?? secretProvider)(config));
+  };
 }
 
 export interface SetupResult {
@@ -209,6 +235,8 @@ function splitList(value: string): string[] {
 export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   if (!isOn("setup_command")) throw new Error("codeplant setup needs the setup_command feature flag");
   const say = (line: string) => void opts.output.write(`${line}\n`);
+  const forgeKind = typeof opts.forge === "string" ? opts.forge : undefined;
+  const openForge = forgeOpener(opts);
   const missing: string[] = [];
   const invalid: string[] = [];
   let rl: Interface | null = null;
@@ -287,7 +315,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     // 2. Forge.
     const forge = (await ask({
       question: "forge (github or gitlab)",
-      default: opts.forge ?? (existing?.forge as string | undefined) ?? "github",
+      default: forgeKind ?? (existing?.forge as string | undefined) ?? "github",
       validate: (v) => ((FORGES as readonly string[]).includes(v) ? null : `forge "${v}" must be github or gitlab`),
     })) as Answers["forge"];
     const gitlabUrl =
@@ -346,7 +374,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     let user: string | null = null;
     if (project && repo && !invalid.length) {
       try {
-        user = await (await opts.openForge(project)).currentUser();
+        user = await (await openForge(project)).currentUser();
       } catch (e) {
         say(`cannot find the forge user of the token: ${(e as Error).message}`);
       }

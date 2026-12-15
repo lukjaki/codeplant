@@ -110,6 +110,23 @@ describe("codeplant setup", () => {
     expect(existsSync(`${f.configPath}.bak`)).toBe(false);
   });
 
+  it("AC-1 accepts a doctor-style forge function in the forge option and writes the token user as logins", async () => {
+    const f = await fixture();
+    const r = await f.run({ ...yesFor(f), openForge: undefined, forge: async () => f.forge });
+    expect(r.exitCode).toBe(0);
+    const projects = ConfigSchema.parse(parseYaml(readFileSync(f.configPath, "utf8"))).projects;
+    expect(projects[0]).toMatchObject({ id: "widget", forge: "github", trigger_allowlist: ["alice"], approvers: ["alice"] });
+  });
+
+  it("AC-8 with a forge function in the forge option, Enter at each question accepts forge github and the token user", async () => {
+    const f = await fixture();
+    const r = await f.run({ repo: "acme/widget", path: f.local, openForge: undefined, forge: async () => f.forge, answers: ["", "", "", "", "", "", "", "", "", "y"] });
+    expect(r.out).not.toMatch(/must be github or gitlab/);
+    expect(r.exitCode).toBe(0);
+    const projects = ConfigSchema.parse(parseYaml(readFileSync(f.configPath, "utf8"))).projects;
+    expect(projects[0]).toMatchObject({ id: "widget", forge: "github", trigger_allowlist: ["alice"], approvers: ["alice"] });
+  });
+
   it("AC-2 --update changes only base_branch and keeps other projects, fields and comments; config.yml.bak holds the old file content", async () => {
     const f = await fixture();
     const old = existingConfig(f);
