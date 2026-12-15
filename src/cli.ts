@@ -10,6 +10,7 @@ import { formatJobsJson, selectJobs } from "./jobs.js";
 import { buildLedger } from "./ledger.js";
 import { driverFactory, forgeFactory, makeSandbox, openStore, secretProvider } from "./runtime.js";
 import { CodeplantServer } from "./server/server.js";
+import { buildStatus, formatStatusJson, formatStatusText } from "./status.js";
 
 function findProject(config: Config, id: string | undefined): Project {
   if (!id) {
@@ -127,6 +128,24 @@ program
         updated: j.updated_at,
       })),
     );
+  });
+
+program
+  .command("status")
+  .description("show what waits on you, what is in progress and what finished in the last 24 hours")
+  .option("--json", "print the status as a JSON array")
+  .action(async (opts: { json?: boolean }) => {
+    const cfg = config();
+    const store = await openStore(cfg);
+    const jobs = await store.listJobs({ activeOnly: false });
+    const latestStateTs = new Map<string, string>();
+    for (const job of jobs) {
+      const last = (await store.listEvents(job.id)).filter((e) => e.type === "state").at(-1);
+      if (last) latestStateTs.set(job.id, last.ts);
+    }
+    await store.close();
+    const status = buildStatus(cfg.projects, jobs, latestStateTs, new Date());
+    process.stdout.write(opts.json ? formatStatusJson(status) : formatStatusText(status));
   });
 
 program
