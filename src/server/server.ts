@@ -9,8 +9,10 @@ import type { ForgeEvent } from "../forge/types.js";
 import { webhookParser } from "../forge/webhooks.js";
 import { HeartbeatWriter } from "../heartbeat.js";
 import { summary } from "../jobs.js";
+import { isOn } from "../flags.js";
 import { buildLedger } from "../ledger.js";
 import type { SecretProvider } from "../secrets.js";
+import { collectFactoryStatus } from "../status.js";
 import { type Job, type JobEvent, type JobState, type JobStore, TERMINAL_STATES } from "../store/types.js";
 import { type ProcessStatus, readRunStatus, type UpdateChecker } from "../update.js";
 import { localAdmin, type Me, newState, oauthProvider, roleOf, Sessions } from "./auth.js";
@@ -301,7 +303,11 @@ export class CodeplantServer {
       if (path === "/api/me") return this.json(res, 200, { login: me.login, role: me.role, operatorOf: me.operatorOf });
       if (path === "/api/status") {
         const own: ProcessStatus = this.opts.updateChecker?.status() ?? { restart_needed: false, start: null, current: null };
-        return this.json(res, 200, { server: own, run: readRunStatus(this.config.data_dir) });
+        const processes = { server: own, run: readRunStatus(this.config.data_dir) };
+        if (!isOn("factory_activity")) return this.json(res, 200, processes);
+        const visible = this.config.projects.filter((p) => canSee(p.id));
+        const { view, projects } = await collectFactoryStatus(store, visible, new Date());
+        return this.json(res, 200, { ...processes, factory: view.factory, projects });
       }
       if (path === "/api/projects") {
         return this.json(res, 200, this.config.projects.filter((p) => canSee(p.id)).map((p) => ({ id: p.id, repo: p.repo, forge: p.forge })));

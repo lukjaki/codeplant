@@ -1,7 +1,15 @@
 import type { Project } from "./config.js";
 import { ticketUrl } from "./forge/urls.js";
 import { summary } from "./jobs.js";
-import { type Heartbeat, type Job, type JobState, type QueuedReason, TERMINAL_STATES, WAITING_STATES } from "./store/types.js";
+import {
+  type Heartbeat,
+  type Job,
+  type JobState,
+  type JobStore,
+  type QueuedReason,
+  TERMINAL_STATES,
+  WAITING_STATES,
+} from "./store/types.js";
 
 /** Finished jobs younger than this appear under "recently finished". */
 const RECENT_MS = 24 * 60 * 60 * 1000;
@@ -157,6 +165,26 @@ export function buildStatus(
     }
     return out;
   });
+}
+
+/**
+ * The data of `status --json` with `factory_activity` on, for the given projects only.
+ * The CLI and `GET /api/status` both call it, so both return the same shape.
+ */
+export async function collectFactoryStatus(
+  store: JobStore,
+  projects: Project[],
+  now: Date,
+): Promise<{ view: FactoryView; projects: ProjectStatus[] }> {
+  const ids = new Set(projects.map((p) => p.id));
+  const jobs = (await store.listJobs({ activeOnly: false })).filter((j) => ids.has(j.project_id));
+  const latestStateTs = new Map<string, string>();
+  for (const job of jobs) {
+    const last = (await store.listEvents(job.id)).filter((e) => e.type === "state").at(-1);
+    if (last) latestStateTs.set(job.id, last.ts);
+  }
+  const view = buildFactory(await store.listHeartbeats(), now);
+  return { view, projects: buildStatus(projects, jobs, latestStateTs, now, view) };
 }
 
 function duration(seconds: number): string {
