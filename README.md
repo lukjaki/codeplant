@@ -20,7 +20,7 @@ Orchestration (webhooks, sandboxes, job boards) is now a commodity. What sets co
 
 ## Status
 
-**M0–M4 implemented**, not yet piloted on a real repository. Everything in the [design](docs/design.md) milestones is built and tested against real git repositories, with fake forges and scripted agents:
+**M0–M4 implemented.** codeplant is being piloted on its own repository; see [docs/pilot.md](docs/pilot.md). Everything in the [design](docs/design.md) milestones is built and tested against real git repositories, with fake forges and scripted agents:
 
 | Milestone | What works |
 |---|---|
@@ -49,6 +49,8 @@ pnpm install && pnpm build
 ./dist/cli.js init
 ```
 
+Agents never change `.codeplant/` (recipe and knowledge): humans make these changes, and a ticket whose plan needs them escalates before Implement.
+
 3. Merge that change request, add the `codeplant` label to an issue (or comment `/codeplant`), then run:
 
 ```bash
@@ -61,7 +63,14 @@ Answer the grilling rounds in the issue comments and approve the spec with `/app
 ./dist/cli.js dashboard
 ```
 
-Other commands: `jobs [--all] [--json]` (`codeplant jobs --json` prints the job list as a JSON array for scripts), `events <job>`, `ledger`, `baseline collect --since <date>`, `secrets set|list`.
+Other commands:
+
+- `run --once`: advance every job until idle, then exit.
+- `serve [--port <n>] [--host <host>]` and `dashboard [--port <n>]`.
+- `jobs [--all] [--json]` (`codeplant jobs --json` prints the job list as a JSON array for scripts), `events <job>`.
+- `ledger [--json]`, `baseline collect --since <date>`, `baseline report`.
+- `init`, `secrets set <name>`, `secrets list`, `config example`.
+- `-p/--project <id>` selects the project for `init`, `ledger`, `baseline` and `secrets`. The global `-c/--config <path>` selects the config file for every command.
 
 ## Ticket status
 
@@ -94,7 +103,7 @@ echo -n "$TOKEN" | ./dist/cli.js secrets set forge_token -p my-project
 
 ### Known limits
 
-- Not yet piloted on a real repository; agent prompts (`skills/`) will need tuning from real runs.
+- Tuning of the agent prompts (`skills/`) from real pilot runs is ongoing.
 - In Docker mode the agent CLI must be installed in the job image, and git commands inside the container cannot see the host repository (recipe commands don't need them).
 - The `egress` network policy is enforced only when `egress_proxy` points at a filtering proxy on an internal Docker network.
 - Station artifacts are archived in `data_dir/jobs/<job>/runs/` instead of being committed, to keep the change request diff clean.
@@ -105,6 +114,7 @@ echo -n "$TOKEN" | ./dist/cli.js secrets set forge_token -p my-project
 - [Artifact contract](docs/artifact-contract.md): the open spec for codeplant's interface to agents (draft)
 - [Server API](docs/api.md): the JSON API and event stream the dashboard uses
 - [Architecture decisions](docs/adr/): one ADR per key decision
+- [Pilot](docs/pilot.md): how codeplant runs on its own repository
 - [Glossary](GLOSSARY.md)
 
 ## License
