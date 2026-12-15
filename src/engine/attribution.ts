@@ -33,7 +33,7 @@ export type BisectResult = { sha: string } | { sha: null; reason: string };
  * `commits` run oldest → newest; the newest is known bad. A commit is blamed only when the
  * commit directly before it is good. Skipped commits never count as good or bad.
  */
-export async function bisectWindow(
+export async function bisectIntroducing(
   repo: string,
   commits: string[],
   probe: (sha: string) => Promise<ProbeResult>,
@@ -59,15 +59,6 @@ export async function bisectWindow(
   if (hi === 0) return { sha: null, reason: "the reproduction test already fails at the oldest commit in the window" };
   if (lo < 0) return { sha: null, reason: "no commit before the first failing commit can run the reproduction test and pass" };
   return { sha: null, reason: "the reproduction test cannot run at the commits between the last passing and the first failing commit" };
-}
-
-/** {@link bisectWindow} with a two-result probe (`true`: the test fails). Returns the blamed sha or null. */
-export async function bisectIntroducing(
-  repo: string,
-  commits: string[],
-  failsAt: (sha: string) => Promise<boolean>,
-): Promise<string | null> {
-  return (await bisectWindow(repo, commits, async (sha) => ((await failsAt(sha)) ? "bad" : "good"))).sha;
 }
 
 export async function proposeAttribution(ctx: Ctx, job: Job, workspace: string, repro: Repro, recipe: Recipe): Promise<void> {
@@ -102,7 +93,7 @@ export async function proposeAttribution(ctx: Ctx, job: Job, workspace: string, 
   };
   try {
     if (!existsSync(testSrc)) return;
-    const result = await bisectWindow(dir, commits, probe);
+    const result = await bisectIntroducing(dir, commits, probe);
     if (result.sha === null) {
       await ctx.event(job, "attribution", { status: "inconclusive", reason: result.reason });
       await forge.postComment(job.ticket_number, renderAttributionUnknown(result.reason, CAUSE_CLASSES));

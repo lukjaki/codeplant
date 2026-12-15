@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addedLines, diffCoverage, diffLines, findSecrets, findSuspicious, newDependencies, parseLcov, weakenedTests } from "../src/diff.js";
-import { bisectIntroducing, bisectWindow, classifyProbe, type ProbeResult, parseAttribute } from "../src/engine/attribution.js";
+import { bisectIntroducing, classifyProbe, type ProbeResult, parseAttribute } from "../src/engine/attribution.js";
 import { priority } from "../src/engine/engine.js";
 import { commandTransition } from "../src/engine/human.js";
 import { buildLedger } from "../src/ledger.js";
@@ -47,11 +47,10 @@ describe("attribution", () => {
     const commits = ["c0", "c1", "c2", "c3", "c4", "c5"];
     const bad = new Set(["c3", "c4", "c5"]);
     const probed: string[] = [];
-    const fails = async (s: string) => (probed.push(s), bad.has(s));
-    expect(await bisectIntroducing("", commits, fails)).toBe("c3");
+    const probe = async (s: string): Promise<ProbeResult> => (probed.push(s), bad.has(s) ? "bad" : "good");
+    expect(await bisectIntroducing("", commits, probe)).toEqual({ sha: "c3" });
     expect(probed.length).toBeLessThanOrEqual(4);
-    expect(await bisectIntroducing("", commits, async () => true)).toBeNull();
-    expect(await bisectWindow("", commits, async () => "bad")).toEqual({ sha: null, reason: expect.stringMatching(/\S/) });
+    expect(await bisectIntroducing("", commits, async () => "bad")).toEqual({ sha: null, reason: expect.stringMatching(/\S/) });
   });
 
   const exit = (code: number | null, stdout = "", timedOut = false) => ({ code, stdout, stderr: "", timedOut, durationMs: 1 });
@@ -77,18 +76,18 @@ describe("attribution", () => {
   });
 
   it("AC-5 is unknown when no commit before the first bad commit is good", async () => {
-    const r = await bisectWindow("", ["c0", "c1", "c2", "c3"], fake({ c0: "skipped", c1: "skipped", c2: "bad", c3: "bad" }));
+    const r = await bisectIntroducing("", ["c0", "c1", "c2", "c3"], fake({ c0: "skipped", c1: "skipped", c2: "bad", c3: "bad" }));
     expect(r).toEqual({ sha: null, reason: expect.stringMatching(/\S/) });
   });
 
   it("AC-6 is unknown when skipped commits sit between the last good and first bad commit", async () => {
-    const r = await bisectWindow("", ["c0", "c1", "c2", "c3"], fake({ c0: "good", c1: "skipped", c2: "skipped", c3: "bad" }));
+    const r = await bisectIntroducing("", ["c0", "c1", "c2", "c3"], fake({ c0: "good", c1: "skipped", c2: "skipped", c3: "bad" }));
     expect(r).toEqual({ sha: null, reason: expect.stringMatching(/\S/) });
   });
 
   it("AC-7 blames c3 when a skipped commit lies below a good commit", async () => {
     const results: Record<string, ProbeResult> = { c0: "good", c1: "skipped", c2: "good", c3: "bad", c4: "bad", c5: "bad" };
-    expect(await bisectWindow("", Object.keys(results), fake(results))).toEqual({ sha: "c3" });
+    expect(await bisectIntroducing("", Object.keys(results), fake(results))).toEqual({ sha: "c3" });
   });
 
   it("parses /attribute arguments", () => {
