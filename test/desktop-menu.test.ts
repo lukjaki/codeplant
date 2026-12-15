@@ -46,6 +46,24 @@ describe("desktop menu state", () => {
     expect(menuState({ cli: NOT_FOUND, supervisor: { state: () => "stopped" as const } }).start).toBe(false);
   });
 
+  it("AC-14 the label shows Restart pending", () => {
+    const menu = menuState({ cli: FOUND, supervisor: "running-owned", restartAfterUpdate: true, update: "restart-pending" });
+    expect(menu.label).toBe("Restart pending");
+    expect(menu).toMatchObject({ stop: true, restart: false, openDashboard: true });
+    expect(menuState({ cli: FOUND, supervisor: "running-owned", restartAfterUpdate: true, update: "idle" }).label).toBe("Factory running");
+  });
+
+  it("AC-15 an owned factory with auto-restart off shows the Restart item", () => {
+    expect(menuState({ cli: FOUND, supervisor: "running-owned", restartAfterUpdate: false, update: "restart-available" }).restart).toBe(true);
+    expect(menuState({ cli: FOUND, supervisor: "running-owned", restartAfterUpdate: false }).restart).toBe(true);
+  });
+
+  it("AC-15 an owned factory with auto-restart on hides the Restart item, and an external factory never shows it", () => {
+    expect(menuState({ cli: FOUND, supervisor: "running-owned", restartAfterUpdate: true }).restart).toBe(false);
+    expect(menuState({ cli: FOUND, supervisor: "running-external", restartAfterUpdate: false, update: "idle" }).restart).toBe(false);
+    expect(menuState({ cli: FOUND, supervisor: "running-external", restartAfterUpdate: true }).restart).toBe(false);
+  });
+
   it("menuState throws while desktop_app is off", () => {
     setFlag("desktop_app", false);
     expect(() => menuState({ cli: FOUND, supervisor: "stopped" })).toThrow(/desktop_app/);

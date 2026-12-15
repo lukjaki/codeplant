@@ -53,14 +53,26 @@ export class FakeHttp implements Http {
   healthy = false;
   /** When set, the factory becomes healthy after this many /healthz calls. */
   healthyAfter: number | undefined;
+  /** When set, the factory becomes unhealthy after this many /healthz calls. */
+  unhealthyAfter: number | undefined;
+  /** When set, the answer to GET /api/jobs. */
+  jobs: HttpResponse | undefined;
   readonly urls: string[] = [];
   async getJson(url: string): Promise<HttpResponse> {
     this.urls.push(url);
     if (url.endsWith("/healthz")) {
-      if (this.healthyAfter !== undefined && --this.healthyAfter <= 0) this.healthy = true;
+      if (this.healthyAfter !== undefined && --this.healthyAfter <= 0) {
+        this.healthyAfter = undefined;
+        this.healthy = true;
+      }
+      if (this.unhealthyAfter !== undefined && --this.unhealthyAfter < 0) {
+        this.unhealthyAfter = undefined;
+        this.healthy = false;
+      }
       if (this.healthy) return { status: 200, body: { ok: true } };
       throw new Error("ECONNREFUSED");
     }
+    if (url.endsWith("/api/jobs") && this.jobs) return this.jobs;
     return { status: 404, body: { error: "not found" } };
   }
 }
