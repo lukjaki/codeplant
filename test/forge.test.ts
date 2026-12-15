@@ -367,6 +367,21 @@ describe("GitHubForge", () => {
     await expect(forge.mergeChangeRequest(12, { expectedHeadSha: "abc123", method: "merge" })).rejects.toThrow();
   });
 
+  it("AC-1 squash merge sends the change request title with (#N) and the ticket body", async () => {
+    const { forge, calls } = github({
+      [`PUT ${GH}/pulls/10/merge`]: { body: { sha: "merged1", merged: true, message: "Pull Request successfully merged" } },
+    });
+    await forge.mergeChangeRequest(10, {
+      expectedHeadSha: "abc123",
+      method: "squash",
+      commit: { title: "use simple english (codeplant #7)", body: "codeplant ticket: github:lukjaki/codeplant#7" },
+    });
+    expect(calls[0]!.body).toMatchObject({
+      commit_title: "use simple english (codeplant #7) (#10)",
+      commit_message: "codeplant ticket: github:lukjaki/codeplant#7",
+    });
+  });
+
   it("finds PRs for a commit and lists merged PRs with mergeSha", async () => {
     const { forge } = github({
       [`GET ${GH}/commits/deadbeef/pulls`]: { body: [pull({ number: 12 }), pull({ number: 15 })] },
