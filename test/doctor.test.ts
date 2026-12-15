@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkClone, checkNodeVersion, type DoctorOptions, runDoctor } from "../src/doctor.js";
 import { parseConfig } from "../src/config.js";
+import { setFlag } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { git } from "../src/util/exec.js";
 import { FakeForge, makeRepo, RECIPE, SAMPLE_REPO, tempDir, writeFiles } from "./helpers.js";
@@ -87,6 +88,21 @@ describe("codeplant doctor", () => {
     for (const n of ["node", "git", "config", "data_dir", "project app: forge token", "project app: repo", "project app: trigger label", "project app: clone", "project app: recipe"]) {
       expect(line(r.lines, n)).toMatch(/^ok /);
     }
+  });
+
+  it("AC-18 doctor gives the same result with setup_command on and does not call the new Forge methods", async () => {
+    const off = await setup();
+    const rOff = await off.run();
+    setFlag("setup_command", true);
+    const on = await setup();
+    on.forge.tokenUser = null;
+    on.forge.failCreateLabel = true;
+    const rOn = await on.run();
+    expect(rOn.exitCode).toBe(0);
+    expect(rOn.exitCode).toBe(rOff.exitCode);
+    expect(checkLines(rOn.lines).map((l) => l.split(":")[0])).toEqual(checkLines(rOff.lines).map((l) => l.split(":")[0]));
+    expect(on.forge.accessCalls).toBe(off.forge.accessCalls);
+    expect(on.forge.labelDescriptions.size).toBe(0);
   });
 
   it("AC-2 a missing or invalid config is a problem with a fix line, other checks are warnings, exit code 1", async () => {
