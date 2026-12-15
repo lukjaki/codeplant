@@ -99,7 +99,7 @@ describe("sweep (job_cleanup)", () => {
     await sweep(e.ctx);
 
     expect(existsSync(orphan)).toBe(false);
-    expect(logs.some((l) => l.includes(orphan) && l.includes("without git"))).toBe(true);
+    expect(logs.some((l) => l.includes(orphan) && l.includes("fallback delete") && l.includes("without git"))).toBe(true);
     expect(await git(local, "worktree", "list")).not.toContain(stale);
   });
 

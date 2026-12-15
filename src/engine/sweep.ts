@@ -70,7 +70,7 @@ async function removeOrphans(ctx: Ctx, known: ReadonlySet<string>): Promise<Swee
     const fallback = !(await removeWorktree(path));
     if (fallback) {
       rmSync(path, { recursive: true, force: true });
-      ctx.log(`sweep: deleted ${path} without git (not a registered worktree)`);
+      ctx.log(`sweep: fallback delete of ${path} without git (not a registered worktree)`);
     } else {
       ctx.log(`sweep: removed orphan worktree ${path}`);
     }
