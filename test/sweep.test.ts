@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
 import { sweep } from "../src/engine/sweep.js";
-import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { Job, JobState, JobStore } from "../src/store/types.js";
 import { git } from "../src/util/exec.js";
@@ -13,7 +12,7 @@ import { FakeForge, makeRepo, SAMPLE_REPO, ScriptedDriver, tempDir } from "./hel
 
 const PROJECT = { id: "app", forge: "github", repo: "acme/app", trigger_allowlist: ["alice"], approvers: ["alice"], holdout: { enabled: false } };
 
-describe("sweep (job_cleanup)", () => {
+describe("sweep", () => {
   let root: string;
   let local: string;
   let origin: string;
@@ -65,7 +64,6 @@ describe("sweep (job_cleanup)", () => {
   });
 
   it("AC-9 the sweep removes orphan directories and keeps active and merge queue directories", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     const active = await jobWithFiles(e, 1, "implementing");
     mkdirSync(join(dataDir, "worktrees", "x"), { recursive: true });
@@ -86,7 +84,6 @@ describe("sweep (job_cleanup)", () => {
   });
 
   it("AC-10 the sweep deletes an unregistered worktree directory and prunes a stale registration", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     const orphan = join(dataDir, "worktrees", "x");
     mkdirSync(orphan, { recursive: true });
@@ -104,7 +101,6 @@ describe("sweep (job_cleanup)", () => {
   });
 
   it("AC-10 the sweep removes an orphan registered worktree with git", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     const orphan = join(dataDir, "worktrees", "y");
     mkdirSync(join(dataDir, "worktrees"), { recursive: true });
@@ -118,7 +114,6 @@ describe("sweep (job_cleanup)", () => {
   });
 
   it("AC-11 the first tick sweeps and a further sweep runs once an hour", async () => {
-    setFlag("job_cleanup", true);
     vi.useFakeTimers({ toFake: ["Date"] });
     const start = new Date("2026-12-01T10:00:00Z");
     vi.setSystemTime(start);
@@ -140,18 +135,7 @@ describe("sweep (job_cleanup)", () => {
     expect(existsSync(orphan)).toBe(false);
   });
 
-  it("AC-11 with the flag off a tick does not sweep", async () => {
-    const e = engine();
-    const orphan = join(dataDir, "worktrees", "y");
-    mkdirSync(orphan, { recursive: true });
-
-    await e.tick();
-
-    expect(existsSync(orphan)).toBe(true);
-  });
-
   it("AC-12 the sweep deletes runs of jobs past data_retention_days and keeps the spec", async () => {
-    setFlag("job_cleanup", true);
     vi.useFakeTimers({ toFake: ["Date"] });
     const now = new Date("2026-12-15T12:00:00Z");
     const e = engine({ data_retention_days: 7 });
@@ -171,7 +155,6 @@ describe("sweep (job_cleanup)", () => {
   });
 
   it("AC-13 without data_retention_days the sweep keeps runs of old jobs", async () => {
-    setFlag("job_cleanup", true);
     vi.useFakeTimers({ toFake: ["Date"] });
     const now = new Date("2026-12-15T12:00:00Z");
     const e = engine();

@@ -26,7 +26,7 @@ export interface SweepOptions {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * One pass over data_dir (flag `job_cleanup`, ticket #25): clean terminal jobs, remove worktree
+ * One pass over data_dir (ticket #25): clean terminal jobs, remove worktree
  * and scratch directories that belong to no job, prune each clone's worktree list, and apply
  * data_retention_days to jobs/<id>/runs/. The job history in jobs/<id> otherwise stays.
  */

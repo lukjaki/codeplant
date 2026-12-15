@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runClean } from "../src/clean.js";
 import { type Config, EXAMPLE_CONFIG, parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { Job, JobState, JobStore } from "../src/store/types.js";
 import { git } from "../src/util/exec.js";
@@ -15,7 +14,7 @@ import { FakeForge, makeRepo, SAMPLE_REPO, ScriptedDriver, tempDir } from "./hel
 const PROJECT = { id: "app", forge: "github", repo: "acme/app", trigger_allowlist: ["alice"], approvers: ["alice"], holdout: { enabled: false } };
 const STALL_MINUTES = 60;
 
-describe("codeplant clean (job_cleanup)", () => {
+describe("codeplant clean", () => {
   let root: string;
   let local: string;
   let origin: string;
@@ -26,7 +25,6 @@ describe("codeplant clean (job_cleanup)", () => {
   const start = new Date("2026-12-01T10:00:00Z");
 
   beforeEach(async () => {
-    setFlag("job_cleanup", true);
     root = tempDir();
     ({ origin, local } = await makeRepo(root, SAMPLE_REPO));
     dataDir = join(root, "data");
@@ -152,17 +150,16 @@ describe("codeplant clean CLI", () => {
     }
   }
 
-  function setup(flags: string[]): string {
+  function setup(): string {
     const dir = mkdtempSync(join(tmpdir(), "codeplant-clean-"));
     const yml = EXAMPLE_CONFIG.replace("data_dir: ~/.codeplant/data", `data_dir: ${dir}`);
-    writeFileSync(join(dir, "config.yml"), `${yml}\nflags: [${flags.join(", ")}]\n`);
+    writeFileSync(join(dir, "config.yml"), `${yml}\n`);
     mkdirSync(join(dir, "worktrees", "x"), { recursive: true });
     return dir;
   }
 
   it("AC-16 codeplant clean --dry-run and codeplant clean report and remove an orphan directory", async () => {
-    setFlag("job_cleanup", true);
-    const dir = setup(["job_cleanup"]);
+    const dir = setup();
     try {
       const orphan = join(dir, "worktrees", "x");
       const dry = await runCli(dir, ["clean", "--dry-run"]);
@@ -174,19 +171,6 @@ describe("codeplant clean CLI", () => {
       expect(real.code).toBe(0);
       expect(real.out).toEqual([`removed ${orphan}`]);
       expect(existsSync(orphan)).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("codeplant clean refuses to run and changes nothing while job_cleanup is off", async () => {
-    const dir = setup([]);
-    try {
-      const { out, err, code } = await runCli(dir, ["clean"]);
-      expect(code).toBe(1);
-      expect(out).toEqual([]);
-      expect(err).toEqual(["error: unknown command 'clean'"]);
-      expect(existsSync(join(dir, "worktrees", "x"))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

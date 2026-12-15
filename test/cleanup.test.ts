@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { type Job, type JobState, type JobStore, newJob } from "../src/store/types.js";
 import { exec, git } from "../src/util/exec.js";
@@ -12,7 +11,7 @@ import { FakeForge, makeRepo, SAMPLE_REPO, ScriptedDriver, tempDir } from "./hel
 
 const ID = ["-c", "user.name=test", "-c", "user.email=test@example.com"];
 
-describe("per-job cleanup (job_cleanup)", () => {
+describe("per-job cleanup", () => {
   let root: string;
   let local: string;
   let origin: string;
@@ -65,7 +64,6 @@ describe("per-job cleanup (job_cleanup)", () => {
   });
 
   it("AC-1 a tick removes a merged job's worktree with ignored files, scratch dir, registration and branch, sets cleaned_at and keeps jobs/<id>", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     const job = await jobWithFiles(e, 1, "merged");
     mkdirSync(join(job.worktree!, "node_modules"), { recursive: true });
@@ -84,7 +82,6 @@ describe("per-job cleanup (job_cleanup)", () => {
   });
 
   it("AC-2 deletes the branch of a squash-merged job", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     // The branch holds a commit that the base history does not contain (as after a squash merge).
     await jobWithFiles(e, 2, "merged", { ahead: 1 });
@@ -96,7 +93,6 @@ describe("per-job cleanup (job_cleanup)", () => {
   });
 
   it("AC-3 removes an abandoned job's clean worktree and keeps its branch at the same head", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     const job = await jobWithFiles(e, 3, "abandoned", { ahead: 2 });
     const head = await branchHead("codeplant/3");
@@ -110,7 +106,6 @@ describe("per-job cleanup (job_cleanup)", () => {
   });
 
   it("AC-4 keeps an abandoned job's dirty worktree and records one cleanup_skipped event, also after a second tick", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     const job = await jobWithFiles(e, 4, "abandoned", { ahead: 1 });
     writeFileSync(join(job.worktree!, "README.md"), "# changed\n");
@@ -129,7 +124,6 @@ describe("per-job cleanup (job_cleanup)", () => {
   });
 
   it("AC-5 removes a merged job's worktree with a modified tracked file", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     const job = await jobWithFiles(e, 5, "merged");
     writeFileSync(join(job.worktree!, "README.md"), "# changed\n");
@@ -140,7 +134,6 @@ describe("per-job cleanup (job_cleanup)", () => {
   });
 
   it("AC-6 deletes a declined job's branch with no commits ahead and keeps a done job's branch with one commit ahead", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     const declined = await jobWithFiles(e, 6, "declined");
     const done = await jobWithFiles(e, 7, "done", { ahead: 1 });
@@ -155,7 +148,6 @@ describe("per-job cleanup (job_cleanup)", () => {
   });
 
   it("AC-18 records one event for each removed worktree, scratch directory and branch", async () => {
-    setFlag("job_cleanup", true);
     const e = engine();
     const job = await jobWithFiles(e, 8, "merged");
 
@@ -169,7 +161,6 @@ describe("per-job cleanup (job_cleanup)", () => {
   });
 
   it("AC-7 a tick keeps the worktree of an abandoned job while its station runs, and the next tick removes it", async () => {
-    setFlag("job_cleanup", true);
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     let entered = false;
@@ -207,18 +198,7 @@ describe("per-job cleanup (job_cleanup)", () => {
     const active = await jobWithFiles(e, 10, "implementing", { ahead: 1, extra: { depends_on: ["app-99"] } });
     const merged = await jobWithFiles(e, 11, "merged");
     const head = await branchHead("codeplant/10");
-    const mergedHead = await branchHead("codeplant/11");
-    const before = await worktreeList();
 
-    // Flag off: nothing changes, also for the merged job.
-    await e.tick();
-    expect(await worktreeList()).toBe(before);
-    expect(existsSync(merged.worktree!)).toBe(true);
-    expect(await branchHead("codeplant/11")).toBe(mergedHead);
-    expect(await eventTypes(merged.id)).toEqual([]);
-    expect((await store.getJob(merged.id))!.cleaned_at ?? null).toBeNull();
-
-    setFlag("job_cleanup", true);
     await e.tick();
     expect(existsSync(merged.worktree!)).toBe(false);
     expect(existsSync(active.worktree!)).toBe(true);
