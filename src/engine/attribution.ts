@@ -2,32 +2,63 @@ import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Repro } from "../contract/schemas.js";
 import type { Recipe } from "../recipe.js";
-import { renderAttributionProposal } from "../render.js";
+import { renderAttributionProposal, renderAttributionUnknown } from "../render.js";
 import { type Attribution, CAUSE_CLASSES, type CauseClass, type Job } from "../store/types.js";
-import { exec, git } from "../util/exec.js";
+import { type ExecResult, exec, git } from "../util/exec.js";
 import type { Ctx } from "./ctx.js";
+
+/** The result of running the reproduction test at one commit. */
+export type ProbeResult = "good" | "bad" | "skipped";
+
+/**
+ * Classify one probe. Good: `test_select` exits 0. Bad: it exits non-zero with the expected
+ * failure in its output. Skipped: everything else (a failed `install`, a timeout, or a
+ * non-zero exit without the expected failure), because then the test did not really run.
+ */
+export function classifyProbe(install: ExecResult | null, test: ExecResult, expectedFailure: string): ProbeResult {
+  if (install && (install.timedOut || install.code !== 0)) return "skipped";
+  if (test.timedOut) return "skipped";
+  if (test.code === 0) return "good";
+  if (`${test.stdout}\n${test.stderr}`.includes(expectedFailure)) return "bad";
+  return "skipped";
+}
+
+export type BisectResult = { sha: string } | { sha: null; reason: string };
 
 /**
  * Defect attribution (ADR-0011): bisect the base branch with the bug's reproduction test to
  * find the commit that introduced the defect, map it to its change request, and propose the
  * attribution on the ticket. An approver confirms with `/attribute #<n> <cause>`.
+ *
+ * `commits` run oldest → newest; the newest is known bad. A commit is blamed only when the
+ * commit directly before it is good. Skipped commits never count as good or bad.
  */
 export async function bisectIntroducing(
   repo: string,
   commits: string[],
-  failsAt: (sha: string) => Promise<boolean>,
-): Promise<string | null> {
-  // commits: oldest → newest. The newest must fail; find the first failing one.
-  if (!commits.length) return null;
-  if (await failsAt(commits[0]!)) return null; // already broken at the window start: inconclusive
-  let lo = 0; // known good
-  let hi = commits.length - 1; // known bad
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (await failsAt(commits[mid]!)) hi = mid;
-    else lo = mid;
+  probe: (sha: string) => Promise<ProbeResult>,
+): Promise<BisectResult> {
+  if (!commits.length) return { sha: null, reason: "the window contains no commits" };
+  let lo = -1; // last known good index (-1: none known)
+  let hi = commits.length - 1; // first known bad index
+  const skipped = new Set<number>();
+  for (;;) {
+    const mid = (lo + hi) / 2;
+    let pick = -1;
+    for (let i = lo + 1; i < hi; i++) {
+      if (skipped.has(i)) continue;
+      if (pick < 0 || Math.abs(i - mid) < Math.abs(pick - mid)) pick = i;
+    }
+    if (pick < 0) break;
+    const result = await probe(commits[pick]!);
+    if (result === "good") lo = pick;
+    else if (result === "bad") hi = pick;
+    else skipped.add(pick);
   }
-  return commits[hi]!;
+  if (lo >= 0 && hi - lo === 1) return { sha: commits[hi]! };
+  if (hi === 0) return { sha: null, reason: "the reproduction test already fails at the oldest commit in the window" };
+  if (lo < 0) return { sha: null, reason: "no commit before the first failing commit can run the reproduction test and pass" };
+  return { sha: null, reason: "the reproduction test cannot run at the commits between the last passing and the first failing commit" };
 }
 
 export async function proposeAttribution(ctx: Ctx, job: Job, workspace: string, repro: Repro, recipe: Recipe): Promise<void> {
@@ -37,7 +68,7 @@ export async function proposeAttribution(ctx: Ctx, job: Job, workspace: string, 
   const since = new Date(Date.now() - project.limits.attribution_window_days * 86_400_000).toISOString();
   const log = await git(workspace, "rev-list", "--first-parent", "--reverse", `--since=${since}`, job.base_sha!);
   const commits = log.split("\n").filter(Boolean);
-  // Include the parent of the oldest commit as the "good" anchor when it exists.
+  // Include the parent of the oldest commit when it exists. It is probed like every other commit.
   const anchor = commits.length ? (await exec("git", ["rev-parse", `${commits[0]}^`], { cwd: workspace })).stdout.trim() : "";
   if (anchor && /^[0-9a-f]{40}$/.test(anchor)) commits.unshift(anchor);
   if (commits.length < 2) return;
@@ -51,22 +82,24 @@ export async function proposeAttribution(ctx: Ctx, job: Job, workspace: string, 
   const run = await ctx.shellRun(job);
   const timeout = recipe.timeouts.command_seconds * 1000;
   const cmd = recipe.commands.test_select.replaceAll("{tag}", repro.ac);
-  const failsAt = async (sha: string) => {
+  const probe = async (sha: string): Promise<ProbeResult> => {
     await git(dir, "checkout", "--quiet", "--force", sha);
     await git(dir, "clean", "-fdq", "-e", "node_modules");
     mkdirSync(dirname(join(dir, repro.test!.file)), { recursive: true });
     cpSync(testSrc, join(dir, repro.test!.file));
-    if (recipe.commands.install) await run(recipe.commands.install, dir, timeout, "egress");
-    const r = await run(cmd, dir, timeout, "none");
-    return r.code !== 0 && `${r.stdout}\n${r.stderr}`.includes(repro.test!.expected_failure);
+    const install = recipe.commands.install ? await run(recipe.commands.install, dir, timeout, "egress") : null;
+    if (install && (install.timedOut || install.code !== 0)) return "skipped";
+    return classifyProbe(install, await run(cmd, dir, timeout, "none"), repro.test!.expected_failure);
   };
   try {
     if (!existsSync(testSrc)) return;
-    const sha = await bisectIntroducing(dir, commits, failsAt);
-    if (!sha) {
-      await ctx.event(job, "attribution", { status: "inconclusive" });
+    const result = await bisectIntroducing(dir, commits, probe);
+    if (result.sha === null) {
+      await ctx.event(job, "attribution", { status: "inconclusive", reason: result.reason });
+      await forge.postComment(job.ticket_number, renderAttributionUnknown(result.reason, CAUSE_CLASSES));
       return;
     }
+    const sha = result.sha;
     const crs = await forge.changeRequestsForCommit(sha);
     const comment = await forge.postComment(job.ticket_number, renderAttributionProposal(sha, crs, CAUSE_CLASSES));
     const factoryCrs = new Set((await ctx.store.listJobs({ projectId: project.id })).map((j) => j.cr_number).filter((n) => n !== null));

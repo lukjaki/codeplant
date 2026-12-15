@@ -196,6 +196,18 @@ export function renderAttributionProposal(sha: string, crs: number[], causes: re
   ].join("\n");
 }
 
+export function renderAttributionUnknown(reason: string, causes: readonly string[]): string {
+  return [
+    "### codeplant · defect attribution",
+    "",
+    `Attribution is unknown: ${reason}.`,
+    "",
+    `Approvers: set it by hand with \`/attribute #<n> <cause>\` (causes: ${causes.join(", ")}).`,
+    "",
+    MARKER,
+  ].join("\n");
+}
+
 function cell(s: string): string {
   return s.replace(/\|/g, "\\|").replace(/\n/g, " ");
 }

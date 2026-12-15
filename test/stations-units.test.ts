@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addedLines, diffCoverage, diffLines, findSecrets, findSuspicious, newDependencies, parseLcov, weakenedTests } from "../src/diff.js";
-import { bisectIntroducing, parseAttribute } from "../src/engine/attribution.js";
+import { bisectIntroducing, classifyProbe, type ProbeResult, parseAttribute } from "../src/engine/attribution.js";
 import { priority } from "../src/engine/engine.js";
 import { commandTransition } from "../src/engine/human.js";
 import { buildLedger } from "../src/ledger.js";
@@ -47,10 +47,47 @@ describe("attribution", () => {
     const commits = ["c0", "c1", "c2", "c3", "c4", "c5"];
     const bad = new Set(["c3", "c4", "c5"]);
     const probed: string[] = [];
-    const fails = async (s: string) => (probed.push(s), bad.has(s));
-    expect(await bisectIntroducing("", commits, fails)).toBe("c3");
+    const probe = async (s: string): Promise<ProbeResult> => (probed.push(s), bad.has(s) ? "bad" : "good");
+    expect(await bisectIntroducing("", commits, probe)).toEqual({ sha: "c3" });
     expect(probed.length).toBeLessThanOrEqual(4);
-    expect(await bisectIntroducing("", commits, async () => true)).toBeNull();
+    expect(await bisectIntroducing("", commits, async () => "bad")).toEqual({ sha: null, reason: expect.stringMatching(/\S/) });
+  });
+
+  const exit = (code: number | null, stdout = "", timedOut = false) => ({ code, stdout, stderr: "", timedOut, durationMs: 1 });
+  const fake = (results: Record<string, ProbeResult>) => async (s: string) => results[s]!;
+
+  it("AC-1 classifies a non-zero exit without the expected failure as skipped", () => {
+    expect(classifyProbe(null, exit(1, 'no test name contains "AC-1"'), "AC-1 add returned -1")).toBe("skipped");
+  });
+
+  it("AC-2 classifies exit 0 as good and the expected failure as bad", () => {
+    expect(classifyProbe(null, exit(0, "ok"), "AC-1 add returned -1")).toBe("good");
+    expect(classifyProbe(exit(0), exit(1, "FAIL AC-1 add returned -1"), "AC-1 add returned -1")).toBe("bad");
+  });
+
+  it("AC-3 classifies a probe with a failed install as skipped", () => {
+    expect(classifyProbe(exit(1), exit(0), "AC-1 add returned -1")).toBe("skipped");
+    expect(classifyProbe(exit(1), exit(1, "AC-1 add returned -1"), "AC-1 add returned -1")).toBe("skipped");
+    expect(classifyProbe(exit(null, "", true), exit(0), "AC-1 add returned -1")).toBe("skipped");
+  });
+
+  it("AC-4 classifies a timed-out test_select as skipped", () => {
+    expect(classifyProbe(null, exit(null, "AC-1 add returned -1", true), "AC-1 add returned -1")).toBe("skipped");
+  });
+
+  it("AC-5 is unknown when no commit before the first bad commit is good", async () => {
+    const r = await bisectIntroducing("", ["c0", "c1", "c2", "c3"], fake({ c0: "skipped", c1: "skipped", c2: "bad", c3: "bad" }));
+    expect(r).toEqual({ sha: null, reason: expect.stringMatching(/\S/) });
+  });
+
+  it("AC-6 is unknown when skipped commits sit between the last good and first bad commit", async () => {
+    const r = await bisectIntroducing("", ["c0", "c1", "c2", "c3"], fake({ c0: "good", c1: "skipped", c2: "skipped", c3: "bad" }));
+    expect(r).toEqual({ sha: null, reason: expect.stringMatching(/\S/) });
+  });
+
+  it("AC-7 blames c3 when a skipped commit lies below a good commit", async () => {
+    const results: Record<string, ProbeResult> = { c0: "good", c1: "skipped", c2: "good", c3: "bad", c4: "bad", c5: "bad" };
+    expect(await bisectIntroducing("", Object.keys(results), fake(results))).toEqual({ sha: "c3" });
   });
 
   it("parses /attribute arguments", () => {
