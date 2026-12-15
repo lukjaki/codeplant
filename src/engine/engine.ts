@@ -1,6 +1,8 @@
 import type { Project } from "../config.js";
+import { isOn } from "../flags.js";
 import { renderNotice } from "../render.js";
 import { type Job, type JobState, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
+import { cleanupJob } from "./cleanup.js";
 import { AgentFailedError, Ctx, type EngineDeps } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
@@ -76,7 +78,20 @@ export class Engine {
       }
     }
     await this.watchdog();
+    if (isOn("job_cleanup")) await this.cleanup();
     return progress;
+  }
+
+  /** Remove the files of terminal jobs that no station uses any more (flag `job_cleanup`). Not progress. */
+  private async cleanup(): Promise<void> {
+    for (const job of await this.deps.store.listJobs({ states: [...TERMINAL_STATES] })) {
+      if (this.running.has(job.id) || job.cleaned_at) continue;
+      try {
+        await cleanupJob(this.ctx, job);
+      } catch (e) {
+        this.log(`[${job.id}] cleanup failed: ${(e as Error).message}`);
+      }
+    }
   }
 
   /** Tick until nothing moves (used by `run --once` and tests). */

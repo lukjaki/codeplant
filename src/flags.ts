@@ -10,6 +10,7 @@
  */
 export const FLAGS: Readonly<Record<string, string>> = {
   // example_flag: "what this flag gates",
+  job_cleanup: "remove worktrees, scratch directories and local branches of finished jobs (ticket #25)",
 };
 
 export interface FlagSet {
