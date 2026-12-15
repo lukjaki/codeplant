@@ -341,7 +341,7 @@ if (isOn("setup_command")) {
         gitlabUrl: str("gitlabUrl"),
         repo: str("repo"),
         baseBranch: str("baseBranch"),
-        path: str("path"),
+        localPath: str("path"),
         triggerAllowlist: str("triggerAllowlist"),
         approvers: str("approvers"),
         driver: str("driver"),

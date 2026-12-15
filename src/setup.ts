@@ -31,7 +31,8 @@ export interface SetupOptions {
   gitlabUrl?: string;
   repo?: string;
   baseBranch?: string;
-  path?: string;
+  /** The local path of the clone (the --path option). */
+  localPath?: string;
   triggerAllowlist?: string;
   approvers?: string;
   driver?: string;
@@ -39,8 +40,8 @@ export interface SetupOptions {
   /** Answers for the questions; not read with --yes. */
   input?: Readable;
   output: Writable;
-  /** PATH for the claude and codex lookup. */
-  envPath?: string;
+  /** PATH for the claude and codex lookup, as in runDoctor. */
+  path?: string;
   /** Opens the forge of a project, for the token user lookup. Default: `forge` when it is a function, else the real forge. */
   openForge?: (project: Project) => Promise<Forge>;
   /** The secret provider for the forge token. Default: the provider of the config. */
@@ -322,7 +323,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       forge === "gitlab"
         ? await ask({
             question: "GitLab base URL",
-            default: opts.gitlabUrl ?? (existing?.gitlab_base_url as string | undefined) ?? "https://gitlab.com",
+            default: opts.gitlabUrl ?? (existing?.gitlab_base_url as string | undefined) ?? ProjectSchema.shape.gitlab_base_url.parse(undefined),
             validate: (v) => (URL.canParse(v) ? null : `GitLab base URL "${v}" is not a URL`),
           })
         : undefined;
@@ -345,7 +346,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
 
     // 3. Local path: an existing path must be a clone of the repo.
     let localPath = "";
-    let pathDefault = opts.path ?? (existing?.local_path as string | undefined) ?? (name ? `~/projects/${name}` : undefined);
+    let pathDefault = opts.localPath ?? (existing?.local_path as string | undefined) ?? (name ? `~/projects/${name}` : undefined);
     for (;;) {
       localPath = await ask({ question: "local path of the clone", default: pathDefault, option: "--path" });
       const project = localPath ? projectFor(localPath) : null;
@@ -393,7 +394,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     );
 
     // 6. Agent.
-    const detected = detectDriver(opts.envPath);
+    const detected = detectDriver(opts.path);
     const driver = (await ask({
       question: "agent driver (claude-code, codex or acp)",
       default: opts.driver ?? (existingAgent.driver as string | undefined) ?? detected ?? "claude-code",

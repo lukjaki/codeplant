@@ -51,7 +51,7 @@ async function fixture(repoUrl = "https://github.com/acme/widget.git"): Promise<
       configPath,
       output,
       input,
-      envPath: defaultPath,
+      path: defaultPath,
       openForge: async () => forge,
       ...opts,
     });
@@ -60,7 +60,7 @@ async function fixture(repoUrl = "https://github.com/acme/widget.git"): Promise<
   return { root, local, configPath, forge, bin, run };
 }
 
-const yesFor = (f: Fixture): Partial<SetupOptions> => ({ yes: true, repo: "acme/widget", path: f.local, offline: true });
+const yesFor = (f: Fixture): Partial<SetupOptions> => ({ yes: true, repo: "acme/widget", localPath: f.local, offline: true });
 
 function writeConfig(f: Fixture, text: string): void {
   mkdirSync(join(f.root, "home"), { recursive: true });
@@ -120,7 +120,7 @@ describe("codeplant setup", () => {
 
   it("AC-8 with a forge function in the forge option, Enter at each question accepts forge github and the token user", async () => {
     const f = await fixture();
-    const r = await f.run({ repo: "acme/widget", path: f.local, openForge: undefined, forge: async () => f.forge, answers: ["", "", "", "", "", "", "", "", "", "y"] });
+    const r = await f.run({ repo: "acme/widget", localPath: f.local, openForge: undefined, forge: async () => f.forge, answers: ["", "", "", "", "", "", "", "", "", "y"] });
     expect(r.out).not.toMatch(/must be github or gitlab/);
     expect(r.exitCode).toBe(0);
     const projects = ConfigSchema.parse(parseYaml(readFileSync(f.configPath, "utf8"))).projects;
@@ -155,7 +155,7 @@ describe("codeplant setup", () => {
     const f = await fixture("https://github.com/acme/gadget.git");
     const old = existingConfig(f).replace(`local_path: ${f.local}`, "local_path: /tmp/widget");
     writeConfig(f, old);
-    const r = await f.run({ yes: true, projectId: "gadget", repo: "acme/gadget", path: f.local });
+    const r = await f.run({ yes: true, projectId: "gadget", repo: "acme/gadget", localPath: f.local });
     expect(r.exitCode).toBe(0);
     const next = readFileSync(f.configPath, "utf8");
     expect(next.startsWith(old)).toBe(true);
@@ -168,7 +168,7 @@ describe("codeplant setup", () => {
 
   it("AC-5 --yes without --repo exits 1, names --repo and creates no config file", async () => {
     const f = await fixture();
-    const r = await f.run({ yes: true, path: f.local });
+    const r = await f.run({ yes: true, localPath: f.local });
     expect(r.exitCode).toBe(1);
     expect(r.out).toContain("--repo");
     expect(existsSync(f.configPath)).toBe(false);
@@ -188,7 +188,7 @@ describe("codeplant setup", () => {
     const f = await fixture("https://github.com/acme/gadget.git");
     const old = existingConfig(f);
     writeConfig(f, old);
-    const r = await f.run({ repo: "acme/gadget", path: f.local, answers: ["", "", "", "", "", "", "", "", "", "no"] });
+    const r = await f.run({ repo: "acme/gadget", localPath: f.local, answers: ["", "", "", "", "", "", "", "", "", "no"] });
     expect(r.exitCode).toBe(0);
     expect(r.written).toBe(false);
     expect(r.out).toContain("+   - id: gadget");
@@ -201,7 +201,7 @@ describe("codeplant setup", () => {
     const f = await fixture("https://github.com/acme/My_Widget.git");
     await git(f.local, "update-ref", "refs/remotes/origin/develop", "HEAD");
     await git(f.local, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop");
-    const r = await f.run({ repo: "acme/My_Widget", path: f.local, answers: ["", "", "", "", "", "", "", "", "", "yes"] });
+    const r = await f.run({ repo: "acme/My_Widget", localPath: f.local, answers: ["", "", "", "", "", "", "", "", "", "yes"] });
     expect(r.out).toContain("project id [my-widget]");
     expect(r.out).toContain("forge (github or gitlab) [github]");
     expect(r.out).toContain("base branch [develop]");
@@ -222,7 +222,7 @@ describe("codeplant setup", () => {
   it("AC-9 picks codex, then claude-code, then claude-code with a warning", async () => {
     const driverWith = async (...commands: string[]) => {
       const f = await fixture();
-      const r = await f.run({ ...yesFor(f), envPath: f.bin(...commands) });
+      const r = await f.run({ ...yesFor(f), path: f.bin(...commands) });
       expect(r.exitCode).toBe(0);
       const cfg = ConfigSchema.parse(parseYaml(readFileSync(f.configPath, "utf8")));
       return { driver: cfg.projects[0]!.agent.driver, out: r.out };
@@ -249,7 +249,7 @@ describe("codeplant setup", () => {
     const other = tempDir("codeplant-setup-other-");
     const { local: wrong } = await makeRepo(other, SAMPLE_REPO);
     await git(wrong, "remote", "set-url", "origin", "https://github.com/acme/other.git");
-    const r = await f.run({ repo: "acme/widget", path: wrong, answers: ["", "", "", "", f.local, "", "", "", "", "", "y"] });
+    const r = await f.run({ repo: "acme/widget", localPath: wrong, answers: ["", "", "", "", f.local, "", "", "", "", "", "y"] });
     expect(r.out).toContain(`${wrong} is not a clone of acme/widget`);
     expect(r.written).toBe(true);
     expect(ConfigSchema.parse(parseYaml(readFileSync(f.configPath, "utf8"))).projects[0]!.local_path).toBe(f.local);
