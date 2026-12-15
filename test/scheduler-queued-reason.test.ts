@@ -115,6 +115,9 @@ describe("scheduler queued reasons", () => {
     setFlag("factory_activity", true);
     const e = await fullReviewQueue();
     await e.runnable();
+    // The block is recorded first, so the null below proves the scheduler cleared it.
+    expect((await job("app-2")).queued_reason).toBe("review_queue");
+    expect(await held("app-2")).toHaveLength(1);
     const before = (await store.listEvents("app-2")).length;
     await store.updateJob("app-1", { state: "merged" });
     const picked = await e.runnable();
