@@ -459,6 +459,13 @@ export async function implement(ctx: Ctx, job: Job): Promise<boolean> {
     // Verify diffs against the base the branch now sits on.
     const base = await git(ws.path, "rev-parse", `${project.remote}/${project.base_branch}`);
     if (base !== job.base_sha) job = await ctx.store.updateJob(job.id, { base_sha: base });
+  } else if (job.base_sha) {
+    // A human may have rebased the branch (say, to resolve a conflict) before it has a change
+    // request. Verify must diff against the base the branch sits on now, or everything the base
+    // gained in between counts as this job's change.
+    await exec("git", ["fetch", project.remote, project.base_branch], { cwd: ws.path, timeoutMs: 120_000 });
+    const sitsOn = await git(ws.path, "merge-base", "HEAD", `${project.remote}/${project.base_branch}`);
+    if (sitsOn && sitsOn !== job.base_sha) job = await ctx.store.updateJob(job.id, { base_sha: sitsOn });
   }
   if (project.best_of > 1 && job.implement_runs === 0) return bestOf(ctx, job, project.best_of);
 
@@ -610,6 +617,7 @@ async function verifyAt(ctx: Ctx, job: Job, sha: string, implementReport?: Imple
     reproTest: repro?.mode === "automated" && repro.test ? { ac: repro.ac, file: repro.test.file, name: repro.test.name } : undefined,
     darkFlag: job.feature_flag && !job.flag_removal ? job.feature_flag : undefined,
     regressionOnly: !!job.flag_removal,
+    flagRemoval: !!job.flag_removal,
     scratch: ctx.scratch(job, "verify"),
     run: await ctx.shellRun(job),
   });

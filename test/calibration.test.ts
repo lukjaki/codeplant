@@ -273,7 +273,7 @@ describe("gate calibration: feature flags", () => {
     base = await git(local, "rev-parse", "HEAD");
   });
 
-  async function verify(files: Record<string, string>, opts: { darkFlag?: string; regressionOnly?: boolean }) {
+  async function verify(files: Record<string, string>, opts: { darkFlag?: string; regressionOnly?: boolean; flagRemoval?: boolean }) {
     await git(local, "checkout", "--quiet", "--force", "-B", `flag-${Math.random().toString(36).slice(2)}`, base);
     writeFiles(local, { ...GOOD, ...files });
     await git(local, "add", "-A");
@@ -312,5 +312,21 @@ describe("gate calibration: feature flags", () => {
     expect(r.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
     expect(r.checks.some((c) => c.id.startsWith("basefail."))).toBe(false);
     expect(r.checks.find((c) => c.id === "trace.AC-1")?.result).toBe("pass");
+  });
+
+  // Removing a flag deletes its "flag off" tests: that is the job, not weakening.
+  const DELETES_A_TEST = { "test/add.test.mjs": 'import { add } from "../src/math.mjs";\nadd(2, 3);\n' };
+
+  it("flags deleted tests for the reviewer when removing a released flag", async () => {
+    const r = await verify(DELETES_A_TEST, { regressionOnly: true, flagRemoval: true });
+    expect(r.checks.find((c) => c.id === "hygiene.guardrails")?.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    expect(r.checks.find((c) => c.id === "hygiene.removed_tests")?.result).toBe("flag");
+    expect(r.result).toBe("pass");
+  });
+
+  it("catches: deleted tests in any other change", async () => {
+    const r = await verify(DELETES_A_TEST, {});
+    expect(r.checks.find((c) => c.id === "hygiene.guardrails")?.result, JSON.stringify(r.checks, null, 1)).toBe("fail");
+    expect(r.checks.find((c) => c.id === "hygiene.removed_tests")).toBeUndefined();
   });
 });

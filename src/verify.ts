@@ -151,6 +151,11 @@ export interface FullVerifyInput {
   darkFlag?: string;
   /** Every criterion only has to keep passing (removing a released flag): no base-fails check. */
   regressionOnly?: boolean;
+  /**
+   * This change removes a released feature flag. Deleting the flag's "off" tests is the job, so
+   * removed tests and assertions are flagged for the human reviewer instead of failing Verify.
+   */
+  flagRemoval?: boolean;
   /** Where clean worktrees are created. */
   scratch: string;
   run?: ShellRun;
@@ -276,8 +281,12 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
     // 4. Diff hygiene.
     const diff = (await exec("git", ["diff", "-U0", "--no-color", input.baseSha, input.headSha], { cwd: headDir })).stdout;
     const lines = diffLines(diff);
-    const guard = [...checkGuardrails(changes, input.plan, recipe, { allowKnowledge: true }), ...weakenedTests(lines)];
+    const weakened = weakenedTests(lines);
+    const guard = [...checkGuardrails(changes, input.plan, recipe, { allowKnowledge: true }), ...(input.flagRemoval ? [] : weakened)];
     checks.push(guard.length ? failCheck("hygiene.guardrails", guard.join("; "), guard.join("\n")) : { id: "hygiene.guardrails", result: "pass", summary: "no guardrail violations" });
+    if (input.flagRemoval && weakened.length) {
+      checks.push({ id: "hygiene.removed_tests", result: "flag", summary: `the flag removal deletes tests; check they only covered the flag being off: ${weakened.join("; ")}` });
+    }
     const secrets = findSecrets(lines);
     checks.push(secrets.length ? failCheck("hygiene.secrets", secrets.join("; "), secrets.join("\n")) : { id: "hygiene.secrets", result: "pass", summary: "no secrets found" });
     const readAt = async (sha: string) => {
