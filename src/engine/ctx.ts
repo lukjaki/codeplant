@@ -45,6 +45,18 @@ export const USAGE_LIMIT_FALLBACK_MS = 15 * 60_000;
 /** Past this total hold time, a new usage limit escalates the job. */
 export const USAGE_LIMIT_MAX_HELD_MS = 24 * 60 * 60_000;
 
+/**
+ * When a usage-limit hold ends: the reset time plus the margin, or now plus the fallback.
+ * It fails closed: a reset time that is not a valid date, or that ends the hold more than
+ * 24 hours from now, uses the fallback, so one wrong match cannot pause a driver for years.
+ */
+export function usageLimitHoldUntil(resetAt: string | undefined, now: Date): Date {
+  const reset = resetAt ? Date.parse(resetAt) : Number.NaN;
+  const until = reset + USAGE_LIMIT_MARGIN_MS;
+  if (Number.isFinite(until) && until - now.getTime() <= USAGE_LIMIT_MAX_HELD_MS) return new Date(until);
+  return new Date(now.getTime() + USAGE_LIMIT_FALLBACK_MS);
+}
+
 /** The job note for a usage-limit hold, with the resume time in the server's local time. */
 export function usageLimitNote(until: string): string {
   const d = new Date(until);
@@ -273,7 +285,7 @@ export class Ctx {
    * no comment. The scheduler reads usage_limit_until to pause every run with the same driver.
    */
   async holdForUsageLimit(job: Job, e: UsageLimitError, now: Date = new Date()): Promise<boolean> {
-    const until = e.resetAt ? new Date(new Date(e.resetAt).getTime() + USAGE_LIMIT_MARGIN_MS) : new Date(now.getTime() + USAGE_LIMIT_FALLBACK_MS);
+    const until = usageLimitHoldUntil(e.resetAt, now);
     const fresh = await this.reload(job);
     const note = usageLimitNote(until.toISOString());
     await this.store.updateJob(job.id, {

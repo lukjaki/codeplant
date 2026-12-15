@@ -180,4 +180,37 @@ describe("usage-limit holds", () => {
     expect(job.escalation_reason).toContain("usage limit");
     expect(codeplantComments(forges.app!).at(-1)?.body).toContain(LIMIT);
   });
+
+  it("AC-11 a far-future epoch reset time holds the job for 15 minutes only", async () => {
+    const { store, engine } = await setup(["app"]);
+    const claude = join(tempDir(), "claude");
+    writeFileSync(claude, `#!/bin/sh\necho '{"is_error":true,"total_cost_usd":0,"result":"Claude AI usage limit reached|9999999999"}'\n`);
+    chmodSync(claude, 0o755);
+    const before = Date.now();
+    await engine(() => new ClaudeCodeDriver({ command: claude })).tick();
+    const job = (await store.getJob("app-1"))!;
+    expect(job.state).toBe("grilling");
+    const until = Date.parse(job.usage_limit_until!);
+    expect(until).toBeGreaterThanOrEqual(before + 15 * 60_000);
+    expect(until).toBeLessThanOrEqual(Date.now() + 15 * 60_000);
+    expect(job.usage_limit_held_ms).toBeLessThanOrEqual(15 * 60_000);
+  });
+
+  it("AC-11 an invalid reset time holds the job for 15 minutes", async () => {
+    const { store, engine } = await setup(["app"]);
+    const before = Date.now();
+    await engine(() => new FakeDriver("claude-code", limited("not a date"))).tick();
+    const until = Date.parse((await store.getJob("app-1"))!.usage_limit_until!);
+    expect(until).toBeGreaterThanOrEqual(before + 15 * 60_000);
+    expect(until).toBeLessThanOrEqual(Date.now() + 15 * 60_000);
+  });
+
+  it("AC-11 a new hold that takes the total past 24 hours escalates at once", async () => {
+    const { store, engine } = await setup(["app"]);
+    await store.createJob("app", 1, { usage_limit_held_ms: 23 * HOUR });
+    await engine(() => new FakeDriver("claude-code", limited(new Date(Date.now() + 2 * HOUR).toISOString()))).tick();
+    const job = (await store.getJob("app-1"))!;
+    expect(job.state).toBe("escalated");
+    expect(job.usage_limit_until).toBeNull();
+  });
 });

@@ -3,7 +3,7 @@ import { isOn } from "../flags.js";
 import { renderNotice } from "../render.js";
 import { type HeartbeatJob, type Job, type JobState, type QueuedReason, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
 import { cleanupJob } from "./cleanup.js";
-import { AgentFailedError, Ctx, type EngineDeps, USAGE_LIMIT_MAX_HELD_MS, UsageLimitError, usageLimitNote } from "./ctx.js";
+import { AgentFailedError, Ctx, type EngineDeps, USAGE_LIMIT_MAX_HELD_MS, UsageLimitError, usageLimitHoldUntil, usageLimitNote } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
 import { nextAgentKey, STATIONS } from "./stations.js";
@@ -391,13 +391,15 @@ export class Engine {
     }
   }
 
-  /** Hold the job until the usage limit resets; past 24 hours of holds in total, escalate. */
+  /** Hold the job until the usage limit resets; when the holds would pass 24 hours in total, escalate. */
   private async usageLimit(job: Job, e: UsageLimitError): Promise<boolean> {
     try {
       const fresh = await this.ctx.reload(job);
-      if ((fresh.usage_limit_held_ms ?? 0) <= USAGE_LIMIT_MAX_HELD_MS) return await this.ctx.holdForUsageLimit(fresh, e);
+      const now = new Date();
+      const length = Math.max(0, usageLimitHoldUntil(e.resetAt, now).getTime() - now.getTime());
+      if ((fresh.usage_limit_held_ms ?? 0) + length <= USAGE_LIMIT_MAX_HELD_MS) return await this.ctx.holdForUsageLimit(fresh, e, now);
       await this.ctx.event(job, "error", { state: job.state, message: e.message });
-      const reason = `The ${e.station} agent hit its usage limit again after codeplant held this job for more than 24 hours. Check the agent's account, then comment /retry.`;
+      const reason = `The ${e.station} agent hit its usage limit again, and another hold would keep this job waiting for more than 24 hours in total. Check the agent's account, then comment /retry.`;
       return await this.ctx.escalate(fresh, reason, [e.agentMessage], job.state);
     } catch (e2) {
       this.log(`[${job.id}] could not hold for the usage limit: ${(e2 as Error).message}`);
