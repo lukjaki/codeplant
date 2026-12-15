@@ -1,6 +1,5 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { createInterface } from "node:readline/promises";
-import { setTimeout as sleep } from "node:timers/promises";
 import { Command } from "commander";
 import { collectBaseline, summarizeBaseline } from "./baseline.js";
 import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, type Project } from "./config.js";
@@ -9,7 +8,7 @@ import { runDoctor } from "./doctor.js";
 import { runInit } from "./init.js";
 import { formatJobsJson, selectJobs } from "./jobs.js";
 import { buildLedger } from "./ledger.js";
-import { startLocal } from "./local.js";
+import { runFactory, startDashboard, startLocal } from "./local.js";
 import { driverFactory, forgeFactory, makeSandbox, openStore, secretProvider } from "./runtime.js";
 import { CodeplantServer } from "./server/server.js";
 import { buildStatus, formatStatusJson, formatStatusText } from "./status.js";
@@ -59,12 +58,7 @@ program
     const cfg = config();
     const { engine, store } = await makeEngine(cfg);
     try {
-      if (opts.once) return void (await engine.runUntilIdle());
-      console.log(`codeplant: watching ${cfg.projects.map((p) => p.repo).join(", ")} every ${cfg.poll_interval_seconds}s`);
-      for (;;) {
-        await engine.runUntilIdle();
-        await sleep(cfg.poll_interval_seconds * 1000);
-      }
+      await runFactory({ config: cfg, engine, store, once: opts.once, log });
     } finally {
       await store.close();
     }
@@ -89,7 +83,7 @@ program
     const cfg = config();
     let server: CodeplantServer | null = null;
     const { engine, store, secrets } = await makeEngine(cfg, () => void server?.publish());
-    server = new CodeplantServer({ config: cfg, store, engine, secrets, log });
+    server = new CodeplantServer({ config: cfg, store, engine, secrets, log, heartbeat: true });
     await server.start(opts.port ? Number(opts.port) : undefined, opts.host);
     const shutdown = async () => {
       log("shutting down");
@@ -106,15 +100,7 @@ program
   .description("local mode: serve the dashboard on 127.0.0.1 (no auth) while `codeplant run` does the work")
   .option("--port <n>", "port", "7420")
   .action(async (opts: { port: string }) => {
-    const cfg = config();
-    cfg.server.oauth = undefined;
-    cfg.poll_interval_seconds = 1e6;
-    const { engine, store, secrets } = await makeEngine(cfg);
-    // Read-only view: the engine never ticks here; `codeplant run` owns the jobs.
-    engine.runUntilIdle = async () => 0;
-    const server = new CodeplantServer({ config: cfg, store, engine, secrets, log });
-    await server.start(Number(opts.port), "127.0.0.1");
-    setInterval(() => void server.publish(), 2000);
+    await startDashboard({ config: config(), port: Number(opts.port), build: makeEngine, log });
   });
 
 program

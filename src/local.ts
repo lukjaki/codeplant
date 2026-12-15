@@ -1,5 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Config } from "./config.js";
 import type { Engine } from "./engine/engine.js";
+import { HeartbeatWriter } from "./heartbeat.js";
 import type { SecretProvider } from "./secrets.js";
 import { CodeplantServer } from "./server/server.js";
 import type { JobStore } from "./store/types.js";
@@ -65,7 +67,7 @@ export async function startLocal(opts: LocalOptions): Promise<LocalHandle> {
 
   let server: CodeplantServer | null = null;
   const { engine, store, secrets } = await opts.build(cfg, () => void server?.publish());
-  server = new CodeplantServer({ config: cfg, store, engine, secrets, log, banner: false, dashboardDir: opts.dashboardDir });
+  server = new CodeplantServer({ config: cfg, store, engine, secrets, log, banner: false, dashboardDir: opts.dashboardDir, heartbeat: true });
   let bound: number;
   try {
     bound = (await server.start(port, host)).port;
@@ -79,6 +81,7 @@ export async function startLocal(opts: LocalOptions): Promise<LocalHandle> {
   const srv = server;
   const shutdown = async () => {
     log("shutting down");
+    // close() also stops the heartbeat writer, so no write races the store close below.
     await srv.close();
     await store.close();
     exit(0);
@@ -90,4 +93,74 @@ export async function startLocal(opts: LocalOptions): Promise<LocalHandle> {
     process.off("SIGTERM", shutdown);
   };
   return { port: bound, host, server: srv, shutdown, dispose };
+}
+
+export interface RunFactoryOptions {
+  config: Config;
+  engine: Engine;
+  store: JobStore;
+  /** `run --once`: tick until idle, then return. No heartbeat. */
+  once?: boolean;
+  sleep?: (ms: number) => Promise<unknown>;
+  out?: (m: string) => void;
+  log?: (m: string) => void;
+}
+
+/**
+ * `codeplant run`: tick until idle, sleep for the poll interval, repeat. The loop writes this
+ * process's heartbeat (flag `factory_activity`); `--once` does not. The caller closes the store.
+ */
+export async function runFactory(opts: RunFactoryOptions): Promise<void> {
+  const { config, engine } = opts;
+  if (opts.once) return void (await engine.runUntilIdle());
+  const sleep = opts.sleep ?? delay;
+  const out = opts.out ?? ((m: string) => console.log(m));
+  const heartbeat = new HeartbeatWriter({ store: opts.store, engine, pollIntervalSeconds: config.poll_interval_seconds, log: opts.log });
+  heartbeat.start();
+  try {
+    out(`codeplant: watching ${config.projects.map((p) => p.repo).join(", ")} every ${config.poll_interval_seconds}s`);
+    for (;;) {
+      await engine.runUntilIdle();
+      await sleep(config.poll_interval_seconds * 1000);
+    }
+  } finally {
+    await heartbeat.stop();
+  }
+}
+
+export interface DashboardOptions {
+  config: Config;
+  port: number;
+  build: (cfg: Config) => Promise<{ engine: Engine; store: JobStore; secrets: SecretProvider }>;
+  log?: (m: string) => void;
+}
+
+export interface DashboardHandle {
+  port: number;
+  server: CodeplantServer;
+  store: JobStore;
+  /** Stop the publish timer and close the HTTP server (for tests). */
+  close: () => Promise<void>;
+}
+
+/** `codeplant dashboard`: a read-only view on 127.0.0.1. The engine never ticks and no heartbeat is written. */
+export async function startDashboard(opts: DashboardOptions): Promise<DashboardHandle> {
+  const cfg = opts.config;
+  cfg.server.oauth = undefined;
+  cfg.poll_interval_seconds = 1e6;
+  const { engine, store, secrets } = await opts.build(cfg);
+  // Read-only view: the engine never ticks here; `codeplant run` owns the jobs.
+  engine.runUntilIdle = async () => 0;
+  const server = new CodeplantServer({ config: cfg, store, engine, secrets, log: opts.log });
+  const { port } = await server.start(opts.port, "127.0.0.1");
+  const publish = setInterval(() => void server.publish(), 2000);
+  return {
+    port,
+    server,
+    store,
+    close: async () => {
+      clearInterval(publish);
+      await server.close();
+    },
+  };
 }

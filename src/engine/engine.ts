@@ -1,7 +1,7 @@
 import type { Project } from "../config.js";
 import { isOn } from "../flags.js";
 import { renderNotice } from "../render.js";
-import { type Job, type JobState, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
+import { type HeartbeatJob, type Job, type JobState, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
 import { cleanupJob } from "./cleanup.js";
 import { AgentFailedError, Ctx, type EngineDeps } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
@@ -44,6 +44,12 @@ export class Engine {
   private readonly running = new Map<string, number>();
   private readonly stalled = new Set<string>();
   private lastSweep: number | undefined;
+  /** Station runs in progress, for the heartbeat (flag `factory_activity`). */
+  private readonly activity = new Map<string, HeartbeatJob>();
+  /** When the last tick of this process ended (flag `factory_activity`). */
+  lastTickAt: string | null = null;
+  /** Awaited at the end of each tick (flag `factory_activity`); the heartbeat writer sets it. */
+  afterTick?: () => Promise<void>;
 
   constructor(readonly deps: EngineDeps) {
     this.ctx = new Ctx(deps);
@@ -87,6 +93,10 @@ export class Engine {
       await this.cleanup();
       await this.maybeSweep();
     }
+    if (isOn("factory_activity")) {
+      this.lastTickAt = new Date().toISOString();
+      await this.afterTick?.();
+    }
     return progress;
   }
 
@@ -100,6 +110,11 @@ export class Engine {
     } catch (e) {
       this.log(`sweep failed: ${(e as Error).message}`);
     }
+  }
+
+  /** The station runs in progress in this process (flag `factory_activity`). */
+  activeRuns(): HeartbeatJob[] {
+    return [...this.activity.values()].map((r) => ({ ...r }));
   }
 
   /** Remove the files of terminal jobs that no station uses any more (flag `job_cleanup`). Not progress. */
@@ -192,6 +207,7 @@ export class Engine {
   private async runStation(job: Job): Promise<boolean> {
     const station = STATIONS[job.state]!;
     this.running.set(job.id, Date.now());
+    if (isOn("factory_activity")) this.activity.set(job.id, { job_id: job.id, station: job.state, started_at: new Date().toISOString() });
     try {
       const moved = await this.guard(job, () => station(this.ctx, job));
       const after = await this.ctx.reload(job);
@@ -202,6 +218,7 @@ export class Engine {
     } finally {
       this.running.delete(job.id);
       this.stalled.delete(job.id);
+      this.activity.delete(job.id);
     }
   }
 
