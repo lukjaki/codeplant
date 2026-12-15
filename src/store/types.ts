@@ -1,3 +1,5 @@
+import { isOn } from "../flags.js";
+
 /**
  * Persistence contract shared by the SQLite store (local mode) and the Postgres store
  * (serve mode). Jobs are stored as JSON documents plus a few indexed columns, so new job
@@ -87,9 +89,14 @@ export interface Job {
   merge_checked: string | null;
   /** When the cleanup removed the job's worktree, scratch directory and branch (flag `job_cleanup`). */
   cleaned_at?: string | null;
+  /** Why the scheduler skipped this runnable job on its last tick; null when it is not held. */
+  queued_reason?: QueuedReason | null;
   created_at: string;
   updated_at: string;
 }
+
+/** Reasons the scheduler holds a runnable job, in the order it checks them. */
+export type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue";
 
 export type JobPatch = Partial<Omit<Job, "id" | "project_id" | "ticket_number" | "created_at" | "updated_at">>;
 
@@ -135,6 +142,23 @@ export interface Attribution {
   created_at: string;
 }
 
+export interface HeartbeatJob {
+  job_id: string;
+  station: string;
+  started_at: string;
+}
+
+/** The liveness record of one factory process, keyed by (host, pid). */
+export interface Heartbeat {
+  host: string;
+  pid: number;
+  /** When this record was last written. Readers compare it with 3 × poll_interval_seconds. */
+  written_at: string;
+  last_tick_at: string | null;
+  poll_interval_seconds: number;
+  jobs: HeartbeatJob[];
+}
+
 export interface JobStore {
   createJob(projectId: string, ticketNumber: number, init?: JobPatch & { id?: string }): Promise<Job>;
   getJob(id: string): Promise<Job | undefined>;
@@ -153,11 +177,17 @@ export interface JobStore {
   upsertAttribution(a: Attribution): Promise<void>;
   listAttributions(projectId: string): Promise<Attribution[]>;
 
+  /** Insert the heartbeat, or replace the one with the same (host, pid). No-op while `factory_activity` is off. */
+  writeHeartbeat(hb: Heartbeat): Promise<void>;
+  /** Every heartbeat, ordered by host and pid. Empty while `factory_activity` is off. */
+  listHeartbeats(): Promise<Heartbeat[]>;
+
   close(): Promise<void>;
 }
 
 export function newJob(projectId: string, ticketNumber: number, now: string, init: JobPatch & { id?: string } = {}): Job {
   const { id, ...rest } = init;
+  const activity = isOn("factory_activity") ? { queued_reason: null } : {};
   return {
     id: id ?? `${projectId}-${ticketNumber}`,
     project_id: projectId,
@@ -194,6 +224,7 @@ export function newJob(projectId: string, ticketNumber: number, now: string, ini
     cleaned_at: null,
     created_at: now,
     updated_at: now,
+    ...activity,
     ...rest,
   };
 }
