@@ -9,6 +9,7 @@
  * - Remove it: delete its FLAGS entry and every `isOn("name")` check, keeping the "on" code path.
  */
 export const FLAGS: Readonly<Record<string, string>> = {
+  setup_command: "codeplant setup: the guided command that writes a project to the config",
   // example_flag: "what this flag gates",
   job_cleanup: "remove worktrees, scratch directories and local branches of finished jobs (ticket #25)",
   factory_activity: "factory heartbeats, queued reasons and the job activity in status and the dashboard",
