@@ -218,16 +218,27 @@ export class Engine {
     const forge = this.deps.forge(project);
     let created = 0;
     for (const t of await forge.findTriggeredTickets(project.trigger_label)) {
-      if (await this.intakeTicket(project, t.number, t.triggeredBy)) created++;
+      if (await this.intakeTicket(project, t.number, t.triggeredBy, t.triggeredAt)) created++;
     }
     return created;
   }
 
-  /** Start a job for a ticket (label or `/codeplant` comment). Returns the job if one was created. */
-  async intakeTicket(project: Project, ticketNumber: number, triggeredBy: string | null): Promise<Job | null> {
+  /**
+   * Start a job for a ticket (label or `/codeplant` comment). Returns the job if one was created.
+   * A ticket whose latest job ended as `abandoned` or `declined` restarts with a new job. Polling
+   * passes `triggeredAt`; a polled restart needs a trigger label applied after the old job ended.
+   */
+  async intakeTicket(project: Project, ticketNumber: number, triggeredBy: string | null, triggeredAt?: string | null): Promise<Job | null> {
     const { store } = this.deps;
     const forge = this.deps.forge(project);
-    if (await store.findJobByTicket(project.id, ticketNumber)) return null;
+    const jobs = (await store.listJobs({ projectId: project.id })).filter((j) => j.ticket_number === ticketNumber);
+    const topLevel = jobs.filter((j) => !j.parent_job_id).sort((a, b) => a.created_at.localeCompare(b.created_at) || runNumber(a) - runNumber(b));
+    const latest = topLevel[topLevel.length - 1];
+    if (latest) {
+      const endedAt = restartableSince(latest, jobs);
+      if (!endedAt) return null;
+      if (triggeredAt !== undefined && (!triggeredAt || triggeredAt <= endedAt)) return null;
+    }
     const key = `${project.id}#${ticketNumber}`;
     if (!triggeredBy || !project.trigger_allowlist.includes(triggeredBy)) {
       if (!this.ignoredTriggers.has(key)) {
@@ -245,10 +256,49 @@ export class Engine {
       }
       return null;
     }
-    const job = await store.createJob(project.id, ticketNumber);
-    await this.ctx.event(job, "intake", { ticket: forge.ticketRef(ticketNumber), triggeredBy });
-    this.log(`[${job.id}] intake from ${forge.ticketRef(ticketNumber)}`);
+    if (!latest) {
+      const job = await store.createJob(project.id, ticketNumber);
+      await this.ctx.event(job, "intake", { ticket: forge.ticketRef(ticketNumber), triggeredBy });
+      this.log(`[${job.id}] intake from ${forge.ticketRef(ticketNumber)}`);
+      await syncTicketStatus(this.ctx, job, job.state);
+      return job;
+    }
+
+    // Restart: a fresh job that ignores every comment posted before now (old commands and rounds).
+    const n = topLevel.length + 1;
+    const floor = (await forge.listComments(ticketNumber, 0)).reduce((m, c) => Math.max(m, c.id), 0);
+    const job = await store.createJob(project.id, ticketNumber, {
+      id: `${project.id}-${ticketNumber}-${n}`,
+      branch: `codeplant/${ticketNumber}-${n}`,
+      last_comment_id: floor,
+      comment_floor: floor,
+    });
+    await this.ctx.event(job, "intake", { ticket: forge.ticketRef(ticketNumber), triggeredBy, restart_of: latest.id });
+    this.log(`[${job.id}] restart of ${latest.id} from ${forge.ticketRef(ticketNumber)}`);
+    await forge.postComment(
+      ticketNumber,
+      renderNotice(`codeplant: restarting this ticket as job \`${job.id}\`. The earlier job \`${latest.id}\` stays as it is. Grill starts again and reads only comments posted from now on.`),
+    );
     await syncTicketStatus(this.ctx, job, job.state);
     return job;
   }
+}
+
+/** Run number of a top-level job: `<project>-<ticket>` is 1, `<project>-<ticket>-<n>` is n. */
+function runNumber(job: Job): number {
+  const suffix = job.id.slice(`${job.project_id}-${job.ticket_number}`.length);
+  return suffix.startsWith("-") ? Number(suffix.slice(1)) || 1 : 1;
+}
+
+/**
+ * The time the ticket's work ended, if a restart is allowed: the latest top-level job is
+ * `abandoned` or `declined`, or it is a split (`done`) whose child jobs all ended that way.
+ */
+function restartableSince(latest: Job, jobs: Job[]): string | null {
+  const ended = (j: Job) => j.state === "abandoned" || j.state === "declined";
+  if (ended(latest)) return latest.updated_at;
+  if (latest.state !== "done") return null;
+  const children = jobs.filter((j) => j.parent_job_id === latest.id);
+  if (!children.length || !children.every(ended)) return null;
+  return children.map((c) => c.updated_at).reduce((a, b) => (a > b ? a : b));
 }

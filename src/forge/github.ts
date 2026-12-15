@@ -87,7 +87,7 @@ export class GitHubForge implements Forge {
       const labeled = events
         .filter((e) => e.event === "labeled" && (e as { label?: { name?: string } }).label?.name === label)
         .pop();
-      out.push({ number: issue.number, triggeredBy: labeled?.actor?.login ?? null });
+      out.push({ number: issue.number, triggeredBy: labeled?.actor?.login ?? null, triggeredAt: labeled?.created_at ?? null });
     }
     return out;
   }

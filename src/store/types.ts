@@ -58,6 +58,8 @@ export interface Job {
   spec_hash: string | null;
   approved_spec_hash: string | null;
   last_comment_id: number;
+  /** Grill reads only ticket comments with a higher id (set on a restart, so old rounds stay out). */
+  comment_floor: number;
   last_cr_comment_id: number;
   station_attempt: number;
   repair_attempts: number;
@@ -162,6 +164,7 @@ export function newJob(projectId: string, ticketNumber: number, now: string, ini
     spec_hash: null,
     approved_spec_hash: null,
     last_comment_id: 0,
+    comment_floor: 0,
     last_cr_comment_id: 0,
     station_attempt: 0,
     repair_attempts: 0,

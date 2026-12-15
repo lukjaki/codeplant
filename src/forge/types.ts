@@ -15,6 +15,8 @@ export interface TriggeredTicket {
   number: number;
   /** Login of whoever applied the trigger label, if known. */
   triggeredBy: string | null;
+  /** When the trigger label was last applied (ISO 8601), if known. */
+  triggeredAt: string | null;
 }
 
 export interface Comment {
