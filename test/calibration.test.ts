@@ -137,6 +137,12 @@ describe("gate calibration: planted defects", () => {
     });
   }
 
+  it("passes the good change (control)", async () => {
+    const r = await verifyChange({});
+    expect(r.checks.filter((c) => c.result === "fail" || c.result === "misconfigured")).toEqual([]);
+    expect(r.result).toBe("pass");
+  });
+
   it("AC-4 passes the good change (control)", async () => {
     const r = await verifyChange({});
     expect(r.checks.filter((c) => c.result === "fail" || c.result === "misconfigured")).toEqual([]);
@@ -210,9 +216,18 @@ describe("gate calibration: regression-test criteria", () => {
     return runFullVerify({ repo: local, baseSha: base, headSha: head, spec: withRegression, plan: plan2, implement: impl, acIds: ["AC-1", "AC-2"], scratch: join(root, "scratch") });
   }
 
+  it("passes a regression test that also passes on base (control)", async () => {
+    const r = await verify(REGRESSION_TEST, implement2);
+    expect(r.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    expect(r.checks.find((c) => c.id === "trace.AC-2")?.result).toBe("pass");
+    expect(r.checks.find((c) => c.id === "basefail.AC-2")).toBeUndefined();
+    expect(r.checks.find((c) => c.id === "basefail.AC-1")?.result).toBe("pass");
+  });
+
   it("AC-5 passes a regression test that also passes on base (control)", async () => {
     const r = await verify(REGRESSION_TEST, implement2);
     expect(r.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    expect(r.checks.find((c) => c.id === "trace.select")).toBeUndefined();
     expect(r.checks.find((c) => c.id === "trace.AC-2")?.result).toBe("pass");
     expect(r.checks.find((c) => c.id === "basefail.AC-2")).toBeUndefined();
     expect(r.checks.find((c) => c.id === "basefail.AC-1")?.result).toBe("pass");
