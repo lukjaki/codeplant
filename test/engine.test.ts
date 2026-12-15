@@ -200,7 +200,8 @@ describe("factory pipeline", () => {
     forge.crComment(cr.number, "alice", "/merge");
     await e.runUntilIdle();
     expect((await job()).state).toBe("merged");
-    expect(forge.mergeCalls).toEqual([{ number: cr.number, expectedHeadSha: shipped.verified_head_sha, method: "merge" }]);
+    expect(forge.mergeCalls).toEqual([{ number: cr.number, expectedHeadSha: shipped.verified_head_sha }]);
+    expect(forge.mergeOptions).toEqual([{ number: cr.number, method: "merge" }]);
     expect(await git(origin, "ls-tree", "-r", "--name-only", "main")).toContain("src/multiply.mjs");
     expect((await events()).filter((ev) => ev.type === "merge_queue").map((ev) => ev.data.action)).toEqual(["enqueued", "batch_verify", "merged"]);
   });
@@ -605,13 +606,9 @@ describe("factory pipeline", () => {
     forge.crComment(cr.number, "alice", "/merge");
     await e.runUntilIdle();
     expect((await job()).state).toBe("merged");
-    expect(forge.mergeCalls).toEqual([
-      {
-        number: cr.number,
-        expectedHeadSha: (await job()).verified_head_sha,
-        method: "squash",
-        commit: { title: "Edited by a human", body: "codeplant ticket: github:acme/app#1" },
-      },
+    expect(forge.mergeCalls).toEqual([{ number: cr.number, expectedHeadSha: (await job()).verified_head_sha }]);
+    expect(forge.mergeOptions).toEqual([
+      { number: cr.number, method: "squash", commit: { title: "Edited by a human", body: "codeplant ticket: github:acme/app#1" } },
     ]);
   });
 
