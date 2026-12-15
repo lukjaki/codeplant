@@ -61,7 +61,7 @@ async function fixture(repoUrl = "https://github.com/acme/widget.git"): Promise<
       path: defaultPath,
       offline: true,
       secrets: () => new EnvSecretProvider({}),
-      openForge: async () => forge,
+      forge: async () => forge,
       ...opts,
     });
     return { ...result, out };
@@ -162,6 +162,25 @@ describe("codeplant setup: clone, token, label and doctor", () => {
     expect(existsSync(join(f.root, "secrets.enc"))).toBe(false);
   });
 
+  it("AC-13 with the default secret provider and no CODEPLANT_MASTER_KEY, a forge function run prints `codeplant secrets set`, creates the label and runs doctor", async () => {
+    const f = await fixture();
+    f.forge.repoLabels.clear();
+    const before = process.env.CODEPLANT_MASTER_KEY;
+    delete process.env.CODEPLANT_MASTER_KEY;
+    try {
+      const r = await f.run({ ...yesFor(f), secrets: undefined });
+      expect(r.written).toBe(true);
+      expect(r.out).toContain("codeplant secrets set --project widget forge_token");
+      expect(r.out).toContain("GITHUB_TOKEN");
+      expect(r.out).toContain("GH_TOKEN");
+      expect(process.env.CODEPLANT_MASTER_KEY).toBeUndefined();
+      expect(f.forge.labelDescriptions.get("codeplant")).toBe("codeplant: start work on this ticket");
+      expect(r.out).toMatch(/^summary: /m);
+    } finally {
+      if (before !== undefined) process.env.CODEPLANT_MASTER_KEY = before;
+    }
+  });
+
   it("AC-14 creates the missing trigger label with the description 'codeplant: start work on this ticket' and does not create an existing label again", async () => {
     const f = await fixture();
     f.forge.repoLabels.clear();
@@ -207,10 +226,10 @@ describe("codeplant setup: clone, token, label and doctor", () => {
     expect(bad.exitCode).toBe(1);
   });
 
-  it("an injected forge without a secret provider stops after the write and runs no token, label or doctor step", async () => {
+  it("the openForge option without a secret provider stops after the write and runs no token, label or doctor step", async () => {
     const f = await fixture();
     f.forge.repoLabels.clear();
-    const r = await f.run({ ...yesFor(f), secrets: undefined });
+    const r = await f.run({ ...yesFor(f), forge: undefined, openForge: async () => f.forge, secrets: undefined });
     expect(r.written).toBe(true);
     expect(r.exitCode).toBe(0);
     expect(f.forge.repoLabels.has("codeplant")).toBe(false);

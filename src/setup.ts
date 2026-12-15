@@ -53,8 +53,9 @@ export interface SetupOptions {
   openForge?: (project: Project) => Promise<Forge>;
   /**
    * The secret provider for the forge token and doctor. Default: the provider of the config.
-   * With an injected forge (`openForge`, or a function in `forge`) and no `secrets`, setup stops
-   * after the write and skips the token, label and doctor steps.
+   * A caller that gives the `openForge` option (from the first change request) and no `secrets`
+   * gets a write-only run: setup stops after the write and skips the token, label and doctor steps.
+   * Callers that use the runDoctor option names (`forge`, `secrets`) get all steps.
    */
   secrets?: (config: Config) => SecretProvider;
 }
@@ -402,7 +403,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       await forge.createLabel(label, { color: LABEL_COLOR, description: LABEL_DESCRIPTION });
       say(`created the label "${label}" in ${project.repo}`);
     } catch (e) {
-      say(`cannot create the trigger label "${label}": ${(e as Error).message}`);
+      say(`cannot create label "${label}" in ${project.repo}: ${(e as Error).message}`);
     }
   };
 
@@ -600,11 +601,9 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     }
 
     // 8. Store the token, create the trigger label and run doctor (D6).
-    // A caller that injects a forge but no secret provider (the write-only runs of the sibling
-    // change request) stops after the write: the token and doctor steps would otherwise use the
-    // real secrets store of the user against a fake forge.
-    const forgeInjected = opts.openForge !== undefined || typeof opts.forge === "function";
-    if (forgeInjected && !opts.secrets) return { exitCode: 0, written };
+    // A caller that gives the `openForge` option but no secret provider (the write-only runs of
+    // the first change request) stops after the write.
+    if ("openForge" in opts && !opts.secrets) return { exitCode: 0, written };
     const config = loadConfig(configPath);
     const saved = config.projects.find((p) => p.id === id);
     if (saved) {
