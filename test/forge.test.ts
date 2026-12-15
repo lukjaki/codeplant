@@ -145,8 +145,8 @@ describe("GitLabForge", () => {
       [`GET ${GL}/issues/4/resource_label_events`]: { body: [ev(5, "add", "bug", "bob")] },
     });
     expect(await forge.findTriggeredTickets("codeplant")).toEqual([
-      { number: 3, triggeredBy: "alice" },
-      { number: 4, triggeredBy: null },
+      { number: 3, triggeredBy: "alice", triggeredAt: "2026-12-01T00:00:00Z" },
+      { number: 4, triggeredBy: null, triggeredAt: null },
     ]);
     expect(calls[0]!.url.searchParams.get("labels")).toBe("codeplant");
     expect(calls[0]!.url.searchParams.get("state")).toBe("opened");

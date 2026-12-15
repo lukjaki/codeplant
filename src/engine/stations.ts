@@ -47,7 +47,7 @@ export async function grill(ctx: Ctx, job: Job): Promise<boolean> {
   const forge = ctx.forge(job);
   const ws = await ctx.workspace(job);
   const ticket = await forge.getTicket(job.ticket_number);
-  const comments = await forge.listComments(job.ticket_number, 0);
+  const comments = await forge.listComments(job.ticket_number, job.comment_floor ?? 0);
   const maxSeen = comments.reduce((m, c) => Math.max(m, c.id), job.last_comment_id);
   const allowed = (a: string) => project.approvers.includes(a) || project.trigger_allowlist.includes(a);
 
@@ -295,7 +295,7 @@ async function split(ctx: Ctx, job: Job, groups: { acs: string[]; depends_on: nu
       spec_hash: job.spec_hash,
       approved_spec_hash: job.approved_spec_hash,
       last_comment_id: job.last_comment_id,
-      branch: `codeplant/${job.ticket_number}-${String.fromCharCode(97 + i)}`,
+      branch: `${job.branch ?? `codeplant/${job.ticket_number}`}-${String.fromCharCode(97 + i)}`,
     });
   }
   await ctx.event(job, "split", { children: ids });

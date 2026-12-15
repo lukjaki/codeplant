@@ -167,7 +167,7 @@ export class GitLabForge implements Forge {
     for (const issue of issues) {
       const events = await this.paginate<GLLabelEvent>(this.projectPath(`/issues/${issue.iid}/resource_label_events`));
       const added = events.filter((e) => e.action === "add" && e.label?.name === label).pop();
-      out.push({ number: issue.iid, triggeredBy: added?.user?.username ?? null });
+      out.push({ number: issue.iid, triggeredBy: added?.user?.username ?? null, triggeredAt: added?.created_at ?? null });
     }
     return out;
   }

@@ -88,6 +88,7 @@ process.exit(failed ? 1 : 0);
 
 interface FakeTicket extends Ticket {
   labeledBy: string | null;
+  labeledAt: string | null;
   state: "open" | "closed";
 }
 
@@ -124,7 +125,16 @@ export class FakeForge implements Forge {
   ) {}
 
   addTicket(number: number, title: string, body: string, labeledBy: string | null, label = "codeplant", extraLabels: string[] = []): void {
-    this.tickets.set(number, { number, title, body, author: "reporter", url: `https://example.test/${number}`, labels: [label, ...extraLabels], labeledBy, state: "open" });
+    this.tickets.set(number, { number, title, body, author: "reporter", url: `https://example.test/${number}`, labels: [label, ...extraLabels], labeledBy, labeledAt: new Date().toISOString(), state: "open" });
+  }
+
+  /** Apply the trigger label again: a new label event by `by` at `at`. */
+  relabel(number: number, by: string | null, at = new Date().toISOString(), label = "codeplant"): void {
+    const t = this.tickets.get(number);
+    if (!t) throw new Error(`no ticket ${number}`);
+    if (!t.labels.includes(label)) t.labels.push(label);
+    t.labeledBy = by;
+    t.labeledAt = at;
   }
 
   comment(ticket: number, author: string, body: string): number {
@@ -148,7 +158,7 @@ export class FakeForge implements Forge {
   }
 
   async findTriggeredTickets(label: string): Promise<TriggeredTicket[]> {
-    return [...this.tickets.values()].filter((t) => t.labels.includes(label)).map((t) => ({ number: t.number, triggeredBy: t.labeledBy }));
+    return [...this.tickets.values()].filter((t) => t.labels.includes(label)).map((t) => ({ number: t.number, triggeredBy: t.labeledBy, triggeredAt: t.labeledAt }));
   }
 
   async getTicket(number: number): Promise<Ticket> {
