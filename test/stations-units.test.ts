@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addedLines, diffCoverage, diffLines, findSecrets, findSuspicious, newDependencies, parseLcov, weakenedTests } from "../src/diff.js";
 import { bisectIntroducing, classifyProbe, type ProbeResult, parseAttribute } from "../src/engine/attribution.js";
+import * as attribution from "../src/engine/attribution.js";
 import { priority } from "../src/engine/engine.js";
 import { commandTransition } from "../src/engine/human.js";
 import { buildLedger } from "../src/ledger.js";
@@ -44,6 +45,19 @@ describe("diff hygiene", () => {
 
 describe("attribution", () => {
   it("bisects to the first failing commit and is inconclusive when the window starts broken", async () => {
+    // Boolean view of the three-result bisect: true is bad, false is good; the result is the blamed sha or null.
+    const bisectIntroducing = async (repo: string, commits: string[], fails: (s: string) => Promise<boolean>) =>
+      (await attribution.bisectIntroducing(repo, commits, async (s) => ((await fails(s)) ? "bad" : "good"))).sha;
+    const commits = ["c0", "c1", "c2", "c3", "c4", "c5"];
+    const bad = new Set(["c3", "c4", "c5"]);
+    const probed: string[] = [];
+    const fails = async (s: string) => (probed.push(s), bad.has(s));
+    expect(await bisectIntroducing("", commits, fails)).toBe("c3");
+    expect(probed.length).toBeLessThanOrEqual(4);
+    expect(await bisectIntroducing("", commits, async () => true)).toBeNull();
+  });
+
+  it("bisects with the three-result probe to the first failing commit and is unknown when the window starts broken", async () => {
     const commits = ["c0", "c1", "c2", "c3", "c4", "c5"];
     const bad = new Set(["c3", "c4", "c5"]);
     const probed: string[] = [];
