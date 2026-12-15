@@ -196,19 +196,62 @@ export function lineDiff(before: string, after: string): string[] {
  * The yaml library re-renders a whole file (for example `[a]` becomes `[ a ]`). Apply only the
  * lines that the edit changed to the original text, so all other lines stay exactly as they were.
  * `base` is the rendered file before the edit, `edited` after it.
+ * The rendering can also differ from the original in more than format (for example, it adds a
+ * blank line before a comment at the end of the file). Where original and base differ, keep the
+ * original lines unless the edit touches that region.
  */
 export function keepFormat(original: string, base: string, edited: string): string {
   const old = original ? original.replace(/\n$/, "").split("\n") : [];
-  const ops = lineDiff(base, edited);
-  if (ops.filter((l) => !l.startsWith("+ ")).length !== old.length) return edited;
-  const out: string[] = [];
-  let i = 0;
-  for (const op of ops) {
-    if (op.startsWith("+ ")) out.push(op.slice(2));
-    else if (op.startsWith("- ")) i++;
-    else out.push(old[i++]!);
+  const baseLines = base ? base.replace(/\n$/, "").split("\n") : [];
+  // The edit as seen from the base: deleted base lines, and new lines before base line k.
+  const deleted = new Array<boolean>(baseLines.length).fill(false);
+  const inserts: string[][] = Array.from({ length: baseLines.length + 1 }, () => []);
+  let k = 0;
+  for (const op of lineDiff(base, edited)) {
+    if (op.startsWith("+ ")) inserts[k]!.push(op.slice(2));
+    else deleted[k++] = op.startsWith("- ");
   }
-  return `${out.join("\n")}\n`;
+  const out: string[] = [];
+  const ops = lineDiff(original, base);
+  let i = 0;
+  k = 0;
+  let at = 0;
+  while (at < ops.length) {
+    if (ops[at]!.startsWith("  ")) {
+      out.push(...inserts[k]!);
+      if (!deleted[k]) out.push(old[i]!);
+      i++;
+      k++;
+      at++;
+      continue;
+    }
+    // A region where original and base differ: old lines [i, i2) and base lines [k, k2).
+    let i2 = i;
+    let k2 = k;
+    while (at < ops.length && !ops[at]!.startsWith("  ")) {
+      if (ops[at]!.startsWith("- ")) i2++;
+      else k2++;
+      at++;
+    }
+    // The edit changes this region only if it deletes a base line in it. Otherwise keep the old
+    // lines, and put new lines from inside the region after them.
+    const touched = deleted.slice(k, k2).includes(true);
+    out.push(...inserts[k]!);
+    if (!touched) {
+      out.push(...old.slice(i, i2));
+      for (let b = k + 1; b < k2; b++) out.push(...inserts[b]!);
+    } else {
+      for (let b = k; b < k2; b++) {
+        if (b > k) out.push(...inserts[b]!);
+        // A blank line that only the rendering has is not part of the original file.
+        if (!deleted[b] && baseLines[b]!.trim()) out.push(baseLines[b]!);
+      }
+    }
+    i = i2;
+    k = k2;
+  }
+  out.push(...inserts[k]!);
+  return out.length ? `${out.join("\n")}\n` : "";
 }
 
 // ---- the questions ----

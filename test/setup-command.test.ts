@@ -140,6 +140,16 @@ describe("codeplant setup", () => {
     expect(readFileSync(`${f.configPath}.bak`, "utf8")).toBe(old);
   });
 
+  it("AC-2 --update keeps a top-level comment at the end of the file without an added blank line", async () => {
+    const f = await fixture();
+    const old = `${existingConfig(f)}# end of file\n`;
+    writeConfig(f, old);
+    const r = await f.run({ yes: true, update: true, projectId: "widget", baseBranch: "release" });
+    expect(r.exitCode).toBe(0);
+    expect(readFileSync(f.configPath, "utf8")).toBe(old.replace(`    base_branch: main\n`, `    base_branch: release\n`));
+    expect(readFileSync(`${f.configPath}.bak`, "utf8")).toBe(old);
+  });
+
   it("AC-3 an existing project without --update exits 1, names --update and leaves the file unchanged", async () => {
     const f = await fixture();
     const old = existingConfig(f);
