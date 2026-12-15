@@ -110,6 +110,7 @@ const REASON_TEXT: Record<Exclude<QueuedReason, "dependency">, string> = {
   project_limit: "project concurrency limit",
   budget: "monthly budget reached",
   review_queue: "review queue full",
+  usage_limit: "the agent's usage limit is reached",
 };
 
 /** The activity of one in-progress job (D4, D5). `byId` finds the jobs a dependency names. */
@@ -125,6 +126,9 @@ function activityOf(job: Job, view: FactoryView, byId: ReadonlyMap<string, Job>,
   if (queued_reason === "dependency") {
     const dep = job.depends_on.find((id) => byId.get(id)?.state !== "merged");
     return { activity: "queued", queued_reason, reason: dep ? `waiting for ${dep} to merge` : "waiting for a dependency to merge" };
+  }
+  if (queued_reason === "usage_limit" && job.note?.startsWith("held: usage limit")) {
+    return { activity: "queued", queued_reason, reason: job.note.slice("held: ".length) };
   }
   if (queued_reason) return { activity: "queued", queued_reason, reason: REASON_TEXT[queued_reason] };
   return { activity: "queued", queued_reason, reason: "waiting for the next tick" };

@@ -1,4 +1,5 @@
 import type { CommandRunner } from "../sandbox/types.js";
+import type { UsageLimit } from "./usage-limit.js";
 
 export type StationName = "grill" | "reproduce" | "plan" | "implement" | "holdout" | "review" | "init";
 
@@ -29,6 +30,11 @@ export interface AgentRunResult {
    * with its own message. codeplant escalates instead of retrying an agent that cannot run.
    */
   error?: string;
+  /**
+   * Set when the agent stopped because the account hit its usage limit. codeplant holds the job
+   * until the reset time instead of escalating. `error` keeps the agent message as well.
+   */
+  usageLimit?: UsageLimit;
 }
 
 /**

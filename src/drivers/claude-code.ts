@@ -2,11 +2,14 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { HostRunner } from "../sandbox/host.js";
 import { stationPrompt, type AgentDriver, type AgentRunRequest, type AgentRunResult } from "./types.js";
+import { parseUsageLimit } from "./usage-limit.js";
 
 export interface ClaudeCodeOptions {
   command?: string;
   model?: string;
   implementAllowedTools?: string[];
+  /** The current time, to read a usage-limit reset time (tests fix it). */
+  now?: () => Date;
 }
 
 const READ_ONLY_TOOLS = ["Read", "Glob", "Grep", "Write"];
@@ -54,6 +57,7 @@ export class ClaudeCodeDriver implements AgentDriver {
       // Not JSON: the CLI failed before it could report (bad flags, missing binary, crash).
       if (r.code !== 0 && !r.timedOut) error = (r.stderr || r.stdout).trim().slice(0, 500) || `exited with code ${r.code}`;
     }
-    return { exitCode: r.code, timedOut: r.timedOut, durationMs: r.durationMs, costUsd, ...(error ? { error } : {}) };
+    const usageLimit = error ? parseUsageLimit(error, this.opts.now?.() ?? new Date()) : undefined;
+    return { exitCode: r.code, timedOut: r.timedOut, durationMs: r.durationMs, costUsd, ...(error ? { error } : {}), ...(usageLimit ? { usageLimit } : {}) };
   }
 }

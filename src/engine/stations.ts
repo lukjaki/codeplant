@@ -2,6 +2,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join, relative } from "node:path";
 import { loadSkill, renderBrief, type UntrustedBlock } from "../brief.js";
 import { checkGuardrails, checkPlan, guardedConflicts } from "../checks.js";
+import type { StationAgentKey } from "../config.js";
 import { isCodeplantComment } from "../commands.js";
 import {
   DeclineSchema,
@@ -927,6 +928,19 @@ export const STATIONS: Partial<Record<Job["state"], (ctx: Ctx, job: Job) => Prom
   reviewing: review,
   shipping: ship,
 };
+
+/**
+ * The agent key of the job's next station run, or null when its state runs no agent.
+ * Implementing runs the holdout agent first while the holdout tests are not written yet.
+ */
+export function nextAgentKey(ctx: Ctx, job: Job): StationAgentKey | null {
+  if (job.state === "implementing") {
+    const project = ctx.project(job);
+    return project.holdout.enabled && !job.flag_removal && !existsSync(join(ctx.jobDir(job), "holdout.json")) ? "holdout" : "implement";
+  }
+  const station = stationOf(job.state);
+  return station === "grill" || station === "reproduce" || station === "plan" || station === "review" ? station : null;
+}
 
 export function stationOf(state: Job["state"]): StationName | null {
   const map: Partial<Record<Job["state"], StationName>> = { grilling: "grill", reproducing: "reproduce", planning: "plan", implementing: "implement", reviewing: "review" };

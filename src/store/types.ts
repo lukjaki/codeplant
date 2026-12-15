@@ -91,12 +91,16 @@ export interface Job {
   cleaned_at?: string | null;
   /** Why the scheduler skipped this runnable job on its last tick; null when it is not held. */
   queued_reason?: QueuedReason | null;
+  /** Usage-limit hold: no station run with the same driver starts before this time (ISO); null when not held. */
+  usage_limit_until: string | null;
+  /** Total time this job was held for usage limits (ms). Past 24 hours, a new limit escalates. */
+  usage_limit_held_ms: number;
   created_at: string;
   updated_at: string;
 }
 
 /** Reasons the scheduler holds a runnable job, in the order it checks them. */
-export type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue";
+export type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue" | "usage_limit";
 
 export type JobPatch = Partial<Omit<Job, "id" | "project_id" | "ticket_number" | "created_at" | "updated_at">>;
 
@@ -222,6 +226,8 @@ export function newJob(projectId: string, ticketNumber: number, now: string, ini
     cost_usd: 0,
     merge_checked: null,
     cleaned_at: null,
+    usage_limit_until: null,
+    usage_limit_held_ms: 0,
     created_at: now,
     updated_at: now,
     ...activity,

@@ -6,6 +6,7 @@ import { type Plan, PlanSchema, type Spec, SpecSchema } from "../contract/schema
 import { parseFrontmatter, validateFile } from "../contract/validate.js";
 import type { AgentDriver, StationName } from "../drivers/types.js";
 import type { Forge } from "../forge/types.js";
+import { isOn } from "../flags.js";
 import { renderEscalation } from "../render.js";
 import { HostSandbox } from "../sandbox/host.js";
 import type { CommandRunner, Sandbox } from "../sandbox/types.js";
@@ -23,6 +24,32 @@ export class AgentFailedError extends Error {
   ) {
     super(`The ${station} agent could not run: ${agentMessage}`);
   }
+}
+
+/** The agent stopped at its account's usage limit; the job waits for the reset instead of escalating. */
+export class UsageLimitError extends Error {
+  constructor(
+    readonly station: StationName,
+    readonly driverName: string,
+    readonly agentMessage: string,
+    readonly resetAt?: string,
+  ) {
+    super(`The ${station} agent hit its usage limit: ${agentMessage}`);
+  }
+}
+
+/** Time added after the reset time, for small clock differences. */
+export const USAGE_LIMIT_MARGIN_MS = 2 * 60_000;
+/** How long a job waits when the agent message has no readable reset time. */
+export const USAGE_LIMIT_FALLBACK_MS = 15 * 60_000;
+/** Past this total hold time, a new usage limit escalates the job. */
+export const USAGE_LIMIT_MAX_HELD_MS = 24 * 60 * 60_000;
+
+/** The job note for a usage-limit hold, with the resume time in the server's local time. */
+export function usageLimitNote(until: string): string {
+  const d = new Date(until);
+  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `held: usage limit, resumes at ${hhmm}`;
 }
 
 export interface EngineDeps {
@@ -216,6 +243,10 @@ export class Ctx {
     }
     const produced = existsSync(join(dir, ".codeplant", "out")) && readdirSync(join(dir, ".codeplant", "out")).length > 0;
     archiveRun(dir, runDir);
+    if (result.usageLimit && !produced) {
+      await discardUncommitted(dir);
+      throw new UsageLimitError(station, driver.name, result.usageLimit.message, result.usageLimit.resetAt);
+    }
     if (result.error && !produced) {
       await discardUncommitted(dir);
       throw new AgentFailedError(station, result.error);
@@ -234,6 +265,25 @@ export class Ctx {
     const gate = await this.forge(job).postComment(job.ticket_number, renderEscalation(reason, details));
     await this.event(job, "escalated", { reason, details, resume });
     await this.transition(job, "escalated", { resume_state: resume, escalation_reason: reason, gate_comment_id: gate });
+    return true;
+  }
+
+  /**
+   * Hold the job until its agent's usage limit resets. The hold is no station attempt and posts
+   * no comment. The scheduler reads usage_limit_until to pause every run with the same driver.
+   */
+  async holdForUsageLimit(job: Job, e: UsageLimitError, now: Date = new Date()): Promise<boolean> {
+    const until = e.resetAt ? new Date(new Date(e.resetAt).getTime() + USAGE_LIMIT_MARGIN_MS) : new Date(now.getTime() + USAGE_LIMIT_FALLBACK_MS);
+    const fresh = await this.reload(job);
+    const note = usageLimitNote(until.toISOString());
+    await this.store.updateJob(job.id, {
+      usage_limit_until: until.toISOString(),
+      usage_limit_held_ms: (fresh.usage_limit_held_ms ?? 0) + Math.max(0, until.getTime() - now.getTime()),
+      note,
+      ...(isOn("factory_activity") ? { queued_reason: "usage_limit" as const } : {}),
+    });
+    await this.event(job, "held", { reason: "usage limit", driver: e.driverName, resumes_at: until.toISOString(), message: e.agentMessage });
+    this.log(`[${job.id}] ${note} (${e.driverName})`);
     return true;
   }
 
