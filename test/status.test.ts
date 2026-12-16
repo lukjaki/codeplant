@@ -6,8 +6,10 @@ import { EXAMPLE_CONFIG, type Project, ProjectSchema } from "../src/config.js";
 import { formatJobsJson, selectJobs, summary } from "../src/jobs.js";
 import { setFlag } from "../src/flags.js";
 import {
+  activityLabel,
   buildFactory,
   buildStatus,
+  collectFactoryStatus,
   type FactoryStatus,
   formatFactoryStatusJson,
   formatFactoryStatusText,
@@ -16,7 +18,7 @@ import {
   type ProjectStatus,
 } from "../src/status.js";
 import { SqliteStore } from "../src/store/sqlite.js";
-import { type Heartbeat, type HeartbeatJob, type JobPatch, newJob } from "../src/store/types.js";
+import { type Heartbeat, type HeartbeatJob, type JobActivity, type JobPatch, newJob } from "../src/store/types.js";
 
 const NOW = new Date("2026-06-01T12:00:00.000Z");
 const ago = (seconds: number) => new Date(NOW.getTime() - seconds * 1000).toISOString();
@@ -546,6 +548,92 @@ describe("codeplant status CLI", () => {
         expect(item).not.toHaveProperty("station");
       }
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("job activity in status (factory_activity on)", () => {
+  const LIMITS = { quiet_minutes: 10, stall_minutes: 20 };
+  const act = (lastAgo: number, stationAgo: number, action = "editing src/verify.ts", now: Date = NOW): JobActivity => ({
+    at: new Date(now.getTime() - lastAgo * 1000).toISOString(),
+    action,
+    message_count: 3,
+    station_started_at: new Date(now.getTime() - stationAgo * 1000).toISOString(),
+    verify_check: null,
+  });
+  const limited = project("p1", { limits: LIMITS });
+
+  it("AC-15 last activity 11 minutes ago with quiet_minutes 10 and stall_minutes 20 gives the quiet label", () => {
+    setFlag("factory_activity", true);
+    expect(activityLabel(act(11 * 60, 30 * 60), LIMITS, NOW)).toBe("quiet");
+    expect(activityLabel(act(10 * 60, 30 * 60), LIMITS, NOW)).toBe("quiet");
+  });
+
+  it("AC-14 last activity 21 minutes ago gives stalled, and 20 seconds ago gives active", () => {
+    setFlag("factory_activity", true);
+    expect(activityLabel(act(21 * 60, 30 * 60), LIMITS, NOW)).toBe("stalled");
+    expect(activityLabel(act(20 * 60, 30 * 60), LIMITS, NOW)).toBe("stalled");
+    expect(activityLabel(act(20, 30 * 60), LIMITS, NOW)).toBe("active");
+    expect(activityLabel(act(11 * 60, 30 * 60), { stall_minutes: 20 }, NOW)).toBe("quiet");
+  });
+
+  it("AC-14 the status --json job object has station, station_seconds, last_activity_seconds, last_action and label", () => {
+    setFlag("factory_activity", true);
+    const j = job(1, { state: "implementing", activity: act(20, 18 * 60) });
+    const view = buildFactory([heartbeat({ written_ago: 2, jobs: [listed(j.id, 18 * 60)] })], NOW);
+    const json = JSON.parse(formatFactoryStatusJson(view.factory, buildStatus([limited], [j], new Map(), NOW, view))) as {
+      projects: ProjectStatus[];
+    };
+    expect(json.projects[0]?.in_progress[0]).toMatchObject({
+      station: "implementing",
+      station_seconds: 18 * 60,
+      last_activity_seconds: 20,
+      last_action: "editing src/verify.ts",
+      label: "active",
+    });
+  });
+
+  it("AC-14 a job with activity null has none of the new fields", () => {
+    setFlag("factory_activity", true);
+    const j = job(1, { state: "implementing", activity: null });
+    const view = buildFactory([heartbeat({ written_ago: 2, jobs: [listed(j.id, 60)] })], NOW);
+    const item = only(buildStatus([limited], [j], new Map(), NOW, view)).in_progress[0]!;
+    for (const key of ["station_seconds", "last_activity_seconds", "last_action", "label"]) expect(item).not.toHaveProperty(key);
+    const withActivity = job(2, { state: "implementing", activity: act(20, 60) });
+    const flagOff = only(buildStatus([limited], [withActivity], new Map(), NOW)).in_progress[0]!;
+    expect(flagOff).not.toHaveProperty("label");
+  });
+
+  it("AC-13 the text line shows implementing, 18 min, last activity 20 s ago and editing src/verify.ts", () => {
+    setFlag("factory_activity", true);
+    const j = job(1, { state: "implementing", activity: act(20, 18 * 60) });
+    const view = buildFactory([heartbeat({ written_ago: 2, jobs: [listed(j.id, 18 * 60)] })], NOW);
+    const out = formatFactoryStatusText(view, buildStatus([limited], [j], new Map(), NOW, view), "local", NOW);
+    expect(out.split("\n").find((l) => l.includes(j.id))).toBe(`    ${j.id}  implementing  18 min  last activity 20 s ago  editing src/verify.ts`);
+    const long = job(2, { state: "implementing", activity: act(5, 2 * 3600 + 5 * 60) });
+    const out2 = formatFactoryStatusText(view, buildStatus([limited], [long], new Map(), NOW, view), "local", NOW);
+    expect(out2).toContain(`${long.id}  implementing  2 h 5 min  last activity 5 s ago  editing src/verify.ts`);
+  });
+
+  it("AC-15 the status text shows the quiet label and the job state in the store is unchanged", async () => {
+    setFlag("factory_activity", true);
+    const dir = mkdtempSync(join(tmpdir(), "codeplant-status-quiet-"));
+    const store = new SqliteStore(join(dir, "codeplant.db"));
+    try {
+      const j = await store.createJob("p1", 1, { state: "implementing", activity: act(11 * 60, 25 * 60) });
+      await store.writeHeartbeat(heartbeat({ written_ago: 2, poll_interval_seconds: 60, jobs: [listed(j.id, 25 * 60)] }));
+      const before = await store.getJob(j.id);
+      const { view, projects } = await collectFactoryStatus(store, [limited], NOW);
+      const out = formatFactoryStatusText(view, projects, "local", NOW);
+      expect(out.split("\n").find((l) => l.includes(j.id))).toBe(
+        `    ${j.id}  implementing  25 min  last activity 11 min ago  editing src/verify.ts  quiet`,
+      );
+      expect(projects[0]?.in_progress[0]?.label).toBe("quiet");
+      expect(await store.getJob(j.id)).toEqual(before);
+      expect(before?.state).toBe("implementing");
+    } finally {
+      await store.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

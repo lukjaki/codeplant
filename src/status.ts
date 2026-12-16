@@ -1,9 +1,10 @@
-import type { Project } from "./config.js";
+import { type Project, QUIET_MINUTES_DEFAULT } from "./config.js";
 import { ticketUrl } from "./forge/urls.js";
 import { summary } from "./jobs.js";
 import {
   type Heartbeat,
   type Job,
+  type JobActivity,
   type JobState,
   type JobStore,
   PLAN_REASONS,
@@ -20,6 +21,8 @@ const FINISHED_STATES: readonly JobState[] = ["merged", "abandoned", "declined"]
 export type JobSummary = ReturnType<typeof summary>;
 export type WaitingItem = JobSummary & { link: string; commands: string[] };
 export type Activity = "working" | "queued" | "factory_not_running";
+/** How long the running station has been silent: quiet past quiet_minutes, stalled past stall_minutes. */
+export type ActivityLabel = "active" | "quiet" | "stalled";
 /** Set only while `factory_activity` is on (buildStatus gets a FactoryView). */
 export interface ActivityFields {
   activity?: Activity;
@@ -28,6 +31,11 @@ export interface ActivityFields {
   reason?: string | null;
   /** How long the live run has worked, for `working` jobs only. */
   working_seconds?: number;
+  /** The next four are set only for a job whose `activity` field is not null. */
+  station_seconds?: number;
+  last_activity_seconds?: number;
+  last_action?: string;
+  label?: ActivityLabel;
 }
 export type InProgressItem = JobSummary & { station: string; since: string; running_seconds: number } & ActivityFields;
 export type FinishedItem = JobSummary & { finished_at: string };
@@ -137,6 +145,31 @@ function activityOf(job: Job, view: FactoryView, byId: ReadonlyMap<string, Job>,
   return { activity: "queued", queued_reason, reason: "waiting for the next tick" };
 }
 
+const secondsSince = (iso: string, now: Date) => Math.max(0, Math.round((now.getTime() - Date.parse(iso)) / 1000));
+
+/** The label of a station run from its silence. Both limits are inclusive. */
+export function activityLabel(
+  activity: JobActivity,
+  limits: { quiet_minutes?: number; stall_minutes: number },
+  now: Date,
+): ActivityLabel {
+  const silent = secondsSince(activity.at, now);
+  if (silent >= limits.stall_minutes * 60) return "stalled";
+  if (silent >= (limits.quiet_minutes ?? QUIET_MINUTES_DEFAULT) * 60) return "quiet";
+  return "active";
+}
+
+/** The time in station, the silence, the latest action and the label of a job with activity. */
+function jobActivityOf(job: Job, project: Project, now: Date): ActivityFields {
+  if (!job.activity) return {};
+  return {
+    station_seconds: secondsSince(job.activity.station_started_at, now),
+    last_activity_seconds: secondsSince(job.activity.at, now),
+    last_action: job.activity.action,
+    label: activityLabel(job.activity, project.limits, now),
+  };
+}
+
 /**
  * Groups each configured project's jobs for `codeplant status`. `latestStateTs` maps a job id to the
  * ts of its latest 'state' event; a job without one falls back to created_at.
@@ -166,7 +199,7 @@ export function buildStatus(
           station: job.state === "queued_for_merge" ? "merge queue" : job.state,
           since,
           running_seconds: Math.max(0, Math.round((now.getTime() - Date.parse(since)) / 1000)),
-          ...(activity ? activityOf(job, activity, byId, now) : {}),
+          ...(activity ? { ...activityOf(job, activity, byId, now), ...jobActivityOf(job, project, now) } : {}),
         });
       }
     }
@@ -257,6 +290,13 @@ export function factoryLines(view: FactoryView, mode: "local" | "serve", now: Da
   return [head, `warning: no factory process moves these jobs; run \`${command}\` to start one`];
 }
 
+/** Durations on the activity line: "N s", "N min" or "N h M min". */
+function activityDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds} s`;
+  const m = Math.floor(seconds / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
 function activityText(j: InProgressItem): string {
   if (j.activity === "working") return `working for ${duration(j.working_seconds ?? 0)}`;
   if (j.activity === "queued") return `queued: ${j.reason ?? "waiting for the next tick"}`;
@@ -265,6 +305,10 @@ function activityText(j: InProgressItem): string {
 
 /** `status` text with `factory_activity` on: the factory line, then the three groups with the activity per job. */
 export function formatFactoryStatusText(view: FactoryView, status: ProjectStatus[], mode: "local" | "serve", now: Date): string {
-  const groups = formatGroups(status, (j) => `    ${j.id}  ${j.station}  ${activityText(j)}`);
+  const groups = formatGroups(status, (j) => {
+    if (j.label === undefined) return `    ${j.id}  ${j.station}  ${activityText(j)}`;
+    const line = `    ${j.id}  ${j.station}  ${activityDuration(j.station_seconds ?? 0)}  last activity ${activityDuration(j.last_activity_seconds ?? 0)} ago  ${j.last_action ?? ""}`;
+    return j.label === "active" ? line : `${line}  ${j.label}`;
+  });
   return `${[...factoryLines(view, mode, now), ...groups].join("\n")}\n`;
 }
