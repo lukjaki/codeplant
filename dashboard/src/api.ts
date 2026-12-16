@@ -35,7 +35,8 @@ const enc = encodeURIComponent;
 export const api = {
   me: () => json<Me>("/api/me"),
   projects: () => json<Project[]>("/api/projects"),
-  status: () => json<Status>("/api/status"),
+  // With the `factory_activity` flag on, the restart status is at /api/processes; otherwise it is at /api/status.
+  status: () => json<Status>("/api/processes").catch((err: unknown) => (err instanceof UnauthorizedError ? Promise.reject(err) : json<Status>("/api/status"))),
   jobs: (all = true) => json<JobSummary[]>(`/api/jobs${all ? "?all=1" : ""}`),
   job: (id: string) => json<JobDetail>(`/api/jobs/${enc(id)}`),
   runFile: async (id: string, run: string, file: string) =>

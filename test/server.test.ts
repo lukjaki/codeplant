@@ -3,9 +3,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
+import { setFlag } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { Sessions } from "../src/server/auth.js";
 import { CodeplantServer } from "../src/server/server.js";
+import { buildFactory, buildStatus, formatFactoryStatusJson } from "../src/status.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { computeFingerprint, UpdateChecker, writeRunStatus } from "../src/update.js";
 import { FakeForge, ScriptedDriver, tempDir, writeFiles } from "./helpers.js";
@@ -19,13 +21,16 @@ describe("codeplant serve", () => {
   let base: string;
   let engine: Engine;
 
-  async function start(extra: Record<string, unknown> = {}, env: Record<string, string> = {}, updateChecker?: UpdateChecker) {
+  async function start(extra: Record<string, unknown> = {}, env: Record<string, string> = {}, updateChecker?: UpdateChecker, moreProjects: string[] = []) {
     const root = tempDir();
     const config = parseConfig({
       data_dir: join(root, "data"),
       poll_interval_seconds: 3600,
       server: { admins: [], operators: { app: ["olivia"] }, ...extra },
-      projects: [{ id: "app", repo: "acme/app", local_path: root, trigger_allowlist: ["alice"], approvers: ["alice"] }],
+      projects: [
+        { id: "app", repo: "acme/app", local_path: root, trigger_allowlist: ["alice"], approvers: ["alice"] },
+        ...moreProjects.map((id) => ({ id, repo: `acme/${id}`, local_path: root, trigger_allowlist: ["alice"], approvers: ["alice"] })),
+      ],
     });
     store = new SqliteStore(":memory:");
     forge = new FakeForge();
@@ -173,6 +178,54 @@ describe("codeplant serve", () => {
       release();
       await stopping;
       expect(stopped).toBe(true);
+    });
+  });
+
+  describe("GET /api/status", () => {
+    const oauth = { oauth: { provider: "github", client_id: "cid" } };
+    const oauthEnv = { CODEPLANT_OAUTH_CLIENT_SECRET: "cs", CODEPLANT_SESSION_SECRET: "ss" };
+
+    it("AC-24 GET /api/status returns { factory, projects } with only the visible project", async () => {
+      setFlag("factory_activity", true);
+      await start(oauth, oauthEnv, undefined, ["other"]);
+      const now = new Date().toISOString();
+      await store.writeHeartbeat({ host: "box", pid: 4242, written_at: now, last_tick_at: now, poll_interval_seconds: 60, jobs: [] });
+      await store.createJob("app", 1);
+      await store.createJob("other", 2);
+      const viewer = `codeplant_session=${new Sessions("ss").issue("victor", ["app"])}`;
+
+      const res = await fetch(`${base}/api/status`, { headers: { cookie: viewer } });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { factory: Record<string, unknown>; projects: { project_id: string }[] };
+      expect(body.factory).toEqual({ running: true, last_tick_at: now, pid: 4242, host: "box", poll_interval_seconds: 60 });
+      expect(body.projects.map((p) => p.project_id)).toEqual(["app"]);
+
+      const jobs = await store.listJobs({ activeOnly: false });
+      const view = buildFactory(await store.listHeartbeats(), new Date());
+      const projects = buildStatus([{ id: "app" }] as Parameters<typeof buildStatus>[0], jobs, new Map(), new Date(), view);
+      const cli = JSON.parse(formatFactoryStatusJson(view.factory, projects)) as typeof body;
+      expect(Object.keys(body).sort()).toEqual(Object.keys(cli).sort());
+      expect(Object.keys(body).sort()).toEqual(["factory", "projects"]);
+      expect(Object.keys(body.factory).sort()).toEqual(Object.keys(cli.factory).sort());
+      expect(Object.keys(body.projects[0]!).sort()).toEqual(Object.keys(cli.projects[0]!).sort());
+    });
+
+    it("GET /api/status leaves out factory and projects while factory_activity is off", async () => {
+      await start();
+      const body = (await (await fetch(`${base}/api/status`)).json()) as Record<string, unknown>;
+      expect(Object.keys(body).sort()).toEqual(["run", "server"]);
+    });
+
+    it("AC-24 GET /api/processes returns the restart status while factory_activity is on", async () => {
+      setFlag("factory_activity", true);
+      await start();
+      const body = (await (await fetch(`${base}/api/processes`)).json()) as Record<string, unknown>;
+      expect(body).toEqual({ server: { restart_needed: false, start: null, current: null }, run: null });
+    });
+
+    it("GET /api/processes is 404 while factory_activity is off", async () => {
+      await start();
+      expect((await fetch(`${base}/api/processes`)).status).toBe(404);
     });
   });
 

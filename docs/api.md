@@ -16,7 +16,8 @@
 | Method | Path | Role | Response |
 |---|---|---|---|
 | GET | `/api/me` | any | `{ "login": "alice", "role": "viewer"\|"operator"\|"admin", "operatorOf": ["proj-id"] }` |
-| GET | `/api/status` | any | `Status`. Tells if the server process or the `codeplant run` process needs a restart to run new code |
+| GET | `/api/status` | any | `Status`. Tells if the server process or the `codeplant run` process needs a restart to run new code. While the `factory_activity` flag is on, it returns `FactoryActivityStatus` instead |
+| GET | `/api/processes` | any | `Status`. Only while the `factory_activity` flag is on; otherwise 404. The restart status moves here from `/api/status` |
 | GET | `/api/projects` | viewer | `[{ "id", "repo", "forge": "github"\|"gitlab" }]` |
 | GET | `/api/jobs?project=<id>&all=1` | viewer | `JobSummary[]`, active only unless `all=1` |
 | GET | `/api/jobs/:id` | viewer | `{ "job": Job, "events": JobEvent[], "runs": RunSummary[] }` |
@@ -79,6 +80,36 @@ interface Status {
   server: ProcessStatus;                                // this server process (`serve` or `dashboard`)
   run: (ProcessStatus & { updated_at: string }) | null; // from <data_dir>/run-status.json; null when no `run` process wrote it
 }
+
+// GET /api/status while the `factory_activity` flag is on. The same shape as `codeplant status --json`.
+interface FactoryActivityStatus {
+  factory: FactoryStatus;
+  projects: ProjectStatus[];      // only the projects that you can see
+}
+
+interface FactoryStatus {
+  running: boolean;               // true while a heartbeat record is younger than 3 × its poll interval
+  last_tick_at: string | null;
+  pid: number | null;
+  host: string | null;
+  poll_interval_seconds: number | null;
+}
+
+type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue";
+type Activity = "working" | "queued" | "factory_not_running";
+
+interface ProjectStatus {
+  project_id: string;
+  waiting: (JobSummary & { link: string; commands: string[] })[];
+  in_progress: (JobSummary & {
+    station: string; since: string; running_seconds: number;
+    activity: Activity;
+    queued_reason: QueuedReason | null;
+    reason: string | null;        // readable text for a queued job, null otherwise
+    working_seconds?: number;     // only when activity is "working"
+  })[];
+  recently_finished: (JobSummary & { finished_at: string })[];
+}
 ```
 
 Each long-running process (`run`, `serve`, `dashboard`) checks its code every 60 seconds. At the first change, it logs one warning. The dashboard shows a banner when `server.restart_needed` or `run.restart_needed` is true. Start the process with `--restart-on-update` to let it restart itself on the new code.
@@ -111,7 +142,26 @@ data: {"event": JobEvent, "job": JobSummary}
 | `merge_queue` | `{ action: "enqueued"\|"batch_verify"\|"ejected"\|"merged", batch?: number[], culprit?: number }` |
 | `attribution` | `{ change_request, status, cause }`. With `status: inconclusive`: `{ status, reason }`, where `reason` says why bisect found no commit |
 | `ticket_status` | `{ action: "read"\|"add"\|"remove"\|"close"\|"sync", label?, error }`. A ticket status update failed; the job carried on |
+| `held` | `{ reason: QueuedReason }`. The scheduler skipped a runnable job. Behind the `factory_activity` flag; see below |
 | `error` | `{ state, message }` |
+
+### The `held` event
+
+This shape is behind the `factory_activity` flag.
+
+The scheduler sets the job field `queued_reason` on each tick on which it skips a runnable job. It clears the field when the job starts. `reason` is one of these codes. The scheduler checks them in this order, and the first code that blocks the job wins:
+
+| `reason` | Meaning |
+|---|---|
+| `dependency` | The job waits for its first unmerged dependency to merge |
+| `global_limit` | The factory reached `max_concurrent_jobs` |
+| `project_limit` | The project reached its own concurrency limit |
+| `budget` | The monthly budget is reached |
+| `review_queue` | The review queue of the project is full |
+
+- A `held` event comes only when `queued_reason` changes to a new non-null value. A job that the scheduler skips for the same reason on many ticks gets one `held` event.
+- When the reason clears, the scheduler appends no event.
+- The scheduler no longer writes held reasons into the job `note`. Station briefs do not get scheduler text from `note`.
 
 ## Stations on the factory floor
 

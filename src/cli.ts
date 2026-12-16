@@ -17,8 +17,8 @@ import { runFactory, startDashboard, startLocal } from "./local.js";
 import { driverFactory, forgeFactory, makeSandbox, openStore, secretProvider } from "./runtime.js";
 import { CodeplantServer } from "./server/server.js";
 import {
-  buildFactory,
   buildStatus,
+  collectFactoryStatus,
   formatFactoryStatusJson,
   formatFactoryStatusText,
   formatStatusJson,
@@ -173,21 +173,19 @@ program
   .action(async (opts: { json?: boolean }) => {
     const cfg = config();
     const store = await openStore(cfg);
+    if (isOn("factory_activity")) {
+      const now = new Date();
+      const { view, projects } = await collectFactoryStatus(store, cfg.projects, now);
+      await store.close();
+      const mode = cfg.database_url ? "serve" : "local";
+      process.stdout.write(opts.json ? formatFactoryStatusJson(view.factory, projects) : formatFactoryStatusText(view, projects, mode, now));
+      return;
+    }
     const jobs = await store.listJobs({ activeOnly: false });
     const latestStateTs = new Map<string, string>();
     for (const job of jobs) {
       const last = (await store.listEvents(job.id)).filter((e) => e.type === "state").at(-1);
       if (last) latestStateTs.set(job.id, last.ts);
-    }
-    if (isOn("factory_activity")) {
-      const heartbeats = await store.listHeartbeats();
-      await store.close();
-      const now = new Date();
-      const view = buildFactory(heartbeats, now);
-      const status = buildStatus(cfg.projects, jobs, latestStateTs, now, view);
-      const mode = cfg.database_url ? "serve" : "local";
-      process.stdout.write(opts.json ? formatFactoryStatusJson(view.factory, status) : formatFactoryStatusText(view, status, mode, now));
-      return;
     }
     await store.close();
     const status = buildStatus(cfg.projects, jobs, latestStateTs, new Date());
