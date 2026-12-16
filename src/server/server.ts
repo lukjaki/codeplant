@@ -301,13 +301,15 @@ export class CodeplantServer {
 
     if (req.method === "GET") {
       if (path === "/api/me") return this.json(res, 200, { login: me.login, role: me.role, operatorOf: me.operatorOf });
-      if (path === "/api/status") {
-        const own: ProcessStatus = this.opts.updateChecker?.status() ?? { restart_needed: false, start: null, current: null };
-        const processes = { server: own, run: readRunStatus(this.config.data_dir) };
-        if (!isOn("factory_activity")) return this.json(res, 200, processes);
+      if (path === "/api/status" && isOn("factory_activity")) {
         const visible = this.config.projects.filter((p) => canSee(p.id));
         const { view, projects } = await collectFactoryStatus(store, visible, new Date());
-        return this.json(res, 200, { ...processes, factory: view.factory, projects });
+        return this.json(res, 200, { factory: view.factory, projects });
+      }
+      // With `factory_activity` on, the restart status moves from /api/status to /api/processes.
+      if (path === "/api/status" || (path === "/api/processes" && isOn("factory_activity"))) {
+        const own: ProcessStatus = this.opts.updateChecker?.status() ?? { restart_needed: false, start: null, current: null };
+        return this.json(res, 200, { server: own, run: readRunStatus(this.config.data_dir) });
       }
       if (path === "/api/projects") {
         return this.json(res, 200, this.config.projects.filter((p) => canSee(p.id)).map((p) => ({ id: p.id, repo: p.repo, forge: p.forge })));

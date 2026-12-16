@@ -185,7 +185,7 @@ describe("codeplant serve", () => {
     const oauth = { oauth: { provider: "github", client_id: "cid" } };
     const oauthEnv = { CODEPLANT_OAUTH_CLIENT_SECRET: "cs", CODEPLANT_SESSION_SECRET: "ss" };
 
-    it("AC-24 GET /api/status adds { factory, projects } with only the visible project", async () => {
+    it("AC-24 GET /api/status returns { factory, projects } with only the visible project", async () => {
       setFlag("factory_activity", true);
       await start(oauth, oauthEnv, undefined, ["other"]);
       const now = new Date().toISOString();
@@ -196,7 +196,7 @@ describe("codeplant serve", () => {
 
       const res = await fetch(`${base}/api/status`, { headers: { cookie: viewer } });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { server: unknown; run: unknown; factory: Record<string, unknown>; projects: { project_id: string }[] };
+      const body = (await res.json()) as { factory: Record<string, unknown>; projects: { project_id: string }[] };
       expect(body.factory).toEqual({ running: true, last_tick_at: now, pid: 4242, host: "box", poll_interval_seconds: 60 });
       expect(body.projects.map((p) => p.project_id)).toEqual(["app"]);
 
@@ -204,7 +204,8 @@ describe("codeplant serve", () => {
       const view = buildFactory(await store.listHeartbeats(), new Date());
       const projects = buildStatus([{ id: "app" }] as Parameters<typeof buildStatus>[0], jobs, new Map(), new Date(), view);
       const cli = JSON.parse(formatFactoryStatusJson(view.factory, projects)) as typeof body;
-      expect(Object.keys(body).sort()).toEqual([...Object.keys(cli), "run", "server"].sort());
+      expect(Object.keys(body).sort()).toEqual(Object.keys(cli).sort());
+      expect(Object.keys(body).sort()).toEqual(["factory", "projects"]);
       expect(Object.keys(body.factory).sort()).toEqual(Object.keys(cli.factory).sort());
       expect(Object.keys(body.projects[0]!).sort()).toEqual(Object.keys(cli.projects[0]!).sort());
     });
@@ -213,6 +214,18 @@ describe("codeplant serve", () => {
       await start();
       const body = (await (await fetch(`${base}/api/status`)).json()) as Record<string, unknown>;
       expect(Object.keys(body).sort()).toEqual(["run", "server"]);
+    });
+
+    it("AC-24 GET /api/processes returns the restart status while factory_activity is on", async () => {
+      setFlag("factory_activity", true);
+      await start();
+      const body = (await (await fetch(`${base}/api/processes`)).json()) as Record<string, unknown>;
+      expect(body).toEqual({ server: { restart_needed: false, start: null, current: null }, run: null });
+    });
+
+    it("GET /api/processes is 404 while factory_activity is off", async () => {
+      await start();
+      expect((await fetch(`${base}/api/processes`)).status).toBe(404);
     });
   });
 

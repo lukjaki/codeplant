@@ -16,7 +16,8 @@
 | Method | Path | Role | Response |
 |---|---|---|---|
 | GET | `/api/me` | any | `{ "login": "alice", "role": "viewer"\|"operator"\|"admin", "operatorOf": ["proj-id"] }` |
-| GET | `/api/status` | any | `Status`. Tells if the server process or the `codeplant run` process needs a restart to run new code. While the `factory_activity` flag is on it also has `factory` and `projects`: the same shape as `codeplant status --json`, with only the projects that you can see |
+| GET | `/api/status` | any | `Status`. Tells if the server process or the `codeplant run` process needs a restart to run new code. While the `factory_activity` flag is on, it returns `FactoryActivityStatus` instead |
+| GET | `/api/processes` | any | `Status`. Only while the `factory_activity` flag is on; otherwise 404. The restart status moves here from `/api/status` |
 | GET | `/api/projects` | viewer | `[{ "id", "repo", "forge": "github"\|"gitlab" }]` |
 | GET | `/api/jobs?project=<id>&all=1` | viewer | `JobSummary[]`, active only unless `all=1` |
 | GET | `/api/jobs/:id` | viewer | `{ "job": Job, "events": JobEvent[], "runs": RunSummary[] }` |
@@ -78,11 +79,14 @@ interface ProcessStatus {
 interface Status {
   server: ProcessStatus;                                // this server process (`serve` or `dashboard`)
   run: (ProcessStatus & { updated_at: string }) | null; // from <data_dir>/run-status.json; null when no `run` process wrote it
-  factory?: FactoryStatus;                              // only while the `factory_activity` flag is on
-  projects?: ProjectStatus[];                           // only while the `factory_activity` flag is on; only the projects you can see
 }
 
-// Part of GET /api/status, behind the `factory_activity` flag. The same shape as `codeplant status --json`.
+// GET /api/status while the `factory_activity` flag is on. The same shape as `codeplant status --json`.
+interface FactoryActivityStatus {
+  factory: FactoryStatus;
+  projects: ProjectStatus[];      // only the projects that you can see
+}
+
 interface FactoryStatus {
   running: boolean;               // true while a heartbeat record is younger than 3 × its poll interval
   last_tick_at: string | null;
