@@ -45,7 +45,38 @@ Answer the grilling rounds in the issue comments and approve the spec with `/app
 - `init`, `secrets set <name>`, `secrets list`, `config example`.
 - `clean [--dry-run]`: remove the worktrees, scratch directories and branches of finished jobs, and orphan directories. `--dry-run` prints "would remove" lines and changes nothing.
 - `doctor [--offline]`: check the local setup and print the fix for each problem.
+- `setup [options]`: ask a few questions and add or update a project in the config (needs the `setup_command` flag, see below).
 - `-p/--project <id>` selects the project for `init`, `ledger`, `baseline` and `secrets`. The global `-c/--config <path>` selects the config file for every command.
+
+## codeplant setup
+
+`codeplant setup` asks a few questions and adds a project to the config file, or updates one. The command needs the `setup_command` flag: list it under `flags:` in `~/.codeplant/config.yml`.
+
+```bash
+./dist/cli.js setup
+```
+
+Setup does these steps in this order:
+
+1. It asks for the repo, project id, forge, GitLab base URL, local path, base branch, trigger allowlist, approvers, agent driver and agent command. The defaults come from the repo name, the clone's `origin/HEAD`, the forge user of the token and the agent commands on PATH.
+2. When the local path does not exist, it offers to clone the repo with `git clone` over HTTPS (`https://github.com/<repo>` or `<gitlab_base_url>/<repo>`). Git uses your own credential helper. Setup never puts the token in the URL.
+3. It prints a diff, asks for confirmation, copies the old file to `config.yml.bak` and writes the config.
+4. It stores the forge token with `codeplant secrets` when the secret provider can store values (`CODEPLANT_MASTER_KEY` set). The token never goes into the config file. Otherwise setup prints the `codeplant secrets set` command and the other token sources. Setup never creates a master key.
+5. It creates the trigger label when the label does not exist. If this fails, setup prints the error and continues.
+6. It runs `doctor` (`doctor --offline` with `--offline`). The exit code of setup is the exit code of doctor.
+
+Options:
+
+- `-y, --yes`: do not ask; use the options and the defaults. A value without a default (for example `--repo`) makes setup exit with code 1 and write nothing.
+- `--update`: with `--yes`, change a project that exists already. Without it, setup only adds new projects.
+- `--offline`: run doctor offline (no live agent prompt, no forge checks).
+- `--project-id`, `--forge`, `--gitlab-url`, `--repo`, `--base-branch`, `--path`, `--driver`, `--agent-command`: the answers to the questions.
+- `--trigger-allowlist`, `--approvers`: comma-separated logins.
+- `--clone`: with `--yes`, clone the repo when the local path does not exist.
+- `--clone-url <url>`: clone from this URL instead of the HTTPS URL of the repo.
+- `--token-stdin`: read the forge token from stdin, as `codeplant secrets set` does.
+
+Without `--yes`, an option value becomes the default for its question.
 
 ## Ticket status
 

@@ -342,6 +342,9 @@ if (isOn("setup_command")) {
     .option("--repo <repo>", "owner/name (GitLab: group/subgroup/name)")
     .option("--base-branch <branch>", "base branch")
     .option("--path <path>", "local path of the clone")
+    .option("--clone", "with --yes: clone the repo when the local path does not exist")
+    .option("--clone-url <url>", "the URL to clone from (default: the HTTPS URL of the repo)")
+    .option("--token-stdin", "read the forge token from stdin and store it with codeplant secrets")
     .option("--trigger-allowlist <logins>", "comma-separated logins")
     .option("--approvers <logins>", "comma-separated logins")
     .option("--driver <driver>", "claude-code, codex or acp")
@@ -360,11 +363,14 @@ if (isOn("setup_command")) {
         repo: str("repo"),
         baseBranch: str("baseBranch"),
         localPath: str("path"),
+        clone: opts.clone === true,
+        cloneUrl: str("cloneUrl"),
+        tokenStdin: opts.tokenStdin === true,
         triggerAllowlist: str("triggerAllowlist"),
         approvers: str("approvers"),
         driver: str("driver"),
         agentCommand: str("agentCommand"),
-        input: opts.yes === true ? undefined : process.stdin,
+        input: opts.yes === true && opts.tokenStdin !== true ? undefined : process.stdin,
         output: process.stdout,
       });
       process.exitCode = result.exitCode;

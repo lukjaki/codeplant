@@ -4,9 +4,10 @@ import { createInterface, type Interface } from "node:readline/promises";
 import type { Readable, Writable } from "node:stream";
 import { type Document, isMap, isSeq, parseDocument, parse as parseYaml } from "yaml";
 import { type Config, expandHome, loadConfig, parseConfig, type Project, ProjectSchema } from "./config.js";
-import { checkClone, findCommand } from "./doctor.js";
+import { checkClone, findCommand, runDoctor } from "./doctor.js";
 import { isOn } from "./flags.js";
 import type { Forge } from "./forge/types.js";
+import { cloneUrl } from "./forge/urls.js";
 import { forgeFactory, secretProvider } from "./runtime.js";
 import type { SecretProvider } from "./secrets.js";
 import { exec } from "./util/exec.js";
@@ -22,6 +23,8 @@ export interface SetupOptions {
   yes?: boolean;
   update?: boolean;
   offline?: boolean;
+  /** Stop after the config write: store no token, create no label and run no doctor. */
+  writeOnly?: boolean;
   projectId?: string;
   /**
    * The forge kind ("github" or "gitlab", the --forge option), or, as in runDoctor, a function
@@ -33,18 +36,27 @@ export interface SetupOptions {
   baseBranch?: string;
   /** The local path of the clone (the --path option). */
   localPath?: string;
+  /** With --yes: clone the repo when the local path does not exist. */
+  clone?: boolean;
+  /** The URL to clone from. Default: the HTTPS URL of the repo. */
+  cloneUrl?: string;
+  /** Read the forge token from all of `input`, as `codeplant secrets set` does. */
+  tokenStdin?: boolean;
   triggerAllowlist?: string;
   approvers?: string;
   driver?: string;
   agentCommand?: string;
-  /** Answers for the questions; not read with --yes. */
+  /** Answers for the questions (not read with --yes), or the token with tokenStdin. */
   input?: Readable;
   output: Writable;
   /** PATH for the claude and codex lookup, as in runDoctor. */
   path?: string;
   /** Opens the forge of a project, for the token user lookup. Default: `forge` when it is a function, else the real forge. */
   openForge?: (project: Project) => Promise<Forge>;
-  /** The secret provider for the forge token. Default: the provider of the config. */
+  /**
+   * The secret provider for the forge token and doctor. Default: the provider of the config.
+   * Every caller gets the token, label and doctor steps unless it sets `writeOnly`.
+   */
   secrets?: (config: Config) => SecretProvider;
 }
 
@@ -71,6 +83,10 @@ export interface SetupResult {
   /** True when setup wrote the config file. */
   written: boolean;
 }
+
+/** Fixed colour (hex, no "#") and description of the trigger label that setup creates. */
+export const LABEL_COLOR = "0e8a16";
+export const LABEL_DESCRIPTION = "codeplant: start work on this ticket";
 
 export const DRIVERS = ["claude-code", "codex", "acp"] as const;
 const FORGES = ["github", "gitlab"] as const;
@@ -328,6 +344,75 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     return { exitCode: 1, written: false };
   };
 
+  /** All remaining lines of the input, joined with newlines, as `codeplant secrets set` reads stdin. */
+  const readAll = async (): Promise<string> => {
+    if (!lines) {
+      if (!opts.input) return "";
+      rl = createInterface({ input: opts.input, terminal: false });
+      lines = rl[Symbol.asyncIterator]();
+    }
+    let value = "";
+    for (let next = await lines.next(); !next.done; next = await lines.next()) value += (value ? "\n" : "") + next.value;
+    return value;
+  };
+
+  const storeToken = async (project: Project, config: Config): Promise<void> => {
+    const setCommand = `codeplant secrets set --project ${project.id} ${project.token_secret}`;
+    const sources = project.forge === "gitlab" ? "the GITLAB_TOKEN environment variable" : "gh auth login, or the GITHUB_TOKEN or GH_TOKEN environment variable";
+    let provider: SecretProvider;
+    try {
+      provider = (opts.secrets ?? secretProvider)(config);
+    } catch (e) {
+      say(`cannot open the secrets: ${(e as Error).message}. Setup stored no forge token.`);
+      return;
+    }
+    if (!provider.set) {
+      say("setup stored no forge token: the secret provider cannot store values.");
+      say("To store the token, set a master key that you keep safe, use secrets.provider: file, and pipe the token into the secrets command:");
+      say("  export CODEPLANT_MASTER_KEY=<your master key>");
+      say(`  ${setCommand}`);
+      say(`Other token sources: ${sources}.`);
+      return;
+    }
+    let token: string;
+    if (opts.tokenStdin) token = (await readAll()).trim();
+    else if (opts.yes) {
+      say(`setup stored no forge token. Pass --token-stdin, or run: ${setCommand}`);
+      return;
+    } else token = (await readLine("forge token (Enter to skip): ")) ?? "";
+    if (!token) {
+      say(`setup stored no forge token. To store it later, run: ${setCommand}`);
+      return;
+    }
+    try {
+      await provider.set(project.id, project.token_secret, token);
+      say(`stored the forge token as ${project.id}/${project.token_secret}`);
+    } catch (e) {
+      say(`cannot store the forge token: ${(e as Error).message}`);
+    }
+  };
+
+  const createTriggerLabel = async (project: Project): Promise<void> => {
+    const label = project.trigger_label;
+    try {
+      const forge = await openForge(project);
+      if (await forge.labelExists(label)) {
+        say(`the label "${label}" exists in ${project.repo}`);
+        return;
+      }
+      await forge.createLabel(label, { color: LABEL_COLOR, description: LABEL_DESCRIPTION });
+      say(`created the label "${label}" in ${project.repo}`);
+    } catch (e) {
+      say(`cannot create label "${label}" in ${project.repo}: ${(e as Error).message}`);
+    }
+  };
+
+  const doctorForge: ForgeOpener | undefined = opts.openForge
+    ? (project) => opts.openForge!(project)
+    : typeof opts.forge === "function"
+      ? opts.forge
+      : undefined;
+
   try {
     const configPath = opts.configPath;
     const oldText = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
@@ -395,7 +480,23 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       const project = localPath ? projectFor(localPath) : null;
       if (!project) break;
       if (!existsSync(project.local_path)) {
-        say(`${localPath} does not exist. Clone ${repo} there before you run codeplant.`);
+        const url = opts.cloneUrl ?? cloneUrl(project);
+        let clone: boolean;
+        if (opts.yes) {
+          clone = opts.clone === true;
+          if (!clone) say(`${localPath} does not exist. Pass --clone to clone ${url} there, or clone ${repo} there before you run codeplant.`);
+        } else {
+          const answer = ((await readLine(`clone ${url} to ${localPath}? [Y/n]: `)) ?? "").toLowerCase();
+          clone = answer === "" || answer === "y" || answer === "yes";
+          if (!clone) say(`${localPath} does not exist. Clone ${repo} there before you run codeplant.`);
+        }
+        // After a clone, doctor checks the clone; setup does not check it again.
+        if (clone) {
+          mkdirSync(dirname(project.local_path), { recursive: true });
+          say(`cloning ${url} to ${localPath}`);
+          const r = await exec("git", ["clone", "--", url, project.local_path], { cwd: dirname(project.local_path) });
+          if (r.code !== 0) return fail(`git clone failed: ${(r.stderr || r.stdout).trim()}\nSetup wrote nothing.`);
+        }
         break;
       }
       const clone = await checkClone(project);
@@ -479,25 +580,43 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     } catch (e) {
       return fail(`${(e as Error).message}\nSetup wrote nothing.`);
     }
+    let written = false;
     if (newText === oldText) {
       say(`${configPath} already has these values; nothing to write.`);
-      return { exitCode: 0, written: false };
-    }
-    say(`changes to ${configPath}:`);
-    for (const line of lineDiff(oldText ?? "", newText)) if (!line.startsWith("  ")) say(line);
-    if (!opts.yes) {
-      const answer = ((await readLine(`write ${configPath}? [y/N]: `)) ?? "").toLowerCase();
-      if (answer !== "y" && answer !== "yes") {
-        say("setup wrote nothing.");
-        return { exitCode: 0, written: false };
+    } else {
+      say(`changes to ${configPath}:`);
+      for (const line of lineDiff(oldText ?? "", newText)) if (!line.startsWith("  ")) say(line);
+      if (!opts.yes) {
+        const answer = ((await readLine(`write ${configPath}? [y/N]: `)) ?? "").toLowerCase();
+        if (answer !== "y" && answer !== "yes") {
+          say("setup wrote nothing.");
+          return { exitCode: 0, written: false };
+        }
       }
+      mkdirSync(dirname(configPath), { recursive: true });
+      if (oldText !== null) copyFileSync(configPath, `${configPath}.bak`);
+      writeFileSync(configPath, newText);
+      written = true;
+      say(`wrote ${configPath}${oldText !== null ? ` (the old file is in ${configPath}.bak)` : ""}`);
     }
-    mkdirSync(dirname(configPath), { recursive: true });
-    if (oldText !== null) copyFileSync(configPath, `${configPath}.bak`);
-    writeFileSync(configPath, newText);
-    say(`wrote ${configPath}${oldText !== null ? ` (the old file is in ${configPath}.bak)` : ""}`);
-    // Sibling change requests add the clone, token, label and doctor steps here (D6).
-    return { exitCode: 0, written: true };
+
+    // 8. Store the token, create the trigger label and run doctor (D6).
+    if (opts.writeOnly) return { exitCode: 0, written };
+    const config = loadConfig(configPath);
+    const saved = config.projects.find((p) => p.id === id);
+    if (saved) {
+      await storeToken(saved, config);
+      await createTriggerLabel(saved);
+    }
+    const report = await runDoctor({
+      configPath,
+      offline: opts.offline,
+      path: opts.path,
+      secrets: opts.secrets,
+      forge: doctorForge,
+      print: say,
+    });
+    return { exitCode: report.exitCode, written };
   } catch (e) {
     if (e instanceof Abort) return fail(e.message);
     throw e;
