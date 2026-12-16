@@ -233,6 +233,7 @@ The core is stack-agnostic. Each repo declares `.codeplant/recipe.yml`: image, i
   - per-repo locks only for shared targets (previews, shared staging DB)
   - repair loops and `/fix` runs go ahead of new intakes
   - **budget-aware admission:** a job that would exceed its project's spend ceiling waits in the queue with the reason shown
+  - **usage-limit holds:** when Claude Code stops at its account's usage limit, codeplant does not escalate the job. It holds the job until the reset time plus 2 minutes, or for 15 minutes when the message has no readable reset time. The job stores the hold end time, so the hold survives a restart. While the hold is active, the scheduler starts no station run that uses the same driver, in any project. Each held job gets the note "held: usage limit, resumes at HH:MM" and the queued reason `usage_limit`. A hold is not a station attempt. After a job is held for more than 24 hours in total, a new usage limit escalates it with the agent's last message.
 - A **stalled-job watchdog** handles jobs stuck past a timeout and orphaned containers.
 
 ### 4.8 Configuration ([ADR-0013](adr/0013-split-config.md))

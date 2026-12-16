@@ -8,6 +8,7 @@ import { ClaudeCodeDriver } from "../src/drivers/claude-code.js";
 import { buildArgs as codexArgs, CodexDriver, parseEvents, READ_ONLY_PROFILE } from "../src/drivers/codex.js";
 import { createDriver } from "../src/drivers/registry.js";
 import type { AgentRunRequest } from "../src/drivers/types.js";
+import { parseUsageLimit } from "../src/drivers/usage-limit.js";
 import { HostRunner, HostSandbox } from "../src/sandbox/host.js";
 import type { CommandRunner, RunOptions } from "../src/sandbox/types.js";
 import type { ExecResult } from "../src/util/exec.js";
@@ -95,6 +96,55 @@ describe("drivers: claude-code errors", () => {
     expect(res.error).toBe("Failed to authenticate: run claude auth login");
     const ok = await new ClaudeCodeDriver().run({ station: "grill", workspace: ws, readOnly: true, timeoutMs: 1000, logPath: join(ws, "l.log"), runner: new FakeRunner("{}") });
     expect(ok.error).toBeUndefined();
+  });
+});
+
+describe("drivers: usage limit", () => {
+  const LIMIT = "You've hit your 5-hour limit · resets 2:10pm (Europe/Warsaw)";
+  const at = (iso: string) => new Date(iso);
+  const run = async (result: string, now: string) => {
+    const ws = workspace();
+    const stdout = JSON.stringify({ is_error: true, total_cost_usd: 0, result });
+    return new ClaudeCodeDriver({ now: () => at(now) }).run({ station: "grill", workspace: ws, readOnly: true, timeoutMs: 1000, logPath: join(ws, "l.log"), runner: new FakeRunner(stdout) });
+  };
+
+  it("AC-1 parseUsageLimit reads 2:10pm Europe/Warsaw as 2026-07-01T12:10:00Z at 10:00Z", () => {
+    expect(parseUsageLimit(LIMIT, at("2026-07-01T10:00:00Z"))).toEqual({ message: LIMIT, resetAt: "2026-07-01T12:10:00.000Z" });
+  });
+
+  it("AC-2 a reset clock time already past moves to the next day (2026-07-02T12:10:00Z)", () => {
+    expect(parseUsageLimit(LIMIT, at("2026-07-01T13:00:00Z"))?.resetAt).toBe("2026-07-02T12:10:00.000Z");
+  });
+
+  it("AC-3 a usage-limit message with no readable reset time has no resetAt", () => {
+    expect(parseUsageLimit("You've hit your 5-hour limit", at("2026-07-01T10:00:00Z"))).toEqual({ message: "You've hit your 5-hour limit" });
+    expect(parseUsageLimit("You've hit your limit · resets 2:10pm (Not/AZone)", at("2026-07-01T10:00:00Z"))?.resetAt).toBeUndefined();
+  });
+
+  it("AC-4 Invalid API key is not a usage limit", () => {
+    expect(parseUsageLimit("Invalid API key · Please run /login", at("2026-07-01T10:00:00Z"))).toBeUndefined();
+    expect(parseUsageLimit("Failed to authenticate: run claude auth login", at("2026-07-01T10:00:00Z"))).toBeUndefined();
+  });
+
+  it("AC-1 the claude-code driver sets usageLimit with resetAt 2026-07-01T12:10:00Z and the agent message", async () => {
+    const res = await run(LIMIT, "2026-07-01T10:00:00Z");
+    expect(res.usageLimit).toEqual({ message: LIMIT, resetAt: "2026-07-01T12:10:00.000Z" });
+    expect(res.error).toBe(LIMIT);
+  });
+
+  it("AC-2 the claude-code driver sets resetAt 2026-07-02T12:10:00Z at 13:00Z", async () => {
+    expect((await run(LIMIT, "2026-07-01T13:00:00Z")).usageLimit?.resetAt).toBe("2026-07-02T12:10:00.000Z");
+  });
+
+  it("AC-3 the claude-code driver sets usageLimit without resetAt", async () => {
+    const res = await run("You've hit your 5-hour limit", "2026-07-01T10:00:00Z");
+    expect(res.usageLimit).toEqual({ message: "You've hit your 5-hour limit" });
+  });
+
+  it("AC-4 the claude-code driver sets error and no usageLimit for Invalid API key", async () => {
+    const res = await run("Invalid API key · Please run /login", "2026-07-01T10:00:00Z");
+    expect(res.error).toBe("Invalid API key · Please run /login");
+    expect(res.usageLimit).toBeUndefined();
   });
 });
 

@@ -3,10 +3,10 @@ import { isOn } from "../flags.js";
 import { renderNotice } from "../render.js";
 import { type HeartbeatJob, type Job, type JobState, type QueuedReason, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
 import { cleanupJob } from "./cleanup.js";
-import { AgentFailedError, Ctx, type EngineDeps } from "./ctx.js";
+import { AgentFailedError, Ctx, type EngineDeps, USAGE_LIMIT_MAX_HELD_MS, UsageLimitError, usageLimitHoldUntil, usageLimitNote } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
-import { STATIONS } from "./stations.js";
+import { nextAgentKey, STATIONS } from "./stations.js";
 import { sweep } from "./sweep.js";
 import { syncTicketStatus } from "./ticket-status.js";
 
@@ -24,6 +24,7 @@ const STAGE_PRIORITY: Partial<Record<JobState, number>> = {
 };
 
 const HELD_QUEUE = "held: review queue full";
+const HELD_USAGE_LIMIT = "held: usage limit";
 
 /** Readable texts for the `held` event (flag `factory_activity`); `dependency` names the job. */
 const REASON_TEXT: Record<Exclude<QueuedReason, "dependency">, string> = {
@@ -31,6 +32,7 @@ const REASON_TEXT: Record<Exclude<QueuedReason, "dependency">, string> = {
   project_limit: "project concurrency limit",
   budget: "monthly budget reached",
   review_queue: "review queue full",
+  usage_limit: "the agent's usage limit is reached",
 };
 
 /** The sweep of orphan files runs on the first tick and then once an hour (ticket #25). */
@@ -182,6 +184,15 @@ export class Engine {
     }
     let global = this.running.size;
     const picked: Job[] = [];
+    // Usage-limit holds, by driver name, from the stored jobs: they pause every run with that driver.
+    const now = new Date().toISOString();
+    const holds = new Map<string, string>();
+    for (const j of all) {
+      const until = j.usage_limit_until;
+      if (!until || until <= now) continue;
+      const driver = this.driverName(j);
+      if (driver && (holds.get(driver) ?? "") < until) holds.set(driver, until);
+    }
     // Review-queue cap: change requests waiting for humans, plus work already past its first
     // Implement run, count against the cap; new implementation work waits.
     const inFlight = new Map<string, number>();
@@ -189,13 +200,28 @@ export class Engine {
       const past = ["in_review", "shipping", "reviewing", "verifying"].includes(j.state) || (j.state === "implementing" && j.implement_runs > 0);
       if (past) inFlight.set(j.project_id, (inFlight.get(j.project_id) ?? 0) + 1);
     }
-    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global);
-    for (const job of candidates) {
+    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds);
+    for (let job of candidates) {
       if (global >= config.max_concurrent_jobs) break;
       const project = this.ctx.project(job);
       const n = perProject.get(project.id) ?? 0;
       if (n >= project.limits.max_concurrent) continue;
       if (!(await this.withinBudget(project, job))) continue;
+      if (holds.size) {
+        const driver = this.driverName(job);
+        const until = driver ? holds.get(driver) : undefined;
+        if (until) {
+          const note = usageLimitNote(until);
+          if (job.note !== note) {
+            await store.updateJob(job.id, { note, ...(isOn("factory_activity") ? { queued_reason: "usage_limit" as const } : {}) });
+          }
+          continue;
+        }
+      }
+      if (job.note?.startsWith(HELD_USAGE_LIMIT) || job.usage_limit_until) {
+        const clear = job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null, ...(isOn("factory_activity") ? { queued_reason: null } : {}) } : {};
+        job = await store.updateJob(job.id, { usage_limit_until: null, ...clear });
+      }
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
         if (busy >= project.limits.review_queue_cap) {
@@ -215,11 +241,17 @@ export class Engine {
     return picked;
   }
 
+  /** The name of the driver for the job's next station run, or null when it runs no agent. */
+  private driverName(job: Job): string | null {
+    const key = nextAgentKey(this.ctx, job);
+    return key ? this.deps.driver(this.ctx.project(job), key).name : null;
+  }
+
   /**
    * The scheduler pass with `factory_activity` on (D4). Each skipped candidate gets the first
    * reason that blocks it, in this order: dependency, global_limit, project_limit, budget,
-   * review_queue. After the global limit is hit, no more jobs start, but every remaining
-   * candidate still gets a reason. No held text goes to `note`.
+   * usage_limit, review_queue. After the global limit is hit, no more jobs start, but every remaining
+   * candidate still gets a reason. Only a usage-limit hold writes `note`, which names the reset time.
    */
   private async pickWithReasons(
     candidates: Job[],
@@ -227,10 +259,11 @@ export class Engine {
     perProject: Map<string, number>,
     inFlight: Map<string, number>,
     global: number,
+    holds: ReadonlyMap<string, string>,
   ): Promise<Job[]> {
     const { config, store } = this.deps;
     const picked: Job[] = [];
-    for (const job of candidates) {
+    for (let job of candidates) {
       const dep = job.depends_on.find((d) => byId.get(d)?.state !== "merged");
       if (dep !== undefined) {
         await this.setQueuedReason(job, "dependency", { text: `waiting for ${dep} to merge`, depends_on: dep });
@@ -250,6 +283,17 @@ export class Engine {
       if (over) {
         await this.setQueuedReason(job, "budget", over);
         continue;
+      }
+      const driver = holds.size ? this.driverName(job) : null;
+      const until = driver ? holds.get(driver) : undefined;
+      if (until) {
+        const note = usageLimitNote(until);
+        if (job.note !== note) job = await store.updateJob(job.id, { note });
+        await this.setQueuedReason(job, "usage_limit", { until });
+        continue;
+      }
+      if (job.note?.startsWith(HELD_USAGE_LIMIT) || job.usage_limit_until) {
+        job = await store.updateJob(job.id, { usage_limit_until: null, ...(job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null } : {}) });
       }
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
@@ -329,6 +373,7 @@ export class Engine {
     try {
       return await fn();
     } catch (e) {
+      if (e instanceof UsageLimitError) return this.usageLimit(job, e);
       const message = (e as Error).message;
       this.log(`[${job.id}] ${job.state} failed: ${message}`);
       await this.ctx.event(job, "error", { state: job.state, message });
@@ -343,6 +388,22 @@ export class Engine {
         this.log(`[${job.id}] could not escalate: ${(e2 as Error).message}`);
         return false;
       }
+    }
+  }
+
+  /** Hold the job until the usage limit resets; when the holds would pass 24 hours in total, escalate. */
+  private async usageLimit(job: Job, e: UsageLimitError): Promise<boolean> {
+    try {
+      const fresh = await this.ctx.reload(job);
+      const now = new Date();
+      const length = Math.max(0, usageLimitHoldUntil(e.resetAt, now).getTime() - now.getTime());
+      if ((fresh.usage_limit_held_ms ?? 0) + length <= USAGE_LIMIT_MAX_HELD_MS) return await this.ctx.holdForUsageLimit(fresh, e, now);
+      await this.ctx.event(job, "error", { state: job.state, message: e.message });
+      const reason = `The ${e.station} agent hit its usage limit again, and another hold would keep this job waiting for more than 24 hours in total. Check the agent's account, then comment /retry.`;
+      return await this.ctx.escalate(fresh, reason, [e.agentMessage], job.state);
+    } catch (e2) {
+      this.log(`[${job.id}] could not hold for the usage limit: ${(e2 as Error).message}`);
+      return false;
     }
   }
 
