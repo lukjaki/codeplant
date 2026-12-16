@@ -352,6 +352,9 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
  * `flag.default-off`: the change's code with the base branch's tests (test files the change added
  * are removed, test files it edited are restored). Those tests know nothing of the flag, so they
  * run with it off; if they still pass, users see no difference until someone turns it on.
+ * An edited test file whose base version already names the flag comes from an earlier change
+ * request of the same feature and turns the flag on itself: it keeps the change's version, since
+ * this change may change the flagged behaviour it tests.
  */
 async function darkCheck(input: FullVerifyInput, recipe: Recipe, changes: { status: string; path: string }[], run: ShellRun, timeout: number): Promise<VerifyCheck> {
   const id = "flag.default-off";
@@ -360,15 +363,27 @@ async function darkCheck(input: FullVerifyInput, recipe: Recipe, changes: { stat
   await cleanWorktree(input.repo, dir, input.headSha);
   try {
     const tests = changes.filter((c) => TEST_FILE.test(c.path));
+    let added = 0;
+    let edited = 0;
+    let kept = 0;
     for (const t of tests) {
-      if (t.status === "A") rmSync(join(dir, t.path), { force: true });
-      else await git(dir, "checkout", "--quiet", input.baseSha, "--", t.path);
+      if (t.status === "A") {
+        rmSync(join(dir, t.path), { force: true });
+        added++;
+      } else if (t.status !== "D" && (await git(dir, "show", `${input.baseSha}:${t.path}`)).includes(input.darkFlag!)) {
+        kept++;
+      } else {
+        await git(dir, "checkout", "--quiet", input.baseSha, "--", t.path);
+        edited++;
+      }
     }
     if (recipe.commands.install) await run(recipe.commands.install, dir, timeout, "egress");
     const r = await run(command, dir, timeout);
-    const added = tests.filter((t) => t.status === "A").length;
-    const edited = tests.length - added;
-    const parts = [added ? `${added} new test file(s) left out` : "", edited ? `${edited} edited test file(s) set back` : ""].filter(Boolean);
+    const parts = [
+      added ? `${added} new test file(s) left out` : "",
+      edited ? `${edited} edited test file(s) set back` : "",
+      kept ? `${kept} edited test file(s) that turn \`${input.darkFlag}\` on kept` : "",
+    ].filter(Boolean);
     const restored = parts.length ? ` (${parts.join(", ")})` : "";
     return r.code === 0 && !r.timedOut
       ? { id, result: "pass", summary: `the base branch's tests pass with \`${input.darkFlag}\` off${restored}`, command }

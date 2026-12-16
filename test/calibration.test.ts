@@ -273,13 +273,13 @@ describe("gate calibration: feature flags", () => {
     base = await git(local, "rev-parse", "HEAD");
   });
 
-  async function verify(files: Record<string, string>, opts: { darkFlag?: string; regressionOnly?: boolean; flagRemoval?: boolean }) {
-    await git(local, "checkout", "--quiet", "--force", "-B", `flag-${Math.random().toString(36).slice(2)}`, base);
+  async function verify(files: Record<string, string>, opts: { darkFlag?: string; regressionOnly?: boolean; flagRemoval?: boolean }, from = base) {
+    await git(local, "checkout", "--quiet", "--force", "-B", `flag-${Math.random().toString(36).slice(2)}`, from);
     writeFiles(local, { ...GOOD, ...files });
     await git(local, "add", "-A");
     await git(local, ...ID, "commit", "--quiet", "-m", "change");
     const head = await git(local, "rev-parse", "HEAD");
-    return runFullVerify({ repo: local, baseSha: base, headSha: head, spec, plan, implement, acIds: ["AC-1"], scratch: join(root, "scratch"), ...opts });
+    return runFullVerify({ repo: local, baseSha: from, headSha: head, spec, plan, implement, acIds: ["AC-1"], scratch: join(root, "scratch"), ...opts });
   }
 
   it("passes a change that leaves existing behaviour alone with the flag off (control)", async () => {
@@ -305,6 +305,30 @@ describe("gate calibration: feature flags", () => {
     expect(dark?.result, JSON.stringify(r.checks, null, 1)).toBe("fail");
     expect(dark?.summary).toContain("1 new test file(s) left out, 1 edited test file(s) set back");
     expect(r.result).toBe("fail");
+  });
+
+  it("keeps an earlier part's tests that turn the same flag on at the change's version", async () => {
+    // An earlier change request of the feature merged `square` behind the flag, with a test that turns it on.
+    await git(local, "checkout", "--quiet", "--force", "-B", "flag-earlier-part", base);
+    writeFiles(local, {
+      "src/square.mjs": "export function square(a) {\n  return a * a;\n}\n",
+      "test/square.test.mjs": 'import { square } from "../src/square.mjs";\n// turns the multiply flag on\nif (square(3) !== 9) throw new Error("square is broken");\n',
+    });
+    await git(local, "add", "-A");
+    await git(local, ...ID, "commit", "--quiet", "-m", "earlier part");
+    const earlier = await git(local, "rev-parse", "HEAD");
+    // This part changes the flagged behaviour and the earlier part's test with it.
+    const r = await verify(
+      {
+        "src/square.mjs": "export function square(a) {\n  return { value: a * a };\n}\n",
+        "test/square.test.mjs": 'import { square } from "../src/square.mjs";\n// turns the multiply flag on\nif (square(3).value !== 9) throw new Error("square is broken");\n',
+      },
+      { darkFlag: "multiply" },
+      earlier,
+    );
+    const dark = r.checks.find((c) => c.id === "flag.default-off");
+    expect(dark?.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    expect(dark?.summary).toContain("1 edited test file(s) that turn `multiply` on kept");
   });
 
   it("skips base-fails when removing a released flag (the tests already passed before)", async () => {
