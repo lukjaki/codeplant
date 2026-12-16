@@ -1,8 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createController, type ControllerOptions } from "../desktop/src/controller.js";
 import type { Notice } from "../desktop/src/notify.js";
 import type { TrayView, WindowName } from "../desktop/src/ports.js";
-import { setFlag } from "../src/flags.js";
 import { FakeClock, FakeFs, FakeHttp, FakeShell, FakeSpawner } from "./desktop-fakes.js";
 
 const CONFIG = "/Users/me/.codeplant/config.yml";
@@ -50,8 +49,6 @@ function setup(config: string | null = "server:\n  host: 127.0.0.2\n  port: 8123
 const job = (id: string, state: string) => ({ id, project_id: "acme", ticket_number: 7, state });
 
 describe("desktop controller", () => {
-  beforeEach(() => setFlag("desktop_app", true));
-
   it("AC-18 Open dashboard opens the dashboard window at the configured host and port", async () => {
     const t = setup();
     await t.controller.init();
@@ -160,10 +157,5 @@ describe("desktop controller", () => {
     await external.controller.action("quit");
     expect(external.spawner.spawned).toEqual([]);
     expect(external.spawner.signals).toEqual([]);
-  });
-
-  it("the controller throws while desktop_app is off", () => {
-    setFlag("desktop_app", false);
-    expect(() => setup()).toThrow(/desktop_app/);
   });
 });

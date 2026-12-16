@@ -1,4 +1,3 @@
-import { requireDesktopApp } from "./flag.js";
 import type { Fs, Shell } from "./ports.js";
 
 export interface FoundCli {
@@ -35,7 +34,6 @@ export interface ResolveCliOptions {
  * shell for the user's PATH once, and uses it both to search and to run the factory.
  */
 export async function resolveCli(opts: ResolveCliOptions): Promise<CliResult> {
-  requireDesktopApp();
   const envPath = await loginShellPath(opts.shell, opts.shellPath);
   if (opts.cliPath && (await opts.fs.isExecutable(opts.cliPath))) return { kind: "found", path: opts.cliPath, envPath };
   for (const dir of envPath.split(":")) {

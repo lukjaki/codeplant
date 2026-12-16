@@ -1,10 +1,9 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FoundCli } from "../desktop/src/cli.js";
 import { createFirstRun } from "../desktop/src/firstrun.js";
-import { setFlag } from "../src/flags.js";
 import { FakeFs, FakeShell, nodeFs } from "./desktop-fakes.js";
 
 const CLI: FoundCli = { kind: "found", path: "/usr/local/bin/codeplant", envPath: "/usr/bin" };
@@ -22,8 +21,6 @@ function shell() {
 }
 
 describe("desktop first run", () => {
-  beforeEach(() => setFlag("desktop_app", true));
-
   it("AC-16 reports a first run when the config file is missing", async () => {
     const firstRun = createFirstRun({ fs: new FakeFs(), shell: shell(), configFile: CONFIG });
     expect(await firstRun.isFirstRun()).toBe(true);
@@ -100,10 +97,5 @@ describe("desktop first run", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  });
-
-  it("the module throws while desktop_app is off", async () => {
-    setFlag("desktop_app", false);
-    expect(() => createFirstRun({ fs: new FakeFs(), shell: shell(), configFile: CONFIG })).toThrow(/desktop_app/);
   });
 });

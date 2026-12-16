@@ -1,5 +1,4 @@
 import type { FoundCli } from "./cli.js";
-import { requireDesktopApp } from "./flag.js";
 import type { Fs, Shell } from "./ports.js";
 
 export interface FirstRunOptions {
@@ -31,16 +30,13 @@ export interface FirstRun {
 }
 
 export function createFirstRun(opts: FirstRunOptions): FirstRun {
-  requireDesktopApp();
   const { fs, shell, configFile } = opts;
   return {
     async isFirstRun() {
-      requireDesktopApp();
       return !(await fs.exists(configFile));
     },
 
     async accept(given) {
-      requireDesktopApp();
       const cli = given?.kind === "found" ? given : opts.cli ?? given;
       if (await fs.exists(configFile)) return { written: false, doctor: "" };
       if (!cli?.path) throw new Error("codeplant config example failed: the codeplant CLI was not found");

@@ -1,6 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { applyJobUpdate, fetchJobs, isActive, isWaiting, type JobInfo, waitingCount } from "../desktop/src/jobs.js";
-import { setFlag } from "../src/flags.js";
 import { FakeHttp } from "./desktop-fakes.js";
 
 const ADDRESS = { host: "127.0.0.1", port: 7420 };
@@ -18,8 +17,6 @@ const JOBS: JobInfo[] = [
 ];
 
 describe("desktop jobs", () => {
-  beforeEach(() => setFlag("desktop_app", true));
-
   it("AC-7 counts jobs whose state starts with awaiting_ over several projects", () => {
     expect(waitingCount(JOBS)).toBe(3);
     expect(waitingCount([])).toBe(0);
@@ -65,14 +62,5 @@ describe("desktop jobs", () => {
     expect(isActive("in_review")).toBe(false);
     expect(isActive("merged")).toBe(false);
     expect(isActive("abandoned")).toBe(false);
-  });
-
-  it("the jobs functions throw while desktop_app is off", async () => {
-    setFlag("desktop_app", false);
-    expect(() => waitingCount(JOBS)).toThrow(/desktop_app/);
-    expect(() => isWaiting("awaiting_reply")).toThrow(/desktop_app/);
-    expect(() => isActive("implementing")).toThrow(/desktop_app/);
-    expect(() => applyJobUpdate(JOBS, {})).toThrow(/desktop_app/);
-    await expect(fetchJobs(new FakeHttp(), ADDRESS)).rejects.toThrow(/desktop_app/);
   });
 });

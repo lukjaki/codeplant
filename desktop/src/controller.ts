@@ -2,7 +2,6 @@ import { readServerAddress, type ServerAddress, serverUrl } from "./address.js";
 import { onAppOpen } from "./app.js";
 import { type CliResult, resolveCli } from "./cli.js";
 import { createFirstRun, type FirstRun, type FirstRunResult } from "./firstrun.js";
-import { requireDesktopApp } from "./flag.js";
 import { fetchJobs, type JobInfo } from "./jobs.js";
 import { menuState } from "./menu.js";
 import { createNotificationRule, type NotificationRule } from "./notify.js";
@@ -49,7 +48,6 @@ export interface Controller {
 
 /** Connects the logic modules to the tray, the windows and the notifier. It holds no Tauri code. */
 export function createController(opts: ControllerOptions): Controller {
-  requireDesktopApp();
   const { shell, spawner, http, fs, clock, tray, windows, notifier, configFile, settingsFile } = opts;
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let cli: CliResult = { kind: "not-found", envPath: "", instructions: "" };
@@ -101,7 +99,6 @@ export function createController(opts: ControllerOptions): Controller {
     },
 
     async init() {
-      requireDesktopApp();
       settings = await loadSettings(fs, settingsFile);
       await findCli();
       await readConfig();
@@ -111,7 +108,6 @@ export function createController(opts: ControllerOptions): Controller {
     },
 
     async poll() {
-      requireDesktopApp();
       const state = await supervisor.poll();
       if (state === "running-owned" || state === "running-external") {
         try {
@@ -136,7 +132,6 @@ export function createController(opts: ControllerOptions): Controller {
     },
 
     async action(action) {
-      requireDesktopApp();
       switch (action) {
         case "start":
           if (cli.kind === "found" && configExists) {
@@ -165,12 +160,10 @@ export function createController(opts: ControllerOptions): Controller {
     },
 
     notificationClicked() {
-      requireDesktopApp();
       openDashboard();
     },
 
     async acceptFirstRun() {
-      requireDesktopApp();
       if (cli.kind !== "found") throw new Error(cli.instructions || "codeplant CLI not found");
       const result = await firstRun.accept(cli);
       await readConfig();
@@ -179,7 +172,6 @@ export function createController(opts: ControllerOptions): Controller {
     },
 
     async reloadSettings() {
-      requireDesktopApp();
       const cliPath = settings.cliPath;
       settings = await loadSettings(fs, settingsFile);
       if (settings.cliPath !== cliPath) await findCli();

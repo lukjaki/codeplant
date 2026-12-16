@@ -3,14 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "../desktop/src/settings.js";
-import { setFlag } from "../src/flags.js";
 import { nodeFs } from "./desktop-fakes.js";
 
 describe("desktop settings", () => {
   let dir: string;
   let file: string;
   beforeEach(() => {
-    setFlag("desktop_app", true);
     dir = mkdtempSync(join(tmpdir(), "cp-desktop-settings-"));
     file = join(dir, "Application Support", "dev.codeplant.desktop", "settings.json");
   });
@@ -61,11 +59,5 @@ describe("desktop settings", () => {
     await saveSettings(nodeFs, file, custom);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(custom);
     expect(await loadSettings(nodeFs, file)).toEqual(custom);
-  });
-
-  it("loadSettings throws while desktop_app is off", async () => {
-    setFlag("desktop_app", false);
-    await expect(loadSettings(nodeFs, file)).rejects.toThrow(/desktop_app/);
-    await expect(saveSettings(nodeFs, file, DEFAULT_SETTINGS)).rejects.toThrow(/desktop_app/);
   });
 });

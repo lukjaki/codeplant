@@ -1,10 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { FoundCli } from "../desktop/src/cli.js";
 import type { JobInfo } from "../desktop/src/jobs.js";
 import { DEFAULT_SETTINGS, type Settings } from "../desktop/src/settings.js";
 import { createSupervisor } from "../desktop/src/supervisor.js";
 import { createUpdateWatcher } from "../desktop/src/update.js";
-import { setFlag } from "../src/flags.js";
 import { FakeClock, FakeHttp, FakeShell, FakeSpawner } from "./desktop-fakes.js";
 
 const CLI: FoundCli = { kind: "found", path: "/opt/homebrew/bin/codeplant", envPath: "/usr/bin:/opt/homebrew/bin" };
@@ -50,8 +49,6 @@ async function setup(opts: { owned?: boolean; settings?: Partial<Settings> } = {
 }
 
 describe("desktop update watcher", () => {
-  beforeEach(() => setFlag("desktop_app", true));
-
   it("AC-14 shows restart-pending and does not restart while a job is active", async () => {
     const { watcher, setVersion, spawner, supervisor } = await setup();
     expect(await watcher.check(CLI)).toBe("idle");
@@ -146,11 +143,5 @@ describe("desktop update watcher", () => {
     expect(watcher.due()).toBe(false);
     clock.time += 30 * 60 * 1000;
     expect(watcher.due()).toBe(true);
-  });
-
-  it("createUpdateWatcher throws while desktop_app is off", async () => {
-    const { shell, supervisor, clock } = await setup();
-    setFlag("desktop_app", false);
-    expect(() => createUpdateWatcher({ shell, clock, supervisor, settings: () => DEFAULT_SETTINGS })).toThrow(/desktop_app/);
   });
 });

@@ -1,6 +1,5 @@
 import type { ServerAddress } from "./address.js";
 import type { FoundCli } from "./cli.js";
-import { requireDesktopApp } from "./flag.js";
 import { probe } from "./health.js";
 import type { ChildHandle, Clock, Http, Spawner } from "./ports.js";
 
@@ -51,7 +50,6 @@ interface Owned {
 }
 
 export function createSupervisor(opts: SupervisorOptions): Supervisor {
-  requireDesktopApp();
   const { spawner, http, clock, address } = opts;
   const pollMs = opts.pollMs ?? 5000;
   const startProbeMs = opts.startProbeMs ?? 500;
@@ -74,7 +72,6 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     state: () => state,
 
     async poll() {
-      requireDesktopApp();
       const up = await healthy();
       if (owned) {
         if (state === "starting" || state === "running-owned") state = up ? "running-owned" : "starting";
@@ -85,7 +82,6 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     },
 
     async start(cli) {
-      requireDesktopApp();
       if (owned) return state;
       if (await healthy()) return (state = "running-external");
       state = "starting";
@@ -117,17 +113,14 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     },
 
     async stop() {
-      requireDesktopApp();
       await stopOwned();
     },
 
     async quit() {
-      requireDesktopApp();
       await stopOwned();
     },
 
     async restart(cli) {
-      requireDesktopApp();
       if (!owned) return state;
       await stopOwned();
       // The old server can answer /healthz for a short time after it exits; start() would then see it as external.

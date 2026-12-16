@@ -1,5 +1,4 @@
 import type { CliResult } from "./cli.js";
-import { requireDesktopApp } from "./flag.js";
 import type { Supervisor, SupervisorState } from "./supervisor.js";
 import type { UpdateStatus } from "./update.js";
 
@@ -35,7 +34,6 @@ export interface MenuInput {
 }
 
 export function menuState(input: MenuInput): MenuState {
-  requireDesktopApp();
   const { cli } = input;
   const supervisor = typeof input.supervisor === "string" ? input.supervisor : input.supervisor.state();
   const owned = supervisor === "running-owned";
