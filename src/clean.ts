@@ -16,7 +16,7 @@ export interface CleanOptions {
 }
 
 /**
- * `codeplant clean` (flag `job_cleanup`, ticket #25): one sweep pass outside the factory.
+ * `codeplant clean` (ticket #25): one sweep pass outside the factory.
  * A terminal job that changed state less than limits.stall_minutes ago is skipped, because a
  * human may still look at it. Returns the process exit code.
  */

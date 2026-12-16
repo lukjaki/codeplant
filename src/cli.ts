@@ -192,18 +192,12 @@ program
     process.stdout.write(opts.json ? formatStatusJson(status) : formatStatusText(status));
   });
 
-// Hidden while the flag `job_cleanup` is off; the flag removal lists it in --help and the README.
 program
-  .command("clean", { hidden: true })
+  .command("clean")
   .description("remove worktrees, scratch directories and branches of finished jobs, and orphan directories")
   .option("--dry-run", "print what clean would remove and change nothing")
   .action(async (opts: { dryRun?: boolean }) => {
     const cfg = config();
-    if (!isOn("job_cleanup")) {
-      console.error("error: unknown command 'clean'");
-      process.exitCode = 1;
-      return;
-    }
     const store = await openStore(cfg);
     try {
       process.exitCode = await runClean({

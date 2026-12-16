@@ -43,6 +43,7 @@ Answer the grilling rounds in the issue comments and approve the spec with `/app
 - `jobs [--all] [--json]` (`codeplant jobs --json` prints the job list as a JSON array for scripts), `events <job>`.
 - `ledger [--json]`, `baseline collect --since <date>`, `baseline report`.
 - `init`, `secrets set <name>`, `secrets list`, `config example`.
+- `clean [--dry-run]`: remove the worktrees, scratch directories and branches of finished jobs, and orphan directories. `--dry-run` prints "would remove" lines and changes nothing.
 - `doctor [--offline]`: check the local setup and print the fix for each problem.
 - `-p/--project <id>` selects the project for `init`, `ledger`, `baseline` and `secrets`. The global `-c/--config <path>` selects the config file for every command.
 

@@ -10,7 +10,7 @@ export type Removal = { job_id: string; kind: "worktree" | "scratch"; path: stri
 
 /**
  * Remove a terminal job's worktree, scratch directory and (when no work can be lost) its local
- * branch, then set cleaned_at (flag `job_cleanup`, ticket #25). The job history in jobs/<id> stays.
+ * branch, then set cleaned_at (ticket #25). The job history in jobs/<id> stays.
  *
  * - merged: the branch is deleted, also after a squash merge.
  * - declined, done: the branch is deleted only when it has no commits ahead of base_sha.

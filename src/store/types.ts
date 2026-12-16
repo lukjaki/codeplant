@@ -87,7 +87,7 @@ export interface Job {
   cost_usd: number;
   /** Merge queue: the base+heads combination last checked (avoids re-verifying an unchanged batch). */
   merge_checked: string | null;
-  /** When the cleanup removed the job's worktree, scratch directory and branch (flag `job_cleanup`). */
+  /** When the cleanup removed the job's worktree, scratch directory and branch. */
   cleaned_at?: string | null;
   /** Why the scheduler skipped this runnable job on its last tick; null when it is not held. */
   queued_reason?: QueuedReason | null;

@@ -99,10 +99,8 @@ export class Engine {
       }
     }
     await this.watchdog();
-    if (isOn("job_cleanup")) {
-      await this.cleanup();
-      await this.maybeSweep();
-    }
+    await this.cleanup();
+    await this.maybeSweep();
     if (isOn("factory_activity")) {
       this.lastTickAt = new Date().toISOString();
       await this.afterTick?.();
@@ -110,7 +108,7 @@ export class Engine {
     return progress;
   }
 
-  /** Sweep data_dir on the first tick and then once an hour (flag `job_cleanup`). */
+  /** Sweep data_dir on the first tick and then once an hour. */
   private async maybeSweep(): Promise<void> {
     const now = Date.now();
     if (this.lastSweep !== undefined && now - this.lastSweep < SWEEP_INTERVAL_MS) return;
@@ -127,7 +125,7 @@ export class Engine {
     return [...this.activity.values()].map((r) => ({ ...r }));
   }
 
-  /** Remove the files of terminal jobs that no station uses any more (flag `job_cleanup`). Not progress. */
+  /** Remove the files of terminal jobs that no station uses any more. Not progress. */
   private async cleanup(): Promise<void> {
     for (const job of await this.deps.store.listJobs({ states: [...TERMINAL_STATES] })) {
       if (this.running.has(job.id) || job.cleaned_at) continue;

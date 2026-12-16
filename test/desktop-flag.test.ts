@@ -10,9 +10,9 @@ describe("desktop config flags", () => {
     const fs = new FakeFs();
     expect(await loadConfigFlags(fs, CONFIG)).toBe(false);
 
-    fs.files.set(CONFIG, "flags: [job_cleanup]\n");
+    fs.files.set(CONFIG, "flags: [factory_activity]\n");
     expect(await loadConfigFlags(fs, CONFIG)).toBe(false);
-    expect(isOn("job_cleanup")).toBe(true);
+    expect(isOn("factory_activity")).toBe(true);
 
     fs.files.set(CONFIG, "flags:\n  - desktop_app\n  - no_such_flag\n");
     expect(await loadConfigFlags(fs, CONFIG)).toBe(true);
