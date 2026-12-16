@@ -7,7 +7,7 @@ import { renderNotice } from "../render.js";
 import type { Job, JobPatch, JobState } from "../store/types.js";
 import { resetToRemoteBranch } from "../workspace.js";
 import { applyAttribute } from "./attribution.js";
-import { syncTicketStatus } from "./ticket-status.js";
+import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 import type { Ctx } from "./ctx.js";
 import { splitJob } from "./stations.js";
 
@@ -22,7 +22,7 @@ const FRESH = { station_attempt: 0, note: null } satisfies JobPatch;
 export async function handleTicketComments(ctx: Ctx, job: Job): Promise<boolean> {
   const project = ctx.project(job);
   const forge = ctx.forge(job);
-  const comments = await forge.listComments(job.ticket_number, job.last_comment_id);
+  const comments = await forge.listComments(jobTicket(job), job.last_comment_id);
   if (!comments.length) return false;
   let lastId = job.last_comment_id;
   let next: Transition | null = null;
@@ -68,7 +68,7 @@ export async function handleTicketComments(ctx: Ctx, job: Job): Promise<boolean>
   }
 
   if (next) {
-    if (next.state === "abandoned") await forge.postComment(job.ticket_number, renderNotice("codeplant: job abandoned."));
+    if (next.state === "abandoned") await forge.postComment(jobTicket(job), renderNotice("codeplant: job abandoned."));
     // An approved plan that splits becomes its child jobs now, not one big change.
     if (job.state === "awaiting_plan_approval" && next.state === "implementing") {
       const plan = ctx.storedPlan(job);

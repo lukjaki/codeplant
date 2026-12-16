@@ -24,11 +24,13 @@ import {
 import { validateFile } from "../contract/validate.js";
 import { TEST_FILE } from "../diff.js";
 import type { StationName } from "../drivers/types.js";
+import { isOn } from "../flags.js";
 import { loadRecipe, type Recipe } from "../recipe.js";
 import {
   renderChangeRequestBody,
   renderDecline,
   renderNotice,
+  renderPartTicket,
   renderPlan,
   renderRepro,
   renderRound,
@@ -54,6 +56,7 @@ import {
 } from "../workspace.js";
 import { proposeAttribution } from "./attribution.js";
 import { type Ctx, READ_ONLY_ROLE, sha256 } from "./ctx.js";
+import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 
 const KNOWLEDGE_HINT = "Read .codeplant/knowledge/ (glossary, ADRs, conventions, examples) if it exists, and follow it.";
 
@@ -274,6 +277,7 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
       ? [`Plan ONLY for ${acIds.join(", ")}; other criteria are handled by sibling change requests. Do not propose a split.`]
       : [];
   const flags = flagBrief(job, recipe.recipe, inDir);
+  const parentSplit = await parentSplitRole(ctx, job);
   const splitHint =
     !job.ac_ids && spec.work_type === "feature"
       ? [
@@ -292,6 +296,7 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
       "List every file each step needs, including any under .codeplant/ (recipe, config, knowledge). Agents may never change .codeplant/, so codeplant hands such a plan to a human before anyone implements it.",
       ...scope,
       ...flags.role,
+      ...parentSplit,
       ...splitHint,
     ],
     skill: loadSkill("plan"),
@@ -347,13 +352,31 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
   writeFileSync(join(ctx.jobDir(job), "plan.md"), v.raw);
 
   if (v.value.split.length > 1 && !triggers.length) return splitJob(ctx, job, v.value);
-  const commentId = await forge.postComment(job.ticket_number, renderPlan(v.value, triggers));
+  const commentId = await forge.postComment(jobTicket(job), renderPlan(v.value, triggers));
   await ctx.transition(job, triggers.length ? "awaiting_plan_approval" : "implementing", {
     gate_comment_id: triggers.length ? commentId : job.gate_comment_id,
     station_attempt: 0,
     note: null,
   });
   return true;
+}
+
+/**
+ * Brief lines for a part job (`sub_issues` on): the whole parent split, so the part plans with
+ * the other groups in view. Empty for a top-level job and for a flag-removal job.
+ */
+async function parentSplitRole(ctx: Ctx, job: Job): Promise<string[]> {
+  if (!isOn("sub_issues") || !job.parent_job_id || job.flag_removal) return [];
+  const parent = await ctx.store.getJob(job.parent_job_id);
+  if (!parent) return [];
+  const plan = ctx.storedPlan(parent);
+  if (!plan.split.length) return [];
+  const ids = plan.split.map((_, i) => `${parent.id}-${String.fromCharCode(97 + i)}`);
+  return [
+    `This job is the part \`${job.id}\` of a split of \`${parent.id}\`. The parent split has these groups, in order:`,
+    ...plan.split.map((g, i) => `Group \`${ids[i]}\`: ${g.acs.join(", ")}${g.depends_on.length ? ` (after ${g.depends_on.map((d) => `\`${ids[d]}\``).join(", ")})` : ""}.`),
+    ...(job.feature_flag ? [`Every part ships behind the feature flag \`${job.feature_flag}\`.`] : []),
+  ];
 }
 
 /**
@@ -365,6 +388,10 @@ export async function splitJob(ctx: Ctx, job: Job, plan: Plan): Promise<boolean>
   const groups = plan.split;
   const flag = job.work_type === "feature" ? (plan.flag ?? null) : null;
   const ids = groups.map((_, i) => `${job.id}-${String.fromCharCode(97 + i)}`);
+  if (isOn("sub_issues")) {
+    await splitIntoSubIssues(ctx, job, groups, ids, flag);
+    return finishSplit(ctx, job, groups, ids, flag);
+  }
   for (const [i, g] of groups.entries()) {
     await ctx.store.createJob(job.project_id, job.ticket_number, {
       id: ids[i],
@@ -380,6 +407,49 @@ export async function splitJob(ctx: Ctx, job: Job, plan: Plan): Promise<boolean>
       branch: `${job.branch ?? `codeplant/${job.ticket_number}`}-${String.fromCharCode(97 + i)}`,
     });
   }
+  return finishSplit(ctx, job, groups, ids, flag);
+}
+
+/**
+ * The `sub_issues` split: one forge ticket for each group, linked to the parent as a sub-issue,
+ * then the part job that owns it. A retry skips groups whose part job exists, so it creates no duplicate.
+ */
+async function splitIntoSubIssues(ctx: Ctx, job: Job, groups: Plan["split"], ids: string[], flag: string | null): Promise<void> {
+  const forge = ctx.forge(job);
+  const project = ctx.project(job);
+  const spec = ctx.approvedSpec(job);
+  const parent = await forge.getTicket(job.ticket_number);
+  const parentRef = forge.ticketRef(job.ticket_number);
+  for (const [i, g] of groups.entries()) {
+    const id = ids[i]!;
+    if (await ctx.store.getJob(id)) continue;
+    const letter = String.fromCharCode(97 + i);
+    const criteria = spec.acceptance_criteria.filter((a) => g.acs.includes(a.id));
+    const ticket = await forge.createTicket({
+      title: `${parent.title} (part ${letter})`,
+      body: renderPartTicket(parentRef, id, criteria),
+      labels: [project.trigger_label],
+    });
+    await forge.linkSubIssue(job.ticket_number, ticket.number);
+    const part = await ctx.store.createJob(job.project_id, job.ticket_number, {
+      id,
+      state: "planning",
+      work_type: job.work_type,
+      parent_job_id: job.id,
+      ac_ids: g.acs,
+      feature_flag: flag,
+      depends_on: g.depends_on.map((d) => ids[d]!),
+      spec_hash: job.spec_hash,
+      approved_spec_hash: job.approved_spec_hash,
+      last_comment_id: job.last_comment_id,
+      branch: `${job.branch ?? `codeplant/${job.ticket_number}`}-${letter}`,
+      sub_issue: ticket.number,
+    });
+    await syncTicketStatus(ctx, part, part.state);
+  }
+}
+
+async function finishSplit(ctx: Ctx, job: Job, groups: Plan["split"], ids: string[], flag: string | null): Promise<boolean> {
   await ctx.event(job, "split", { children: ids, ...(flag ? { flag } : {}) });
   await ctx.forge(job).postComment(
     job.ticket_number,

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { loadSkill } from "../src/brief.js";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
+import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { JobStore } from "../src/store/types.js";
 import { git } from "../src/util/exec.js";
@@ -754,7 +755,11 @@ size: { files: 3, est_lines: 10 }
     }
 
     function featureScript(plan = splitPlan()) {
-      return standardScript({
+      return standardScript(featureHandlers(plan));
+    }
+
+    function featureHandlers(plan = splitPlan()) {
+      return {
         grill: (ctx) => ctx.write(".codeplant/out/spec.md", spec(1, twoAcs)),
         plan: (ctx) => {
           if (ctx.brief.includes("removal of the feature flag")) ctx.write(".codeplant/out/plan.md", removalPlan);
@@ -784,7 +789,7 @@ size: { files: 3, est_lines: 10 }
             ctx.write(".codeplant/out/implement.json", implementReport([tests[1]!]));
           } else writeGood(ctx);
         },
-      });
+      } satisfies Parameters<typeof standardScript>[0];
     }
 
     const crFor = (head: string) => forge.changeRequests.find((c) => c.head === head)!;
@@ -835,6 +840,204 @@ size: { files: 3, est_lines: 10 }
       expect((await job("app-1-flag")).state).toBe("merged");
       expect(forge.closedTickets).toEqual([1]);
       expect(forge.commentsOn(1).at(-1)?.body).toContain("`square` is removed");
+    });
+
+    describe("sub-issues for split parts", () => {
+      const threeAcs = twoAcs + ac("AC-3", "cube returns the cube");
+      const threePlan = `---
+contract: codeplant/0.1
+approach: Multiply, square and cube behind a flag.
+steps:
+  - id: S1
+    description: multiply
+    files: ["+src/multiply.mjs", "+test/multiply.test.mjs"]
+    covers: [AC-1]
+  - id: S2
+    description: square
+    files: ["+src/square.mjs", "+src/flags.mjs", "+test/square.test.mjs"]
+    covers: [AC-2]
+  - id: S3
+    description: cube
+    files: ["+src/cube.mjs", "+test/cube.test.mjs"]
+    covers: [AC-3]
+size: { files: 30, est_lines: 900 }
+flag: square
+split:
+  - acs: [AC-1]
+    size: { files: 10, est_lines: 300 }
+  - acs: [AC-2]
+    depends_on: [0]
+    size: { files: 10, est_lines: 300 }
+  - acs: [AC-3]
+    depends_on: [0]
+    size: { files: 10, est_lines: 300 }
+---
+`;
+      const parallelPlan = splitPlan().replace("    depends_on: [0]\n", "");
+      const statusOf = (ticket: number) => forge.tickets.get(ticket)!.labels.filter((l) => l.startsWith("codeplant:"));
+
+      async function startSplit(script: ScriptedDriver) {
+        await useFlagRecipe();
+        forge.addTicket(1, "Add multiply and square", "Two helpers.", "alice");
+        const e = engine(script);
+        await e.runUntilIdle();
+        forge.comment(1, "alice", "/approve-spec");
+        await e.runUntilIdle();
+        return e;
+      }
+
+      it("AC-1 a plan that splits into three groups creates three linked sub-issues with the trigger label and the part criteria", async () => {
+        setFlag("sub_issues", true);
+        const base = featureHandlers(threePlan);
+        await startSplit(
+          standardScript({
+            ...base,
+            grill: (ctx) => ctx.write(".codeplant/out/spec.md", spec(1, threeAcs)),
+          }),
+        );
+        expect((await job("app-1")).state).toBe("done");
+        expect(forge.subIssueLinks).toEqual([
+          { parent: 1, child: 2 },
+          { parent: 1, child: 3 },
+          { parent: 1, child: 4 },
+        ]);
+        for (const [n, part, acId] of [[2, "a", "AC-1"], [3, "b", "AC-2"], [4, "c", "AC-3"]] as const) {
+          const t = forge.tickets.get(n)!;
+          expect(t.title).toBe(`Add multiply and square (part ${part})`);
+          expect(t.labels).toContain("codeplant");
+          expect(t.body).toContain(`**${acId}**`);
+          expect(t.body).toContain("github:acme/app#1");
+          expect(t.body).toContain("<!-- codeplant -->");
+          expect((await job(`app-1-${part}`)).sub_issue).toBe(n);
+        }
+        expect(forge.tickets.get(3)!.body).not.toContain("AC-1");
+      });
+
+      it("AC-6 a part job with a sub-issue posts its plan on the sub-issue and not on the parent ticket", async () => {
+        setFlag("sub_issues", true);
+        await startSplit(featureScript());
+        expect((await job("app-1-a")).sub_issue).toBe(2);
+        expect(forge.commentsOn(2).some((c) => c.body.includes("### codeplant · plan"))).toBe(true);
+        expect(forge.commentsOn(1).some((c) => c.body.includes("### codeplant · plan"))).toBe(false);
+      });
+
+      it("AC-7 a part job with a sub-issue carries its status label on the sub-issue and the parent labels do not change", async () => {
+        setFlag("sub_issues", true);
+        const script = featureHandlers();
+        let parentLabels: string[] | null = null;
+        const e = await startSplit(
+          standardScript({
+            ...script,
+            plan: (ctx) => {
+              if (ctx.brief.includes("Plan ONLY for AC-1")) parentLabels ??= [...forge.tickets.get(1)!.labels];
+              script.plan(ctx);
+            },
+          }),
+        );
+        expect(parentLabels).not.toBeNull();
+        expect((await job("app-1-a")).state).toBe("in_review");
+        expect(statusOf(2)).toEqual(["codeplant:in-review"]);
+        expect(statusOf(3)).toEqual(["codeplant:in-progress"]);
+        expect(forge.tickets.get(1)!.labels).toEqual(parentLabels);
+        await e.runUntilIdle();
+        expect(forge.tickets.get(1)!.labels).toEqual(parentLabels);
+      });
+
+      it("AC-8 /retry on the first sub-issue moves only the first escalated part job out of escalated", async () => {
+        setFlag("sub_issues", true);
+        const script = featureHandlers(parallelPlan);
+        let fixed = false;
+        const e = await startSplit(
+          standardScript({
+            ...script,
+            plan: (ctx) => {
+              if (ctx.brief.includes("Plan ONLY") && !fixed) ctx.write(".codeplant/out/plan.md", "not a plan");
+              else script.plan(ctx);
+            },
+          }),
+        );
+        expect((await job("app-1-a")).state).toBe("escalated");
+        expect((await job("app-1-b")).state).toBe("escalated");
+        expect(forge.commentsOn(2).some((c) => c.body.includes("needs a human"))).toBe(true);
+        expect(forge.commentsOn(3).some((c) => c.body.includes("needs a human"))).toBe(true);
+        fixed = true;
+        forge.comment(2, "alice", "/retry");
+        await e.runUntilIdle();
+        expect((await job("app-1-a")).state).not.toBe("escalated");
+        expect((await job("app-1-b")).state).toBe("escalated");
+      });
+
+      it("AC-16 intake does not start a job for a sub-issue that a part job owns", async () => {
+        setFlag("sub_issues", true);
+        const e = await startSplit(featureScript());
+        expect((await job("app-1-b")).sub_issue).toBe(3);
+        forge.relabel(3, "alice");
+        await e.runUntilIdle();
+        const jobs = await store.listJobs({ projectId: "app" });
+        expect(jobs.filter((j) => j.ticket_number === 3)).toEqual([]);
+        expect(await store.getJob("app-3")).toBeUndefined();
+      });
+
+      it("AC-18 part jobs with no sub-issue keep the parent ticket for commands, labels and closing", async () => {
+        const script = featureHandlers();
+        let badSquare = true;
+        const e = await startSplit(
+          standardScript({
+            ...script,
+            plan: (ctx) => {
+              if (ctx.brief.includes("Plan ONLY for AC-2") && badSquare) ctx.write(".codeplant/out/plan.md", "not a plan");
+              else script.plan(ctx);
+            },
+          }),
+        );
+        // Split the old way, with the flag off: no sub-issues.
+        expect(forge.subIssueLinks).toEqual([]);
+        expect((await job("app-1-a")).sub_issue).toBeUndefined();
+        setFlag("sub_issues", true);
+
+        forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
+        await e.runUntilIdle();
+        expect((await job("app-1-b")).state).toBe("escalated");
+        expect(forge.commentsOn(1).at(-1)?.body).toContain("needs a human");
+        expect(statusOf(1)).toEqual(["codeplant:escalated"]);
+
+        badSquare = false;
+        forge.comment(1, "alice", "/retry");
+        await e.runUntilIdle();
+        expect((await job("app-1-b")).state).toBe("in_review");
+        expect(statusOf(1)).toEqual(["codeplant:in-review"]);
+
+        forge.crComment(crFor("codeplant/1-b").number, "alice", "/merge");
+        await e.runUntilIdle();
+        expect((await job("app-1-flag")).state).toBe("awaiting_release");
+        expect(forge.closedTickets).toEqual([]);
+        forge.comment(1, "alice", "/release");
+        await e.runUntilIdle();
+        forge.crComment(crFor("codeplant/1-flag").number, "alice", "/merge");
+        await e.runUntilIdle();
+        expect((await job("app-1-flag")).state).toBe("merged");
+        expect(forge.closedTickets).toEqual([1]);
+        expect(forge.subIssueLinks).toEqual([]);
+      });
+
+      it("AC-21 the Plan brief of a part job lists every group's criteria, the group order and the flag", async () => {
+        setFlag("sub_issues", true);
+        const script = featureHandlers();
+        let partBrief = "";
+        await startSplit(
+          standardScript({
+            ...script,
+            plan: (ctx) => {
+              if (ctx.brief.includes("Plan ONLY for AC-1")) partBrief = ctx.brief;
+              script.plan(ctx);
+            },
+          }),
+        );
+        expect(partBrief).toContain("split of `app-1`");
+        expect(partBrief).toContain("Group `app-1-a`: AC-1.");
+        expect(partBrief).toContain("Group `app-1-b`: AC-2 (after `app-1-a`).");
+        expect(partBrief).toContain("Every part ships behind the feature flag `square`");
+      });
     });
 
     it("splits after /approve-plan when a group needs a human check", async () => {
