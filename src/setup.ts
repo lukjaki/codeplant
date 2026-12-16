@@ -55,9 +55,7 @@ export interface SetupOptions {
   openForge?: (project: Project) => Promise<Forge>;
   /**
    * The secret provider for the forge token and doctor. Default: the provider of the config.
-   * A caller that gives the `openForge` option (from the first change request) and no `secrets`
-   * gets a write-only run: setup stops after the write and skips the token, label and doctor steps.
-   * Callers that use the runDoctor option names (`forge`, `secrets`) get all steps.
+   * Every caller gets the token, label and doctor steps unless it sets `writeOnly`.
    */
   secrets?: (config: Config) => SecretProvider;
 }
