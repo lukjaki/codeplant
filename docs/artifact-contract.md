@@ -170,6 +170,30 @@ A feature that splits ships behind `flag` (ADR-0021). Each child change request 
 ```
 **Test tagging:** every test that proves an AC includes the AC ID in its name or annotation (`AC-1 …`). The recipe's `test.select` command runs tests by tag.
 
+### 5.4a Implement (rebase conflict) → `out/resolve.json`
+
+Sometimes the job branch does not rebase cleanly onto the base branch. Then codeplant runs the implement agent at each stop of the rebase. The brief lists the conflicting files, the job commit that git replays, the base commits that touch those files, the approved spec and any approver hint. The agent changes only the conflicting files and writes:
+```json
+{
+  "contract": "codeplant/0.1",
+  "resolved": true,
+  "notes": "How the agent combined the two changes, or why it cannot."
+}
+```
+- `resolved`: `true` when the agent kept both changes and removed every conflict marker. `false` when the two changes contradict each other.
+- `notes`: a short explanation for the approver.
+
+Codeplant checks the result. No conflicting file may keep a line that starts with `<<<<<<<` or `>>>>>>>`. The agent may not change any other file. Git must report no unmerged paths after staging. Then codeplant runs `git rebase --continue`.
+
+Codeplant aborts the rebase and escalates the job in these cases. The escalation names the conflicting files.
+- `resolved` is `false`. The escalation includes the notes.
+- `resolve.json` is missing or fails validation. Codeplant does not run the agent again, because the rebase cannot stay open between runs.
+- A conflict marker remains, or the agent changed a file outside the conflict list.
+- A conflicting file is under `.codeplant/`, in CI config or in `protected_paths`. The agent does not run in this case.
+- The repair budget (`limits.repair_retries`) is used up. The whole rebase counts as one repair attempt.
+
+An approver can comment `/retry` with a hint. Codeplant then runs the resolution again with the hint in the brief.
+
 ### 5.5 Verify → `verify-report.json`
 
 Produced by the **orchestrator**, not an agent. It's included here because repair runs consume it.

@@ -114,19 +114,6 @@ export function archiveRun(workspace: string, archiveDir: string): void {
   }
 }
 
-/** Bring the job branch up to date with the latest base (after review feedback or queue ejection). */
-export async function rebaseOnBase(workspace: string, project: Project): Promise<{ ok: true } | { ok: false; error: string }> {
-  await exec("git", ["fetch", project.remote, project.base_branch], { cwd: workspace, timeoutMs: 120_000 });
-  const r = await exec(
-    "git",
-    ["-c", "user.name=codeplant", "-c", "user.email=codeplant@users.noreply.github.com", "rebase", `${project.remote}/${project.base_branch}`],
-    { cwd: workspace },
-  );
-  if (r.code === 0) return { ok: true };
-  await exec("git", ["rebase", "--abort"], { cwd: workspace });
-  return { ok: false, error: (r.stderr || r.stdout).trim() };
-}
-
 /** Make the worktree match the remote job branch (someone else pushed to it). */
 export async function resetToRemoteBranch(workspace: string, project: Project, branch: string): Promise<string> {
   await git(workspace, "fetch", project.remote, branch);
@@ -136,4 +123,59 @@ export async function resetToRemoteBranch(workspace: string, project: Project, b
 
 export async function headSha(workspace: string): Promise<string> {
   return git(workspace, "rev-parse", "HEAD");
+}
+
+const IDENTITY = ["-c", "user.name=codeplant", "-c", "user.email=codeplant@users.noreply.github.com"];
+
+export type RebaseStep = { done: true } | { done: false; output: string };
+
+/** Start a rebase onto the latest base. On a stop, the rebase stays open for resolution. */
+export async function startRebase(workspace: string, project: Project): Promise<RebaseStep> {
+  await exec("git", ["fetch", project.remote, project.base_branch], { cwd: workspace, timeoutMs: 120_000 });
+  const r = await exec("git", [...IDENTITY, "rebase", `${project.remote}/${project.base_branch}`], { cwd: workspace });
+  return r.code === 0 ? { done: true } : { done: false, output: (r.stderr || r.stdout).trim() };
+}
+
+/** Continue an open rebase. It can stop again on the next commit. */
+export async function continueRebase(workspace: string): Promise<RebaseStep> {
+  const r = await exec("git", [...IDENTITY, "rebase", "--continue"], { cwd: workspace, env: { ...process.env, GIT_EDITOR: "true" } });
+  return r.code === 0 ? { done: true } : { done: false, output: (r.stderr || r.stdout).trim() };
+}
+
+export async function abortRebase(workspace: string): Promise<void> {
+  if (await rebaseInProgress(workspace)) await exec("git", ["rebase", "--abort"], { cwd: workspace });
+}
+
+export async function rebaseInProgress(workspace: string): Promise<boolean> {
+  for (const dir of ["rebase-merge", "rebase-apply"]) {
+    let path = await git(workspace, "rev-parse", "--git-path", dir);
+    if (!isAbsolute(path)) path = join(workspace, path);
+    if (existsSync(path)) return true;
+  }
+  return false;
+}
+
+/** Paths git reports as unmerged (conflicting). */
+export async function unmergedFiles(workspace: string): Promise<string[]> {
+  return (await git(workspace, "diff", "--name-only", "--diff-filter=U")).split("\n").filter(Boolean);
+}
+
+/** The files that still have a line starting with <<<<<<< or >>>>>>>. */
+export function filesWithConflictMarkers(workspace: string, files: string[]): string[] {
+  return files.filter((f) => {
+    const path = join(workspace, f);
+    return existsSync(path) && /^(<<<<<<<|>>>>>>>)/m.test(readFileSync(path, "utf8"));
+  });
+}
+
+/** Stage files, including deletions. */
+export async function stageFiles(workspace: string, files: string[]): Promise<void> {
+  if (files.length) await git(workspace, "add", "-A", "--", ...files);
+}
+
+/** `git status --porcelain` lines by path, so a later call shows which paths changed in between. */
+export async function statusByPath(workspace: string): Promise<Map<string, string>> {
+  const r = await exec("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: workspace });
+  if (r.code !== 0) throw new Error(`git status failed: ${r.stderr.trim()}`);
+  return new Map(r.stdout.split("\n").filter(Boolean).map((l) => [l.slice(3), l.slice(0, 2)]));
 }

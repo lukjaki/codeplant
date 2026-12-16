@@ -157,6 +157,14 @@ export const ImplementReportSchema = z.object({
 });
 export type ImplementReport = z.infer<typeof ImplementReportSchema>;
 
+/** Implement output when it resolves a rebase conflict: did the agent merge both sides? */
+export const ResolveSchema = z.object({
+  contract,
+  resolved: z.boolean(),
+  notes: z.string(),
+});
+export type Resolve = z.infer<typeof ResolveSchema>;
+
 /** Produced by codeplant itself (never by an agent); consumed by repair runs. */
 export interface VerifyCheck {
   id: string;

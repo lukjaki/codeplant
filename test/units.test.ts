@@ -3,7 +3,7 @@ import { detectRevert, summarizeBaseline } from "../src/baseline.js";
 import { checkGuardrails, checkPlan } from "../src/checks.js";
 import { parseCommands } from "../src/commands.js";
 import { parseConfig } from "../src/config.js";
-import { PlanSchema, RoundSchema, SpecSchema } from "../src/contract/schemas.js";
+import { PlanSchema, ResolveSchema, RoundSchema, SpecSchema } from "../src/contract/schemas.js";
 import { parseFrontmatter } from "../src/contract/validate.js";
 import { RecipeSchema } from "../src/recipe.js";
 import { globToRegExp } from "../src/util/glob.js";
@@ -260,5 +260,22 @@ describe("claude-code driver", async () => {
     });
     expect(args).toEqual(expect.arrayContaining(["--permission-mode", "acceptEdits"]));
     expect(args.at(-1)).toBe("Read,Edit,Bash(pnpm test:*)");
+  });
+});
+
+describe("ResolveSchema", () => {
+  it("AC-12 resolve schema accepts valid objects and rejects missing or mistyped fields", () => {
+    expect(ResolveSchema.safeParse({ contract: "codeplant/0.1", resolved: true, notes: "kept both" }).success).toBe(true);
+    expect(ResolveSchema.safeParse({ contract: "codeplant/0.1", resolved: false, notes: "" }).success).toBe(true);
+    for (const bad of [
+      { resolved: true, notes: "" },
+      { contract: "codeplant/9.9", resolved: true, notes: "" },
+      { contract: "codeplant/0.1", notes: "" },
+      { contract: "codeplant/0.1", resolved: "yes", notes: "" },
+      { contract: "codeplant/0.1", resolved: true },
+      { contract: "codeplant/0.1", resolved: true, notes: 3 },
+    ]) {
+      expect(ResolveSchema.safeParse(bad).success).toBe(false);
+    }
   });
 });
