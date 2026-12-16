@@ -14,6 +14,7 @@ export const FLAGS: Readonly<Record<string, string>> = {
   desktop_app: "the macOS menu-bar app in desktop/ (codeplant #21)",
   job_cleanup: "remove worktrees, scratch directories and local branches of finished jobs (ticket #25)",
   factory_activity: "factory heartbeats, queued reasons and the job activity in status and the dashboard",
+  sub_issues: "one forge sub-issue per split part, up-front planning and a single parent gate (ticket #38)",
 };
 
 export interface FlagSet {

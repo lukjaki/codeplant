@@ -87,6 +87,15 @@ export interface Forge {
   postComment(ticket: number, body: string): Promise<number>;
   /** Close the ticket (codeplant does this once the ticket's work has merged). */
   closeTicket(number: number): Promise<void>;
+  /** Create an open ticket with these labels and return it (used for the sub-issue of a split part). */
+  createTicket(input: { title: string; body: string; labels: string[] }): Promise<Ticket>;
+  /**
+   * Link `child` to `parent`. GitHub adds `child` as a sub-issue of `parent`; GitLab adds a
+   * related-issue link. Neither edits the parent's body.
+   */
+  linkSubIssue(parent: number, child: number): Promise<void>;
+  /** Close the ticket as "not planned" (GitHub's state reason; GitLab has none, so a plain close). */
+  closeTicketNotPlanned(number: number): Promise<void>;
 
   openChangeRequest(input: { head: string; base: string; title: string; body: string }): Promise<ChangeRequest>;
   getChangeRequest(number: number): Promise<ChangeRequestInfo>;
