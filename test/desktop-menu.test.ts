@@ -16,6 +16,11 @@ describe("desktop menu state", () => {
     expect(menuState({ cli: FOUND, supervisor: "stopped" }).start).toBe(true);
   });
 
+  it("AC-16 a missing config file disables Start", () => {
+    expect(menuState({ cli: FOUND, supervisor: "stopped", configExists: false }).start).toBe(false);
+    expect(menuState({ cli: FOUND, supervisor: "stopped", configExists: true }).start).toBe(true);
+  });
+
   it("AC-6 an external factory disables Start, Stop and Restart", () => {
     const menu = menuState({ cli: FOUND, supervisor: "running-external" });
     expect(menu).toMatchObject({ start: false, stop: false, restart: false, openDashboard: true, settings: true, quit: true });

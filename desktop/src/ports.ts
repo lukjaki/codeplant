@@ -12,6 +12,8 @@ export interface ShellResult {
 /** Runs a command to completion. */
 export interface Shell {
   run(command: string, args: string[]): Promise<ShellResult>;
+  /** Sets the PATH for later run() calls, so CLI commands see the login shell PATH (D7). */
+  setPath?(path: string): void;
 }
 
 export interface SpawnOptions {
@@ -44,6 +46,8 @@ export interface Fs {
   isExecutable(path: string): Promise<boolean>;
   readText(path: string): Promise<string>;
   writeText(path: string, text: string): Promise<void>;
+  /** Writes a new file. Rejects, and writes nothing, when the file already exists. */
+  createText(path: string, text: string): Promise<void>;
   /** Creates the folder and its parents. */
   mkdir(path: string): Promise<void>;
 }
@@ -51,4 +55,21 @@ export interface Fs {
 export interface Clock {
   now(): number;
   sleep(ms: number): Promise<void>;
+}
+
+/** The menu-bar icon and its menu. */
+export interface TrayView {
+  /** Shows the running state and the waiting count. */
+  render(view: { title: string; tooltip: string; menu: import("./menu.js").MenuState }): void;
+}
+
+export type WindowName = "dashboard" | "settings" | "firstrun";
+
+export interface Windows {
+  /** Opens the window, or brings it to the front. The dashboard window loads `url`. */
+  open(name: WindowName, url?: string): void;
+}
+
+export interface Notifier {
+  show(notice: import("./notify.js").Notice): void;
 }

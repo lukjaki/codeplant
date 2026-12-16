@@ -1,0 +1,16 @@
+[package]
+name = "codeplant-desktop"
+version = "0.0.1"
+description = "The codeplant menu-bar app for macOS"
+license = "Apache-2.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-shell = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-http = "2"

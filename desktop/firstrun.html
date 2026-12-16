@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Welcome to codeplant</title>
+    <style>
+      body { font: 13px -apple-system, sans-serif; margin: 20px; }
+      pre { white-space: pre-wrap; background: #f4f4f4; padding: 8px; }
+    </style>
+  </head>
+  <body>
+    <h1>Welcome to codeplant</h1>
+    <p>codeplant needs a config file at ~/.codeplant/config.yml. It does not exist yet.</p>
+    <p>The app can write an example config, open it in your editor, and run <code>codeplant doctor --offline</code>.</p>
+    <p>Edit the config, then start the factory from the menu bar.</p>
+    <button id="accept">Create the example config</button>
+    <pre id="output"></pre>
+    <script type="module" src="/ui/firstrun-page.ts"></script>
+  </body>
+</html>

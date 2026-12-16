@@ -3,10 +3,15 @@ import type { ChildHandle, Clock, Fs, Http, HttpResponse, Shell, ShellResult, Sp
 
 /** A shell that answers each command line from a table; unknown commands fail with code 127. */
 export class FakeShell implements Shell {
-  readonly calls: { command: string; args: string[] }[] = [];
+  /** Each call records the PATH that setPath gave the shell, or "" before any setPath. */
+  readonly calls: { command: string; args: string[]; path: string }[] = [];
+  path = "";
   constructor(private readonly answer: (command: string, args: string[]) => ShellResult | undefined) {}
+  setPath(path: string): void {
+    this.path = path;
+  }
   async run(command: string, args: string[]): Promise<ShellResult> {
-    this.calls.push({ command, args });
+    this.calls.push({ command, args, path: this.path });
     return this.answer(command, args) ?? { code: 127, stdout: "", stderr: "not found" };
   }
 }
@@ -31,6 +36,10 @@ export class FakeFs implements Fs {
   async writeText(path: string, text: string): Promise<void> {
     this.writes.push(path);
     this.files.set(path, text);
+  }
+  async createText(path: string, text: string): Promise<void> {
+    if (await this.exists(path)) throw new Error(`EEXIST: ${path}`);
+    await this.writeText(path, text);
   }
   async mkdir(path: string): Promise<void> {
     this.dirs.add(path);
@@ -120,5 +129,6 @@ export const nodeFs: Fs = {
   isExecutable: (path) => access(path, constants.X_OK).then(() => true, () => false),
   readText: (path) => readFile(path, "utf8"),
   writeText: (path, text) => writeFile(path, text),
+  createText: (path, text) => writeFile(path, text, { flag: "wx" }),
   mkdir: (path) => mkdir(path, { recursive: true }).then(() => undefined),
 };
