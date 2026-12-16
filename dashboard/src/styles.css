@@ -113,6 +113,9 @@ a:hover { color: var(--bone-50); }
 .factory-line.warn { color: var(--sodium-500); }
 .activity { display: block; font-family: var(--font-mono); font-size: 11px; color: var(--bone-400); }
 .activity.factory_not_running { color: var(--sodium-500); }
+.run-activity { display: block; font-family: var(--font-mono); font-size: 11px; color: var(--bone-400); }
+.run-activity.quiet { color: var(--sodium-500); }
+.run-activity.stalled { color: var(--alarm-300); }
 .banner { padding: 6px 18px; background: var(--alarm-900); color: var(--alarm-200); border-bottom: 1px solid var(--alarm-edge); }
 .banner.warn { background: var(--sodium-900); color: var(--sodium-500); border-bottom-color: var(--sodium-edge); }
 

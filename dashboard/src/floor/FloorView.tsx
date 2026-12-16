@@ -13,9 +13,13 @@ interface Props {
   sourceKey: string;
   /** HUD drawn over the canvas; gets a function that resets pan and zoom. */
   overlay?(fit: () => void): ReactNode;
+  /** Job id → quiet or stalled crate tag; only while the server has `factory_activity` on. */
+  badges?: ReadonlyMap<string, "quiet" | "stalled">;
 }
 
-export function FloorView({ floor, selectedJob, selectedStation, onStation, onJob, sourceKey, overlay }: Props) {
+const NO_BADGES: ReadonlyMap<string, "quiet" | "stalled"> = new Map();
+
+export function FloorView({ floor, selectedJob, selectedStation, onStation, onJob, sourceKey, overlay, badges = NO_BADGES }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const renderer = useRef<FloorRenderer | null>(null);
   const cb = useRef({ onStation, onJob });
@@ -41,6 +45,10 @@ export function FloorView({ floor, selectedJob, selectedStation, onStation, onJo
   useEffect(() => {
     renderer.current?.setSelection(selectedJob, selectedStation);
   }, [selectedJob, selectedStation, sourceKey]);
+
+  useEffect(() => {
+    renderer.current?.setBadges(badges);
+  }, [badges, sourceKey]);
 
   return (
     <div className="floor">

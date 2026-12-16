@@ -1,6 +1,6 @@
 // The factory activity on the dashboard (flag `factory_activity`, on the server). This module is
 // React-free and imports only types, so the root tests can import it.
-import type { Activity, ActivityStatus, FactoryStatus, Status } from "./types.ts";
+import type { Activity, ActivityLabel, ActivityStatus, FactoryStatus, Status } from "./types.ts";
 
 /** How often the dashboard reloads the factory and job activity. */
 export const ACTIVITY_INTERVAL_MS = 10_000;
@@ -30,6 +30,11 @@ export interface JobActivity {
   activity: Activity;
   reason: string | null;
   working_seconds: number | null;
+  station: string | null;
+  station_seconds: number | null;
+  last_activity_seconds: number | null;
+  last_action: string | null;
+  label: ActivityLabel | null;
 }
 
 /** Job id → its activity, for the in-progress jobs that have one. */
@@ -38,7 +43,16 @@ export function activityByJob(status: ActivityStatus): Map<string, JobActivity> 
   for (const p of status.projects) {
     for (const j of p.in_progress) {
       if (!j.activity) continue;
-      out.set(j.id, { activity: j.activity, reason: j.reason ?? null, working_seconds: j.working_seconds ?? null });
+      out.set(j.id, {
+        activity: j.activity,
+        reason: j.reason ?? null,
+        working_seconds: j.working_seconds ?? null,
+        station: j.station ?? null,
+        station_seconds: j.station_seconds ?? null,
+        last_activity_seconds: j.last_activity_seconds ?? null,
+        last_action: j.last_action ?? null,
+        label: j.label ?? null,
+      });
     }
   }
   return out;
@@ -57,6 +71,20 @@ export function jobActivityText(a: JobActivity): string {
   if (a.activity === "working") return `working for ${duration(a.working_seconds ?? 0)}`;
   if (a.activity === "queued") return `queued: ${a.reason ?? "waiting for the next tick"}`;
   return "factory not running";
+}
+
+/** "implement · 4m in station · last activity 20s ago · editing src/a.ts", or null without run activity. */
+export function jobRunText(a: JobActivity): string | null {
+  if (a.station_seconds === null || a.last_activity_seconds === null || a.last_action === null) return null;
+  const parts = [`${duration(a.station_seconds)} in station`, `last activity ${duration(a.last_activity_seconds)} ago`, a.last_action];
+  return (a.station ? [a.station, ...parts] : parts).join(" · ");
+}
+
+/** Job id → "quiet" or "stalled", for the floor badges. Active jobs and jobs without a label get no entry. */
+export function floorBadges(byJob: ReadonlyMap<string, JobActivity>): Map<string, "quiet" | "stalled"> {
+  const out = new Map<string, "quiet" | "stalled">();
+  for (const [id, a] of byJob) if (a.label === "quiet" || a.label === "stalled") out.set(id, a.label);
+  return out;
 }
 
 export interface ActivityPolling {

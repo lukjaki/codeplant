@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { activityByJob, factoryLineText } from "./activity.ts";
+import { activityByJob, factoryLineText, floorBadges } from "./activity.ts";
 import { api } from "./api.ts";
 import { FloorOverlay, handoverSentence } from "./floor/FloorOverlay.tsx";
 import { FloorView } from "./floor/FloorView.tsx";
@@ -43,6 +43,7 @@ export function App() {
 
   const jobs = useMemo(() => jobsOnFloor(floor), [floor]);
   const jobActivity = useMemo(() => (activity ? activityByJob(activity) : undefined), [activity]);
+  const badges = useMemo(() => floorBadges(jobActivity ?? new Map()), [jobActivity]);
   const alarms = useMemo(() => alarmsOf(jobs), [jobs]);
   const since = shiftStart(now);
   const shiftLabel = new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -160,6 +161,7 @@ export function App() {
         <div className="content">
           {tab === "floor" && (
             <FloorView
+              badges={badges}
               floor={floor}
               sourceKey={mode}
               selectedJob={job}
