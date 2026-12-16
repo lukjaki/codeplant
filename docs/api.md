@@ -28,6 +28,12 @@
 | GET | `/api/stations` | viewer | `StationStats[]` |
 | POST | `/api/jobs/:id/cancel` | operator | `{ "ok": true }`. Moves the job to `abandoned` |
 | POST | `/api/jobs/:id/replay` | operator | Body `{ "from": "plan"\|"implement"\|"verify"\|"review" }`. Re-runs from that station |
+| GET | `/api/projects/:id/plan` | viewer | `{ plan, timezone, window_state }`. Flag `production_plan` |
+| POST | `/api/projects/:id/plan/order` | operator | Body `{ "order": ["<job id>", …] }`. 409 if a job past its first implement run moves. Flag `production_plan` |
+| POST | `/api/projects/:id/plan/pin` (also `/plan/pins`) | operator | Body `{ "job_id": "…", "at": "<ISO date and time>" \| null }`. `null` clears the pin. 409 for a job past its first implement run. Flag `production_plan` |
+| POST | `/api/projects/:id/plan/window` | operator | Body `{ "window": { "start": "HH:MM", "end": "HH:MM" } \| null }`. `null` removes the window. Flag `production_plan` |
+| POST | `/api/projects/:id/plan/start-now` | operator | Opens today's window now. It keeps its usual end. Flag `production_plan` |
+| POST | `/api/projects/:id/plan/extend` | operator | Body `{ "end": "HH:MM" \| "<ISO date and time>" }`. Sets a later end for today's window, at most 24 hours after it opens. 400 for a refused time. Flag `production_plan` |
 
 There are deliberately no endpoints for approving or merging. Approvals stay on the forge.
 
@@ -158,6 +164,16 @@ The scheduler sets the job field `queued_reason` on each tick on which it skips 
 | `project_limit` | The project reached its own concurrency limit |
 | `budget` | The monthly budget is reached |
 | `review_queue` | The review queue of the project is full |
+
+With the `production_plan` flag on, the production plan adds three codes. The job field `queued_text` has the readable text, and the `held` event has it as `text`:
+
+| `reason` | Text |
+|---|---|
+| `window` | `outside the production window, starts HH:MM` |
+| `pin` | `pinned to start at HH:MM` |
+| `plan_order` | `planned after <job id>` |
+
+With `production_plan` on, `GET /api/jobs` also returns `queued_reason` and `reason` (the plan text) for each job.
 
 - A `held` event comes only when `queued_reason` changes to a new non-null value. A job that the scheduler skips for the same reason on many ticks gets one `held` event.
 - When the reason clears, the scheduler appends no event.

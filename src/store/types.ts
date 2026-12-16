@@ -99,6 +99,8 @@ export interface Job {
   sub_issue?: number | null;
   /** The latest agent activity of the running station (flag `factory_activity`); null before the first run. */
   activity?: JobActivity | null;
+  /** Readable text for the plan reasons window, pin and plan_order (flag `production_plan`). */
+  queued_text?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -117,7 +119,57 @@ export interface JobActivity {
 }
 
 /** Reasons the scheduler holds a runnable job, in the order it checks them. */
-export type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue" | "usage_limit";
+export type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue" | "usage_limit" | PlanReason;
+
+/** Reasons the production plan holds a job (flag `production_plan`); the text is in `queued_text`. */
+export type PlanReason = "window" | "pin" | "plan_order";
+export const PLAN_REASONS: readonly QueuedReason[] = ["window", "pin", "plan_order"];
+
+/** One daily production window, as local "HH:MM" times in the project's time zone. End before start crosses midnight. */
+export interface PlanWindow {
+  start: string;
+  end: string;
+}
+
+/**
+ * A project's production plan (flag `production_plan`). `order` lists job ids; `pins` maps a job id
+ * to an ISO instant it may not start before; `override` is today's window after 'Start now' or
+ * 'Extend tonight', ignored once its end has passed.
+ */
+export interface ProductionPlan {
+  project_id: string;
+  order: string[];
+  pins: Record<string, string>;
+  window: PlanWindow | null;
+  override: { start: string; end: string } | null;
+  /** Job ids whose bar reflow moved to a later window; cleared at the next operator change. */
+  moved?: string[];
+  updated_at: string | null;
+}
+
+export function emptyPlan(projectId: string): ProductionPlan {
+  return { project_id: projectId, order: [], pins: {}, window: null, override: null, moved: [], updated_at: null };
+}
+
+/**
+ * Normalise the arguments of `savePlan`: either a whole plan, or a project id and a (partial) plan.
+ * Missing fields take the empty plan's values, so a save always replaces the whole plan.
+ */
+export function planToSave(
+  planOrProjectId: ProductionPlan | string,
+  plan?: Partial<ProductionPlan>,
+): ProductionPlan {
+  const projectId = typeof planOrProjectId === "string" ? planOrProjectId : planOrProjectId.project_id;
+  const given = typeof planOrProjectId === "string" ? (plan ?? {}) : planOrProjectId;
+  if (typeof projectId !== "string" || projectId === "") throw new Error("savePlan needs a project id");
+  const fields = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined));
+  return { ...emptyPlan(projectId), ...fields, project_id: projectId };
+}
+
+/** "No plan set": no order, no pins and no window (D13). */
+export function planIsSet(plan: ProductionPlan): boolean {
+  return plan.order.length > 0 || Object.keys(plan.pins).length > 0 || plan.window !== null;
+}
 
 export type JobPatch = Partial<Omit<Job, "id" | "project_id" | "ticket_number" | "created_at" | "updated_at">>;
 
@@ -203,12 +255,21 @@ export interface JobStore {
   /** Every heartbeat, ordered by host and pid. Empty while `factory_activity` is off. */
   listHeartbeats(): Promise<Heartbeat[]>;
 
+  /** The project's production plan, or an empty plan (flag `production_plan`). */
+  getPlan(projectId: string): Promise<ProductionPlan>;
+  /** Insert or replace the project's production plan (flag `production_plan`). */
+  savePlan(plan: ProductionPlan): Promise<void>;
+  savePlan(projectId: string, plan: Partial<ProductionPlan>): Promise<void>;
+
   close(): Promise<void>;
 }
 
 export function newJob(projectId: string, ticketNumber: number, now: string, init: JobPatch & { id?: string } = {}): Job {
   const { id, ...rest } = init;
-  const activity = isOn("factory_activity") ? { queued_reason: null, activity: null } : {};
+  const activity = {
+    ...(isOn("factory_activity") ? { queued_reason: null, activity: null } : {}),
+    ...(isOn("production_plan") ? { queued_reason: null, queued_text: null } : {}),
+  };
   const subIssue = isOn("sub_issues") ? { sub_issue: null } : {};
   return {
     id: id ?? `${projectId}-${ticketNumber}`,

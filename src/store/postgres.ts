@@ -12,6 +12,9 @@ import {
   type JobPatch,
   type JobState,
   type JobStore,
+  emptyPlan,
+  type ProductionPlan,
+  planToSave,
 } from "./types.js";
 
 /** Channel on which `appendEvent` announces new event sequence numbers. */
@@ -67,6 +70,9 @@ CREATE TABLE IF NOT EXISTS attributions (
 `;
 
 /** Created on the first heartbeat call while `factory_activity` is on, so a flag-off store stays as before. */
+/** Created on first use (flag `production_plan`), so a flag-off store stays as before. */
+const PLANS_SCHEMA = `CREATE TABLE IF NOT EXISTS plans (project_id TEXT PRIMARY KEY, doc JSONB NOT NULL);`;
+
 const HEARTBEATS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS heartbeats (
   host TEXT NOT NULL,
@@ -99,6 +105,7 @@ function rowToEvent(r: Row): JobEvent {
  */
 export class PostgresStore implements JobStore {
   private heartbeatsReady: Promise<void> | null = null;
+  private plansReady: Promise<void> | null = null;
 
   private constructor(
     private readonly pool: PgPool,
@@ -324,12 +331,47 @@ export class PostgresStore implements JobStore {
 
   /** Create the heartbeats table once per instance, under the same advisory lock as `connect()`. */
   private ensureHeartbeats(): Promise<void> {
-    this.heartbeatsReady ??= (async () => {
+    this.heartbeatsReady ??= this.createUnderLock(HEARTBEATS_SCHEMA).catch((err: unknown) => {
+      this.heartbeatsReady = null;
+      throw err;
+    });
+    return this.heartbeatsReady;
+  }
+
+  /** Create the plans table once per instance (flag `production_plan`). */
+  private ensurePlans(): Promise<void> {
+    this.plansReady ??= this.createUnderLock(PLANS_SCHEMA).catch((err: unknown) => {
+      this.plansReady = null;
+      throw err;
+    });
+    return this.plansReady;
+  }
+
+  async getPlan(projectId: string): Promise<ProductionPlan> {
+    await this.ensurePlans();
+    const r = await this.pool.query(`SELECT doc FROM plans WHERE project_id = $1`, [projectId]);
+    const row = r.rows[0] as Row | undefined;
+    return row ? { ...emptyPlan(projectId), ...(row.doc as ProductionPlan) } : emptyPlan(projectId);
+  }
+
+  async savePlan(plan: ProductionPlan): Promise<void>;
+  async savePlan(projectId: string, plan: Partial<ProductionPlan>): Promise<void>;
+  async savePlan(planOrProjectId: ProductionPlan | string, fields?: Partial<ProductionPlan>): Promise<void> {
+    const plan = planToSave(planOrProjectId, fields);
+    await this.ensurePlans();
+    await this.pool.query(
+      `INSERT INTO plans (project_id, doc) VALUES ($1, $2::jsonb) ON CONFLICT (project_id) DO UPDATE SET doc = excluded.doc`,
+      [plan.project_id, JSON.stringify(plan)],
+    );
+  }
+
+  private createUnderLock(schema: string): Promise<void> {
+    return (async () => {
       const client = await this.pool.connect();
       try {
         await client.query("BEGIN");
         await client.query("SELECT pg_advisory_xact_lock($1)", [SCHEMA_LOCK_KEY]);
-        await client.query(HEARTBEATS_SCHEMA);
+        await client.query(schema);
         await client.query("COMMIT");
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});
@@ -337,11 +379,7 @@ export class PostgresStore implements JobStore {
       } finally {
         client.release();
       }
-    })().catch((err: unknown) => {
-      this.heartbeatsReady = null;
-      throw err;
-    });
-    return this.heartbeatsReady;
+    })();
   }
 
   async writeHeartbeat(hb: Heartbeat): Promise<void> {

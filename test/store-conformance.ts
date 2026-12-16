@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setFlag } from "../src/flags.js";
-import type { Attribution, BaselineChangeRequest, Heartbeat, JobPatch, JobStore } from "../src/store/types.js";
+import { type Attribution, type BaselineChangeRequest, emptyPlan, type Heartbeat, type JobPatch, type JobStore, type ProductionPlan } from "../src/store/types.js";
 
 /**
  * Store-agnostic JobStore conformance suite. `make` must return a fresh, empty store for each
@@ -306,6 +306,45 @@ export function storeConformance(name: string, make: () => Promise<JobStore>): v
         const job = await store.createJob("p1", 7);
         expect(job.queued_reason).toBeNull();
         expect((await store.getJob("p1-7"))?.queued_reason).toBeNull();
+      });
+    });
+
+    describe("production plan", () => {
+      it("AC-3 saves and reads back the order, pins and window", async () => {
+        setFlag("production_plan", true);
+        expect(await store.getPlan("p1")).toEqual(emptyPlan("p1"));
+        const plan: ProductionPlan = {
+          project_id: "p1",
+          order: ["p1-2", "p1-1"],
+          pins: { "p1-1": "2026-03-02T01:00:00.000Z" },
+          window: { start: "22:00", end: "06:00" },
+          override: { start: "2026-03-01T14:00:00.000Z", end: "2026-03-02T05:00:00.000Z" },
+          moved: [],
+          updated_at: "2026-03-01T14:00:00.000Z",
+        };
+        await store.savePlan(plan);
+        await store.savePlan({ ...emptyPlan("p2"), order: ["p2-1"] });
+        expect(await store.getPlan("p1")).toEqual(plan);
+        await store.savePlan({ ...plan, order: ["p1-1"], window: null });
+        expect(await store.getPlan("p1")).toEqual({ ...plan, order: ["p1-1"], window: null });
+        expect((await store.getPlan("p2")).order).toEqual(["p2-1"]);
+      });
+
+      it("AC-3 saves a partial plan given with a project id and replaces the stored plan", async () => {
+        setFlag("production_plan", true);
+        await store.savePlan("p1", {
+          order: ["p1-2", "p1-1"],
+          pins: { "p1-1": "2026-03-02T01:00:00.000Z" },
+          window: { start: "22:00", end: "06:00" },
+        });
+        expect(await store.getPlan("p1")).toEqual({
+          ...emptyPlan("p1"),
+          order: ["p1-2", "p1-1"],
+          pins: { "p1-1": "2026-03-02T01:00:00.000Z" },
+          window: { start: "22:00", end: "06:00" },
+        });
+        await store.savePlan("p1", { order: ["p1-1"], pins: undefined });
+        expect(await store.getPlan("p1")).toEqual({ ...emptyPlan("p1"), order: ["p1-1"] });
       });
     });
   });

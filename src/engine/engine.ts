@@ -1,7 +1,20 @@
 import type { Project } from "../config.js";
 import { isOn } from "../flags.js";
 import { renderNotice } from "../render.js";
-import { type HeartbeatJob, type Job, type JobState, type QueuedReason, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
+import { isFirstImplement, outsideWindowText, pinnedText, plannedAfterText, appendToOrder, windowLimited } from "../plan/order.js";
+import { formatHm, windowState } from "../plan/window.js";
+import {
+  type HeartbeatJob,
+  type Job,
+  type JobState,
+  PLAN_REASONS,
+  type PlanReason,
+  planIsSet,
+  type ProductionPlan,
+  type QueuedReason,
+  TERMINAL_STATES,
+  WAITING_STATES,
+} from "../store/types.js";
 import { cleanupJob } from "./cleanup.js";
 import { AgentFailedError, Ctx, type EngineDeps, USAGE_LIMIT_MAX_HELD_MS, UsageLimitError, usageLimitHoldUntil, usageLimitNote } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
@@ -27,7 +40,7 @@ const HELD_QUEUE = "held: review queue full";
 const HELD_USAGE_LIMIT = "held: usage limit";
 
 /** Readable texts for the `held` event (flag `factory_activity`); `dependency` names the job. */
-const REASON_TEXT: Record<Exclude<QueuedReason, "dependency">, string> = {
+const REASON_TEXT: Record<Exclude<QueuedReason, "dependency" | PlanReason>, string> = {
   global_limit: "concurrency limit (max_concurrent_jobs)",
   project_limit: "project concurrency limit",
   budget: "monthly budget reached",
@@ -173,10 +186,12 @@ export class Engine {
     const byId = new Map((await store.listJobs()).map((j) => [j.id, j]));
     // With `factory_activity` on, dependency-blocked jobs stay candidates so they get a reason.
     const reasons = isOn("factory_activity");
-    const candidates = all
+    let candidates = all
       .filter((j) => STATIONS[j.state] && !this.running.has(j.id))
       .filter((j) => reasons || j.depends_on.every((d) => byId.get(d)?.state === "merged"))
       .sort((a, b) => priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
+    const plans = isOn("production_plan") ? await this.loadPlans() : new Map<string, ProductionPlan>();
+    if (plans.size) candidates = await this.applyPlans(candidates, plans);
     const perProject = new Map<string, number>();
     for (const id of this.running.keys()) {
       const p = byId.get(id)?.project_id;
@@ -200,7 +215,7 @@ export class Engine {
       const past = ["in_review", "shipping", "reviewing", "verifying"].includes(j.state) || (j.state === "implementing" && j.implement_runs > 0);
       if (past) inFlight.set(j.project_id, (inFlight.get(j.project_id) ?? 0) + 1);
     }
-    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds);
+    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds, plans);
     for (let job of candidates) {
       if (global >= config.max_concurrent_jobs) break;
       const project = this.ctx.project(job);
@@ -234,6 +249,7 @@ export class Engine {
         inFlight.set(project.id, busy + 1);
         if (job.note === HELD_QUEUE) await store.updateJob(job.id, { note: null });
       }
+      if (plans.size) await this.setPlanHold(job, null);
       picked.push(job);
       perProject.set(project.id, n + 1);
       global++;
@@ -245,6 +261,81 @@ export class Engine {
   private driverName(job: Job): string | null {
     const key = nextAgentKey(this.ctx, job);
     return key ? this.deps.driver(this.ctx.project(job), key).name : null;
+  }
+
+  // ── production plan (flag `production_plan`) ────────────────────────────────
+
+  private now(): Date {
+    return this.deps.now?.() ?? new Date();
+  }
+
+  /** The plans that are set (D13); a project with no plan set is not in the map. */
+  private async loadPlans(): Promise<Map<string, ProductionPlan>> {
+    const plans = new Map<string, ProductionPlan>();
+    for (const project of this.deps.config.projects) {
+      const plan = await this.deps.store.getPlan(project.id);
+      if (planIsSet(plan)) plans.set(project.id, plan);
+    }
+    return plans;
+  }
+
+  /**
+   * Apply the plan checks (D6, D8, D12, D15). Window and pin holds drop out of the candidates with
+   * a reason. First implement runs take the plan order, in the slots they already hold in the stage order.
+   */
+  private async applyPlans(candidates: Job[], plans: ReadonlyMap<string, ProductionPlan>): Promise<Job[]> {
+    const now = this.now();
+    const kept: Job[] = [];
+    for (const job of candidates) {
+      const plan = plans.get(job.project_id);
+      if (!plan) {
+        kept.push(job);
+        continue;
+      }
+      const tz = this.ctx.project(job).timezone;
+      const state = windowState(plan, tz, now);
+      if (windowLimited(job) && !state.open) {
+        await this.setPlanHold(job, "window", outsideWindowText(state.opensAt ? formatHm(state.opensAt, tz) : "later"));
+        continue;
+      }
+      const pin = plan.pins[job.id];
+      if (pin && isFirstImplement(job) && Date.parse(pin) > now.getTime()) {
+        await this.setPlanHold(job, "pin", pinnedText(formatHm(new Date(pin), tz)));
+        continue;
+      }
+      kept.push(job);
+    }
+    for (const [projectId, plan] of plans) {
+      if (!plan.order.length) continue;
+      const slots = kept.flatMap((j, i) => (j.project_id === projectId && isFirstImplement(j) ? [i] : []));
+      const rank = (j: Job) => {
+        const at = plan.order.indexOf(j.id);
+        return at < 0 ? plan.order.length : at;
+      };
+      const sorted = slots.map((i) => kept[i]!).sort((a, b) => rank(a) - rank(b));
+      slots.forEach((slot, k) => (kept[slot] = sorted[k]!));
+    }
+    return kept;
+  }
+
+  /** New tickets land at the end of a non-empty order (D1). */
+  private async addToPlan(job: Job): Promise<void> {
+    if (!isOn("production_plan")) return;
+    const plan = await this.deps.store.getPlan(job.project_id);
+    const next = appendToOrder(plan, job.id);
+    if (next !== plan) await this.deps.store.savePlan(next);
+  }
+
+  /** Store a plan hold (or clear one) with its readable text and one `held` event per new hold. */
+  private async setPlanHold(job: Job, reason: PlanReason | null, text: string | null = null): Promise<void> {
+    const current = job.queued_reason ?? null;
+    if (reason === null) {
+      if (current && PLAN_REASONS.includes(current)) await this.deps.store.updateJob(job.id, { queued_reason: null, queued_text: null });
+      return;
+    }
+    if (current === reason && (job.queued_text ?? null) === text) return;
+    await this.deps.store.updateJob(job.id, { queued_reason: reason, queued_text: text });
+    await this.ctx.event(job, "held", { reason, text });
   }
 
   /**
@@ -260,9 +351,18 @@ export class Engine {
     inFlight: Map<string, number>,
     global: number,
     holds: ReadonlyMap<string, string>,
+    plans: ReadonlyMap<string, ProductionPlan> = new Map(),
   ): Promise<Job[]> {
     const { config, store } = this.deps;
     const picked: Job[] = [];
+    const heldInOrder = new Map<string, string>();
+    /** AC-15: a first implement run held by a limit names the queued job before it in the plan order. */
+    const hold = async (job: Job, reason: QueuedReason, details: Record<string, unknown>) => {
+      const before = plans.get(job.project_id)?.order.includes(job.id) && isFirstImplement(job) ? heldInOrder.get(job.project_id) : undefined;
+      if (isFirstImplement(job) && plans.get(job.project_id)?.order.includes(job.id) && !before) heldInOrder.set(job.project_id, job.id);
+      if (before) return this.setPlanHold(job, "plan_order", plannedAfterText(before));
+      return this.setQueuedReason(job, reason, details);
+    };
     for (let job of candidates) {
       const dep = job.depends_on.find((d) => byId.get(d)?.state !== "merged");
       if (dep !== undefined) {
@@ -270,13 +370,13 @@ export class Engine {
         continue;
       }
       if (global >= config.max_concurrent_jobs) {
-        await this.setQueuedReason(job, "global_limit", { max_concurrent_jobs: config.max_concurrent_jobs });
+        await hold(job, "global_limit", { max_concurrent_jobs: config.max_concurrent_jobs });
         continue;
       }
       const project = this.ctx.project(job);
       const n = perProject.get(project.id) ?? 0;
       if (n >= project.limits.max_concurrent) {
-        await this.setQueuedReason(job, "project_limit", { max_concurrent: project.limits.max_concurrent });
+        await hold(job, "project_limit", { max_concurrent: project.limits.max_concurrent });
         continue;
       }
       const over = await this.budgetReached(project, job);
@@ -298,7 +398,7 @@ export class Engine {
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
         if (busy >= project.limits.review_queue_cap) {
-          await this.setQueuedReason(job, "review_queue", { in_flight: busy });
+          await hold(job, "review_queue", { in_flight: busy });
           continue;
         }
         inFlight.set(project.id, busy + 1);
@@ -318,9 +418,9 @@ export class Engine {
    */
   private async setQueuedReason(job: Job, reason: QueuedReason | null, details: Record<string, unknown> = {}): Promise<void> {
     if ((job.queued_reason ?? null) === reason) return;
-    await this.deps.store.updateJob(job.id, { queued_reason: reason });
+    await this.deps.store.updateJob(job.id, isOn("production_plan") ? { queued_reason: reason, queued_text: null } : { queued_reason: reason });
     if (reason === null) return;
-    const text = reason === "dependency" ? undefined : REASON_TEXT[reason];
+    const text = reason === "dependency" || PLAN_REASONS.includes(reason) ? undefined : REASON_TEXT[reason as keyof typeof REASON_TEXT];
     await this.ctx.event(job, "held", { reason, ...(text ? { text } : {}), ...details });
   }
 
@@ -476,6 +576,7 @@ export class Engine {
     if (!latest) {
       const job = await store.createJob(project.id, ticketNumber);
       await this.ctx.event(job, "intake", { ticket: forge.ticketRef(ticketNumber), triggeredBy });
+      await this.addToPlan(job);
       this.log(`[${job.id}] intake from ${forge.ticketRef(ticketNumber)}`);
       await syncTicketStatus(this.ctx, job, job.state);
       return job;
@@ -491,6 +592,7 @@ export class Engine {
       comment_floor: floor,
     });
     await this.ctx.event(job, "intake", { ticket: forge.ticketRef(ticketNumber), triggeredBy, restart_of: latest.id });
+    await this.addToPlan(job);
     this.log(`[${job.id}] restart of ${latest.id} from ${forge.ticketRef(ticketNumber)}`);
     await forge.postComment(
       ticketNumber,

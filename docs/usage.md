@@ -33,6 +33,18 @@ Merge that change request, add the `codeplant` label to an issue (or comment `/c
 
 Answer the grilling rounds in the issue comments and approve the spec with `/approve-spec`. Review the change request codeplant opens: comment `/fix` after your review comments to send them back through the factory, or `/merge` to enqueue it.
 
+## Production plan
+
+The production plan is behind the `production_plan` flag. Each project can have a production plan: an order of jobs, pins and one daily production window.
+
+- The order sets which job starts its first implement run next. Other runs keep the stage order.
+- A pin means "not before". The job does not start its first implement run before the pin.
+- Outside the production window, no new implement, repair, verify, review or ship run starts. A run in progress finishes. Grill, plan and reproduce runs and the merge queue are not limited.
+- With no window, the window is always open. With no order, no pins and no window, nothing changes.
+- New jobs go to the end of a non-empty order.
+
+The window uses the project's `timezone` setting, an IANA name such as `Europe/Warsaw`. Without it, codeplant uses the server's time zone. Change the plan with the plan endpoints in [api.md](api.md).
+
 ## Commands
 
 - `start [--port <n>] [--host <host>] [--poll-interval <seconds>]`: run the factory and the dashboard in one process. `--poll-interval` overrides `poll_interval_seconds` for this process only.

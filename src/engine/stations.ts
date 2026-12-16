@@ -25,6 +25,7 @@ import { validateFile } from "../contract/validate.js";
 import { TEST_FILE } from "../diff.js";
 import type { StationName } from "../drivers/types.js";
 import { isOn } from "../flags.js";
+import { replaceInOrder } from "../plan/order.js";
 import { loadRecipe, type Recipe } from "../recipe.js";
 import {
   renderChangeRequestBody,
@@ -451,6 +452,7 @@ async function splitIntoSubIssues(ctx: Ctx, job: Job, groups: Plan["split"], ids
 
 async function finishSplit(ctx: Ctx, job: Job, groups: Plan["split"], ids: string[], flag: string | null): Promise<boolean> {
   await ctx.event(job, "split", { children: ids, ...(flag ? { flag } : {}) });
+  if (isOn("production_plan")) await ctx.store.savePlan(replaceInOrder(await ctx.store.getPlan(job.project_id), job.id, ids));
   await ctx.forge(job).postComment(
     job.ticket_number,
     renderNotice(

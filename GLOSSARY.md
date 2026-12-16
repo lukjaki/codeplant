@@ -29,6 +29,8 @@ Terms used throughout codeplant's code and docs. Use these words and no synonyms
 | **Ledger** | The quality ledger: attributed defects, reverts and leading metrics for factory and human change requests. |
 | **Merge queue** | codeplant's batching, bisecting queue. A human enqueues with `/merge`; codeplant verifies the combined result and merges. |
 | **Pipeline** | A fixed, ordered set of stations per work type (`feature`, `bug`). Stations are configurable, but the order and invariants are not. |
+| **Production plan** | A project's order of jobs, pins ("not before" times) and one daily production window. The scheduler obeys it (flag `production_plan`). |
+| **Production window** | The daily hours in the project's time zone in which new implement, verify, review and ship runs start. |
 | **Project** | One repo registered with a codeplant server, with its own secrets, approvers, budgets and agents. |
 | **Recipe** | `.codeplant/recipe.yml`, which declares how to install, build, test, lint, typecheck, run and preview the repo, and which image to use. |
 | **Repair loop** | The bounded cycle Verify/Review failure → Implement → Verify, with a retry limit and no-progress detection. |
