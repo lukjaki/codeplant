@@ -148,3 +148,118 @@ export function jobsOnFloor(floor: FloorState): JobSummary[] {
     .filter((c) => c.status !== "forked")
     .map((c) => c.job);
 }
+
+/** A key press, without the DOM event, so the shortcut logic stays testable. */
+export interface KeyPress {
+  key: string;
+  meta?: boolean;
+  ctrl?: boolean;
+  alt?: boolean;
+  /** KeyboardEvent field names work too, so a raw event can be passed in. */
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+}
+
+export interface DrawerState {
+  drawerOpen: boolean;
+  /** A job or station side panel is open. */
+  panelOpen: boolean;
+  /** The focus is in a text field, so single-letter shortcuts stay out of the way. */
+  typing: boolean;
+}
+
+export type DrawerAction = "toggle" | "open" | "close-panel" | "close-drawer" | "ack" | "none";
+
+/**
+ * Global shortcuts. ⌘1 / Ctrl-1 toggle the Operations drawer and ⌘K acknowledges P1 alarms
+ * (desktop shell); browsers keep ⌘1 for tab switching, so plain O and A work too.
+ * Esc closes the side panel first, then the drawer.
+ */
+export function drawerKey(k: KeyPress, s: DrawerState): DrawerAction {
+  const mod = !!(k.meta || k.ctrl || k.metaKey || k.ctrlKey);
+  const plain = !mod && !(k.alt || k.altKey) && !s.typing;
+  if (mod && k.key === "1") return "toggle";
+  if (mod && (k.key === "k" || k.key === "K")) return "ack";
+  if (plain && k.key === "o") return s.drawerOpen ? "none" : "open";
+  if (plain && k.key === "a") return "ack";
+  if (k.key === "Escape") return s.panelOpen ? "close-panel" : s.drawerOpen ? "close-drawer" : "none";
+  return "none";
+}
+
+export type NavAction =
+  | { kind: "none" }
+  | { kind: "select"; index: number }
+  | { kind: "expand"; expanded: string | null }
+  | { kind: "open"; jobId: string };
+
+/** Operations board keys: j/k and arrows move inside the list, Enter expands in place, o opens the ticket. */
+export function opsNav(key: string, rows: ReadonlyArray<{ id: string }>, selected: number, expanded: string | null): NavAction {
+  if (rows.length === 0) return { kind: "none" };
+  const at = Math.min(rows.length - 1, Math.max(0, selected));
+  const current = rows[at]!;
+  if (key === "j" || key === "ArrowDown") return { kind: "select", index: Math.min(rows.length - 1, at + 1) };
+  if (key === "k" || key === "ArrowUp") return { kind: "select", index: Math.max(0, at - 1) };
+  if (key === "Enter") return { kind: "expand", expanded: expanded === current.id ? null : current.id };
+  if (key === "o") return { kind: "open", jobId: current.id };
+  return { kind: "none" };
+}
+
+export interface AlarmTile {
+  key: string;
+  jobId: string;
+  ticket: number;
+  priority: "p1" | "p2";
+  label: string;
+  age: string;
+  acknowledged: boolean;
+  /** Unacknowledged P1 tiles flash at 1 Hz; P2 tiles never flash. */
+  flashing: boolean;
+  firstOut: boolean;
+}
+
+/** Alarm tiles for the floor: one per job in P1 or P2, highest priority then oldest first. */
+export function alarmTiles(jobs: JobSummary[], acked: ReadonlySet<string>, now: number): AlarmTile[] {
+  const alarms = alarmsOf(jobs);
+  const first = firstOut(alarms, acked);
+  return alarms.map((a) => {
+    const acknowledged = acked.has(a.key);
+    return {
+      key: a.key,
+      jobId: a.jobId,
+      ticket: a.ticket,
+      priority: a.priority,
+      label: a.label,
+      age: age(a.since, now),
+      acknowledged,
+      flashing: a.priority === "p1" && !acknowledged,
+      firstOut: a.key === first,
+    };
+  });
+}
+
+export interface MenuItem {
+  action: "cancel" | "replay";
+  label: string;
+  /** Question the operator must confirm before the dashboard calls the API. */
+  confirm: string;
+  disabled: boolean;
+}
+
+/** Items of the job panel's ⋯ menu. Every item needs confirmation. */
+export function jobMenu(job: JobSummary, from: string): MenuItem[] {
+  return [
+    {
+      action: "replay",
+      label: `Replay from ${from}…`,
+      confirm: `Replay job #${job.ticket_number} from ${from}? The work after that station runs again.`,
+      disabled: false,
+    },
+    {
+      action: "cancel",
+      label: "Cancel job…",
+      confirm: `Cancel job #${job.ticket_number}? It moves to abandoned.`,
+      disabled: TERMINAL.includes(job.state),
+    },
+  ];
+}

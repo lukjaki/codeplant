@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { canOperate } from "../auth.ts";
 import { stateLabel, ticketUrl, time, usd } from "../format.ts";
-import { priorityOf, stationLabel, statusText, yourMove } from "../ops.ts";
+import { jobMenu, priorityOf, stationLabel, statusText, yourMove, type MenuItem } from "../ops.ts";
 import { REPLAY_FROM, type JobDetail, type JobSummary, type Me, type Project, type ReplayFrom } from "../types.ts";
 
 interface Props {
@@ -21,6 +21,7 @@ export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
   const [from, setFrom] = useState<ReplayFrom>("implement");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [menu, setMenu] = useState(false);
   const stamp = summary?.updated_at;
 
   useEffect(() => {
@@ -42,7 +43,6 @@ export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
   const job: JobSummary | undefined = summary ?? detail?.job;
   const project = projects.find((p) => p.id === job?.project_id);
   const operate = job ? canOperate(me, job.project_id) : false;
-  const terminal = job ? ["done", "merged", "abandoned", "declined"].includes(job.state) : true;
 
   const openFile = (run: string, f: string) => {
     setFile({ run, file: f, text: null });
@@ -52,14 +52,16 @@ export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
     );
   };
 
-  const act = async (what: "cancel" | "replay") => {
-    if (what === "cancel" && !window.confirm(`Cancel job #${job?.ticket_number}? It moves to abandoned.`)) return;
+  // Every menu action asks first; the API is called only after the operator confirms.
+  const act = async (item: MenuItem) => {
+    setMenu(false);
+    if (item.disabled || !window.confirm(item.confirm)) return;
     setBusy(true);
     setNotice(null);
     try {
-      if (what === "cancel") await api.cancel(jobId);
+      if (item.action === "cancel") await api.cancel(jobId);
       else await api.replay(jobId, from);
-      setNotice(what === "cancel" ? "Cancel requested." : `Replay from ${from} requested.`);
+      setNotice(item.action === "cancel" ? "Cancel requested." : `Replay from ${from} requested.`);
     } catch (e) {
       setNotice(`Failed: ${String(e)}`);
     } finally {
@@ -150,13 +152,21 @@ export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
                     ))}
                   </select>
                 </label>
-                <button disabled={busy} onClick={() => void act("replay")}>
-                  Replay
-                </button>
               </span>
-              <button disabled={busy || terminal} onClick={() => void act("cancel")} style={{ marginLeft: "auto" }}>
-                Cancel job…
-              </button>
+              <span className="job-menu">
+                <button aria-label="Job actions" aria-haspopup="menu" aria-expanded={menu} disabled={busy} onClick={() => setMenu((m) => !m)}>
+                  ⋯
+                </button>
+                {menu && (
+                  <span className="menu" role="menu">
+                    {jobMenu(job, from).map((item) => (
+                      <button key={item.action} role="menuitem" disabled={busy || item.disabled} onClick={() => void act(item)}>
+                        {item.label}
+                      </button>
+                    ))}
+                  </span>
+                )}
+              </span>
               {notice && <p className="muted small">{notice}</p>}
             </div>
           )}
