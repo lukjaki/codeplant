@@ -1,5 +1,5 @@
 import { MARKER } from "./commands.js";
-import type { ImplementReport, Plan, Repro, ReviewFinding, Round, Spec, VerifyReport } from "./contract/schemas.js";
+import type { AcceptanceCriterion, ImplementReport, Plan, Repro, ReviewFinding, Round, Spec, VerifyReport } from "./contract/schemas.js";
 
 /** Ticket and change-request comment bodies. Every one carries MARKER. */
 
@@ -83,6 +83,19 @@ export function renderEscalation(reason: string, details: string[]): string {
     ...(details.length ? ["", ...details.map((d) => `- ${d}`)] : []),
     "",
     "Approvers: `/retry <hint>` to try again with guidance, `/replan <guidance>` to go back to planning, `/revise <note>` to change the approved spec, or `/abandon`.",
+    "",
+    MARKER,
+  ].join("\n");
+}
+
+/** Body of a split part's sub-issue: its criteria and a link back to the parent ticket. */
+export function renderPartTicket(parentRef: string, partId: string, criteria: AcceptanceCriterion[]): string {
+  return [
+    `Part \`${partId}\` of ${parentRef}. codeplant builds these acceptance criteria in this part:`,
+    "",
+    ...criteria.map((a) => `- **${a.id}**: given ${a.given}, when ${a.when}, then ${a.then}`),
+    "",
+    `Parent ticket: ${parentRef}`,
     "",
     MARKER,
   ].join("\n");

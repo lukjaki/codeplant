@@ -1,3 +1,4 @@
+import { isOn } from "../flags.js";
 import type { Job, JobState } from "../store/types.js";
 import type { Ctx } from "./ctx.js";
 
@@ -27,6 +28,12 @@ const LABEL_FOR_STATE: Record<JobState, string | null> = {
 /** Every status label codeplant manages on tickets. The `codeplant` trigger label is not one of them. */
 export const STATUS_LABELS: readonly string[] = [...new Set(Object.values(LABEL_FOR_STATE).filter((l): l is string => l !== null))];
 
+/** The ticket a job talks on: its own sub-issue when it has one and `sub_issues` is on, else its ticket. */
+export function jobTicket(job: Job): number {
+  if (isOn("sub_issues") && job.sub_issue != null) return job.sub_issue;
+  return job.ticket_number;
+}
+
 export function statusLabel(state: JobState): string | null {
   return LABEL_FOR_STATE[state];
 }
@@ -48,12 +55,13 @@ export async function syncTicketStatus(ctx: Ctx, job: Job, to: JobState): Promis
   };
   try {
     const forge = ctx.forge(job);
-    const target = { kind: "ticket" as const, number: job.ticket_number };
+    const ticket = jobTicket(job);
+    const target = { kind: "ticket" as const, number: ticket };
     const want = statusLabel(to);
 
     let labels: string[] | undefined;
     try {
-      labels = (await forge.getTicket(job.ticket_number)).labels;
+      labels = (await forge.getTicket(ticket)).labels;
     } catch (err) {
       await failed("read", err);
     }

@@ -446,7 +446,9 @@ export class Engine {
   async intakeTicket(project: Project, ticketNumber: number, triggeredBy: string | null, triggeredAt?: string | null): Promise<Job | null> {
     const { store } = this.deps;
     const forge = this.deps.forge(project);
-    const jobs = (await store.listJobs({ projectId: project.id })).filter((j) => j.ticket_number === ticketNumber);
+    const all = await store.listJobs({ projectId: project.id });
+    if (isOn("sub_issues") && all.some((j) => j.sub_issue === ticketNumber)) return null;
+    const jobs = all.filter((j) => j.ticket_number === ticketNumber);
     const topLevel = jobs.filter((j) => !j.parent_job_id).sort((a, b) => a.created_at.localeCompare(b.created_at) || runNumber(a) - runNumber(b));
     const latest = topLevel[topLevel.length - 1];
     if (latest) {

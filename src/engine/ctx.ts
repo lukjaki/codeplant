@@ -14,7 +14,7 @@ import type { SecretProvider } from "../secrets.js";
 import type { Job, JobPatch, JobState, JobStore } from "../store/types.js";
 import type { ShellRun } from "../verify.js";
 import { archiveRun, discardUncommitted, ensureWorktree, uncommittedFiles } from "../workspace.js";
-import { syncTicketStatus } from "./ticket-status.js";
+import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 
 /** The agent could not work at all; retrying the station would only fail the same way. */
 export class AgentFailedError extends Error {
@@ -274,7 +274,7 @@ export class Ctx {
   }
 
   async escalate(job: Job, reason: string, details: string[], resume: JobState): Promise<boolean> {
-    const gate = await this.forge(job).postComment(job.ticket_number, renderEscalation(reason, details));
+    const gate = await this.forge(job).postComment(jobTicket(job), renderEscalation(reason, details));
     await this.event(job, "escalated", { reason, details, resume });
     await this.transition(job, "escalated", { resume_state: resume, escalation_reason: reason, gate_comment_id: gate });
     return true;
