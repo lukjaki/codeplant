@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { runDoctor } from "../src/doctor.js";
-import { setFlag } from "../src/flags.js";
 import { cloneUrl } from "../src/forge/urls.js";
 import { EncryptedFileSecretProvider, EnvSecretProvider } from "../src/secrets.js";
 import { runSetup, type SetupOptions } from "../src/setup.js";
@@ -25,7 +24,6 @@ interface Fixture {
 }
 
 async function fixture(repoUrl = "https://github.com/acme/widget.git"): Promise<Fixture> {
-  setFlag("setup_command", true);
   const root = tempDir("codeplant-setup-");
   const { local, origin } = await makeRepo(root, SAMPLE_REPO);
   await git(local, "remote", "set-url", "origin", repoUrl);

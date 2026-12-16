@@ -5,7 +5,6 @@ import type { Readable, Writable } from "node:stream";
 import { type Document, isMap, isSeq, parseDocument, parse as parseYaml } from "yaml";
 import { type Config, expandHome, loadConfig, parseConfig, type Project, ProjectSchema } from "./config.js";
 import { checkClone, findCommand, runDoctor } from "./doctor.js";
-import { isOn } from "./flags.js";
 import type { Forge } from "./forge/types.js";
 import { cloneUrl } from "./forge/urls.js";
 import { forgeFactory, secretProvider } from "./runtime.js";
@@ -13,7 +12,7 @@ import type { SecretProvider } from "./secrets.js";
 import { exec } from "./util/exec.js";
 
 /**
- * `codeplant setup` (flag `setup_command`): ask a few questions, find good defaults, and add or
+ * `codeplant setup`: ask a few questions, find good defaults, and add or
  * update one project in the config file. Every write shows a diff first and keeps a .bak copy.
  * Streams, PATH and the forge are injectable, so tests run without a terminal.
  */
@@ -293,7 +292,6 @@ function splitList(value: string): string[] {
 }
 
 export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
-  if (!isOn("setup_command")) throw new Error("codeplant setup needs the setup_command feature flag");
   const say = (line: string) => void opts.output.write(`${line}\n`);
   const forgeKind = typeof opts.forge === "string" ? opts.forge : undefined;
   const openForge = forgeOpener(opts);

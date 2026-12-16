@@ -45,12 +45,12 @@ Answer the grilling rounds in the issue comments and approve the spec with `/app
 - `init`, `secrets set <name>`, `secrets list`, `config example`.
 - `clean [--dry-run]`: remove the worktrees, scratch directories and branches of finished jobs, and orphan directories. `--dry-run` prints "would remove" lines and changes nothing.
 - `doctor [--offline]`: check the local setup and print the fix for each problem.
-- `setup [options]`: ask a few questions and add or update a project in the config (needs the `setup_command` flag, see below).
+- `setup [options]`: ask a few questions and add or update a project in the config.
 - `-p/--project <id>` selects the project for `init`, `ledger`, `baseline` and `secrets`. The global `-c/--config <path>` selects the config file for every command.
 
 ## codeplant setup
 
-`codeplant setup` asks a few questions and adds a project to the config file, or updates one. The command needs the `setup_command` flag: list it under `flags:` in `~/.codeplant/config.yml`.
+`codeplant setup` asks a few questions and adds a project to the config file, or updates one.
 
 ```bash
 ./dist/cli.js setup
