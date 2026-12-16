@@ -30,6 +30,8 @@ export interface MenuInput {
   restartAfterUpdate?: boolean;
   /** The status from the update watcher. */
   update?: UpdateStatus;
+  /** Whether ~/.codeplant/config.yml exists. When false, Start is disabled (AC-16). Omitted means it exists. */
+  configExists?: boolean;
 }
 
 export function menuState(input: MenuInput): MenuState {
@@ -42,7 +44,7 @@ export function menuState(input: MenuInput): MenuState {
   if (input.update === "restart-pending") label = "Restart pending";
   return {
     label,
-    start: cli.kind === "found" && supervisor === "stopped",
+    start: cli.kind === "found" && supervisor === "stopped" && input.configExists !== false,
     stop: owned || supervisor === "starting",
     restart: owned && input.restartAfterUpdate !== true,
     openDashboard: running,
