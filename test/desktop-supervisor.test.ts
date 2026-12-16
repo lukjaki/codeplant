@@ -1,9 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { DEFAULT_ADDRESS, readServerAddress } from "../desktop/src/address.js";
 import type { FoundCli } from "../desktop/src/cli.js";
 import { probe } from "../desktop/src/health.js";
 import { createSupervisor } from "../desktop/src/supervisor.js";
-import { setFlag } from "../src/flags.js";
 import { FakeClock, FakeFs, FakeHttp, FakeSpawner } from "./desktop-fakes.js";
 
 const CLI: FoundCli = { kind: "found", path: "/opt/homebrew/bin/codeplant", envPath: "/usr/bin:/opt/homebrew/bin" };
@@ -28,8 +27,6 @@ async function runningOwned() {
 }
 
 describe("desktop server address and health", () => {
-  beforeEach(() => setFlag("desktop_app", true));
-
   it("reads server.host and server.port from the config file", async () => {
     const fs = new FakeFs();
     fs.files.set("/home/.codeplant/config.yml", "server:\n  host: 0.0.0.0\n  port: 8080\nprojects: []\n");
@@ -59,8 +56,6 @@ describe("desktop server address and health", () => {
 });
 
 describe("desktop supervisor", () => {
-  beforeEach(() => setFlag("desktop_app", true));
-
   it("AC-4 spawns codeplant start with the login shell PATH and becomes running (owned)", async () => {
     const { spawner, supervisor } = await runningOwned();
     expect(spawner.spawned).toHaveLength(1);
@@ -169,17 +164,6 @@ describe("desktop supervisor", () => {
     expect(await supervisor.restart(CLI)).toBe("running-external");
     expect(spawner.spawned).toHaveLength(0);
     expect(spawner.signals).toEqual([]);
-  });
-
-  it("restart throws while desktop_app is off", async () => {
-    const { supervisor } = setup();
-    setFlag("desktop_app", false);
-    await expect(supervisor.restart(CLI)).rejects.toThrow(/desktop_app/);
-  });
-
-  it("createSupervisor throws while desktop_app is off", () => {
-    setFlag("desktop_app", false);
-    expect(() => setup()).toThrow(/desktop_app/);
   });
 });
 

@@ -1,6 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { resolveCli } from "../desktop/src/cli.js";
-import { setFlag } from "../src/flags.js";
 import { FakeFs, FakeShell } from "./desktop-fakes.js";
 
 const LOGIN_PATH = "/usr/bin:/opt/homebrew/bin:/Users/me/Library/pnpm";
@@ -12,8 +11,6 @@ function loginShell(path = LOGIN_PATH) {
 }
 
 describe("desktop CLI discovery", () => {
-  beforeEach(() => setFlag("desktop_app", true));
-
   it("AC-1 finds codeplant on the login shell PATH", async () => {
     const fs = new FakeFs();
     fs.executables.add("/opt/homebrew/bin/codeplant");
@@ -53,10 +50,5 @@ describe("desktop CLI discovery", () => {
     const shell = new FakeShell(() => ({ code: 1, stdout: "", stderr: "boom" }));
     const cli = await resolveCli({ cliPath: "", shellPath: "/bin/zsh", shell, fs: new FakeFs() });
     expect(cli.kind).toBe("not-found");
-  });
-
-  it("resolveCli throws while desktop_app is off", async () => {
-    setFlag("desktop_app", false);
-    await expect(resolveCli({ cliPath: "", shellPath: "/bin/zsh", shell: loginShell(), fs: new FakeFs() })).rejects.toThrow(/desktop_app/);
   });
 });

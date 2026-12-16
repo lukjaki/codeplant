@@ -1,4 +1,3 @@
-import { requireDesktopApp } from "./flag.js";
 import { isWaiting, type JobInfo, waitingCount } from "./jobs.js";
 import type { Clock } from "./ports.js";
 import type { Settings } from "./settings.js";
@@ -38,14 +37,12 @@ const HOUR_MS = 60 * 60 * 1000;
  * With notify off, the rule emits nothing, but the waiting count still updates (AC-10).
  */
 export function createNotificationRule(opts: NotificationRuleOptions): NotificationRule {
-  requireDesktopApp();
   const { clock } = opts;
   /** Waiting job id → the time of its last notice, or when the rule first saw it wait. */
   let waitingSince: Map<string, number> | undefined;
 
   return {
     process(jobs) {
-      requireDesktopApp();
       const settings = opts.settings();
       const now = clock.now();
       const first = waitingSince === undefined;

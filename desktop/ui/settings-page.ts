@@ -1,6 +1,5 @@
 /** The Settings window: a form over the app settings file. */
 import { emit } from "@tauri-apps/api/event";
-import { loadConfigFlags } from "../src/flag.js";
 import { loadSettings, saveSettings, type Settings } from "../src/settings.js";
 import { tauriFs, tauriShell } from "./adapters.js";
 import { appPaths } from "./paths.js";
@@ -15,8 +14,7 @@ function input(id: string): HTMLInputElement {
 
 async function main(): Promise<void> {
   const fs = tauriFs(tauriShell());
-  const { configFile, settingsFile } = await appPaths();
-  if (!(await loadConfigFlags(fs, configFile))) return;
+  const { settingsFile } = await appPaths();
   const settings = await loadSettings(fs, settingsFile);
   for (const key of BOOLS) input(key).checked = settings[key];
   input("remindEveryHours").value = String(settings.remindEveryHours);

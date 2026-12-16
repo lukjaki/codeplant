@@ -1,5 +1,4 @@
 import type { CliResult } from "./cli.js";
-import { requireDesktopApp } from "./flag.js";
 import type { Settings } from "./settings.js";
 import type { Supervisor } from "./supervisor.js";
 
@@ -16,7 +15,6 @@ export interface AppOpenInput {
  * the config file exists, the CLI is found and no factory answers /healthz. Returns whether it started one.
  */
 export async function onAppOpen(input: AppOpenInput): Promise<boolean> {
-  requireDesktopApp();
   const { settings, configExists, cli, supervisor } = input;
   if ((await supervisor.poll()) !== "stopped") return false;
   if (!settings.startOnOpen || !configExists || cli.kind !== "found") return false;

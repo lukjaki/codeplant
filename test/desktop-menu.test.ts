@@ -1,14 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { CliResult } from "../desktop/src/cli.js";
 import { menuState } from "../desktop/src/menu.js";
-import { setFlag } from "../src/flags.js";
 
 const FOUND: CliResult = { kind: "found", path: "/opt/homebrew/bin/codeplant", envPath: "/usr/bin" };
 const NOT_FOUND: CliResult = { kind: "not-found", envPath: "/usr/bin", instructions: "Install codeplant" };
 
 describe("desktop menu state", () => {
-  beforeEach(() => setFlag("desktop_app", true));
-
   it("AC-3 a not-found CLI disables Start", () => {
     const menu = menuState({ cli: NOT_FOUND, supervisor: "stopped" });
     expect(menu.start).toBe(false);
@@ -67,10 +64,5 @@ describe("desktop menu state", () => {
     expect(menuState({ cli: FOUND, supervisor: "running-owned", restartAfterUpdate: true }).restart).toBe(false);
     expect(menuState({ cli: FOUND, supervisor: "running-external", restartAfterUpdate: false, update: "idle" }).restart).toBe(false);
     expect(menuState({ cli: FOUND, supervisor: "running-external", restartAfterUpdate: true }).restart).toBe(false);
-  });
-
-  it("menuState throws while desktop_app is off", () => {
-    setFlag("desktop_app", false);
-    expect(() => menuState({ cli: FOUND, supervisor: "stopped" })).toThrow(/desktop_app/);
   });
 });

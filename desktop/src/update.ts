@@ -1,5 +1,4 @@
 import type { FoundCli } from "./cli.js";
-import { requireDesktopApp } from "./flag.js";
 import { isActive, type JobInfo } from "./jobs.js";
 import type { Clock, Shell } from "./ports.js";
 import type { Settings } from "./settings.js";
@@ -34,7 +33,6 @@ export interface UpdateWatcher {
 }
 
 export function createUpdateWatcher(opts: UpdateWatcherOptions): UpdateWatcher {
-  requireDesktopApp();
   const { shell, clock, supervisor } = opts;
   const intervalMs = opts.intervalMs ?? 30 * 60 * 1000;
   /** The version the running factory uses. */
@@ -67,12 +65,10 @@ export function createUpdateWatcher(opts: UpdateWatcherOptions): UpdateWatcher {
     intervalMs,
 
     due() {
-      requireDesktopApp();
       return lastCheck === undefined || clock.now() - lastCheck >= intervalMs;
     },
 
     async check(cli) {
-      requireDesktopApp();
       lastCheck = clock.now();
       const version = await readVersion(cli);
       if (version === undefined) return status();
@@ -86,7 +82,6 @@ export function createUpdateWatcher(opts: UpdateWatcherOptions): UpdateWatcher {
     },
 
     async tick(cli, jobs) {
-      requireDesktopApp();
       if (!pending) return status();
       if (!owned() || !autoRestart()) {
         pending = false;
@@ -100,7 +95,6 @@ export function createUpdateWatcher(opts: UpdateWatcherOptions): UpdateWatcher {
     },
 
     status() {
-      requireDesktopApp();
       return status();
     },
   };

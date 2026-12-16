@@ -1,4 +1,3 @@
-import { requireDesktopApp } from "./flag.js";
 import type { Fs } from "./ports.js";
 
 /** The app's own preferences (D6). codeplant never reads this file. */
@@ -33,7 +32,6 @@ const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fa
 
 /** Reads the settings file. A missing file, invalid JSON, a missing key or a wrong value gives the default. */
 export async function loadSettings(fs: Fs, file: string): Promise<Settings> {
-  requireDesktopApp();
   let raw: unknown = undefined;
   try {
     raw = JSON.parse(await fs.readText(file));
@@ -56,7 +54,6 @@ export async function loadSettings(fs: Fs, file: string): Promise<Settings> {
 
 /** Writes the settings file, and creates its folder first. */
 export async function saveSettings(fs: Fs, file: string, settings: Settings): Promise<void> {
-  requireDesktopApp();
   const slash = file.lastIndexOf("/");
   if (slash > 0) await fs.mkdir(file.slice(0, slash));
   await fs.writeText(file, `${JSON.stringify(settings, null, 2)}\n`);

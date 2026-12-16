@@ -1,5 +1,4 @@
 import { parse } from "yaml";
-import { requireDesktopApp } from "./flag.js";
 import type { Fs } from "./ports.js";
 
 export interface ServerAddress {
@@ -12,7 +11,6 @@ export const DEFAULT_ADDRESS: Readonly<ServerAddress> = Object.freeze({ host: "1
 
 /** Reads server.host and server.port from ~/.codeplant/config.yml; missing values give the CLI defaults. */
 export async function readServerAddress(fs: Fs, configFile: string): Promise<ServerAddress> {
-  requireDesktopApp();
   let doc: unknown = undefined;
   try {
     doc = parse(await fs.readText(configFile));

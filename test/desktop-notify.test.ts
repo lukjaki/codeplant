@@ -1,8 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { JobInfo } from "../desktop/src/jobs.js";
 import { createNotificationRule } from "../desktop/src/notify.js";
 import { DEFAULT_SETTINGS, type Settings } from "../desktop/src/settings.js";
-import { setFlag } from "../src/flags.js";
 import { FakeClock } from "./desktop-fakes.js";
 
 const HOUR = 60 * 60 * 1000;
@@ -17,8 +16,6 @@ function setup(overrides: Partial<Settings> = {}) {
 }
 
 describe("desktop notification rule", () => {
-  beforeEach(() => setFlag("desktop_app", true));
-
   it("AC-8 emits exactly one notification when a job moves into awaiting_*, with sound when sound is on", () => {
     const { rule } = setup({ notify: true, sound: true });
     expect(rule.process([job("j1", "planning"), job("j2", "implementing")]).notifications).toEqual([]);
@@ -104,10 +101,5 @@ describe("desktop notification rule", () => {
     expect(rule.process([job("j1", "grilling")]).notifications).toEqual([]);
     clock.time += 4 * HOUR;
     expect(rule.process([]).notifications).toEqual([]);
-  });
-
-  it("createNotificationRule throws while desktop_app is off", () => {
-    setFlag("desktop_app", false);
-    expect(() => setup()).toThrow(/desktop_app/);
   });
 });
