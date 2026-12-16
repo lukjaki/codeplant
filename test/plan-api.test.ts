@@ -118,6 +118,17 @@ describe("production plan API", () => {
     expect((await post("order", { order: ["app-3", "app-2", "app-1"] })).status).toBe(200);
   });
 
+  it("AC-20 moving a job that has not started past a started job answers 200", async () => {
+    setFlag("production_plan", true);
+    await start(false);
+    await store.savePlan({ ...emptyPlan("app"), order: ["app-1", "app-3", "app-2"] });
+    expect((await post("order", { order: ["app-2", "app-1", "app-3"] })).status).toBe(200);
+    expect((await store.getPlan("app")).order).toEqual(["app-2", "app-1", "app-3"]);
+    expect((await post("order", { order: ["app-1", "app-2", "app-3"] })).status).toBe(200);
+    expect((await post("order", { order: ["app-1", "app-2"] })).status).toBe(409);
+    expect((await store.getPlan("app")).order).toEqual(["app-1", "app-2", "app-3"]);
+  });
+
   it("AC-20 the pins path also refuses to pin a job past its first implement run with 409", async () => {
     setFlag("production_plan", true);
     await start(false);

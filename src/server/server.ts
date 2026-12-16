@@ -11,7 +11,7 @@ import { HeartbeatWriter } from "../heartbeat.js";
 import { summary } from "../jobs.js";
 import { isOn } from "../flags.js";
 import { buildLedger } from "../ledger.js";
-import { startedImplement } from "../plan/order.js";
+import { movedStartedJobs, startedImplement } from "../plan/order.js";
 import { extendTonight, parseHm, startNow, windowState } from "../plan/window.js";
 import type { SecretProvider } from "../secrets.js";
 import { collectFactoryStatus } from "../status.js";
@@ -472,7 +472,7 @@ export class CodeplantServer {
       const unknown = order.filter((id) => !jobs.has(id));
       if (unknown.length || new Set(order).size !== order.length) throw new HttpError(400, `order has unknown or repeated job ids: ${unknown.join(", ")}`);
       const moved = [...new Set([...plan.order, ...order])].filter((id) => plan.order.indexOf(id) !== order.indexOf(id));
-      const started = moved.filter((id) => jobs.get(id) && startedImplement(jobs.get(id)!));
+      const started = movedStartedJobs(plan.order, order, (id) => !!jobs.get(id) && startedImplement(jobs.get(id)!));
       if (started.length) throw new HttpError(409, `already past the first implement run: ${started.join(", ")}`);
       next = { ...plan, order };
       affected = moved;
