@@ -40,6 +40,22 @@ describe("desktop first run", () => {
     expect(lines).toEqual([`${CLI.path} config example`, `open -t ${CONFIG}`, `${CLI.path} doctor --offline`]);
   });
 
+  it("AC-16 accept runs the CLI given at creation, not a value that is not a found CLI", async () => {
+    const fs = new FakeFs();
+    const sh = shell();
+    const firstRun = createFirstRun({ fs, shell: sh, configFile: CONFIG, cli: CLI });
+    const result = await firstRun.accept({ path: CONFIG } as unknown as FoundCli);
+    expect(fs.files.get(CONFIG)).toBe(EXAMPLE);
+    expect(result).toEqual({ written: true, doctor: "doctor: all checks pass" });
+    const lines = sh.calls.map((c) => [c.command, ...c.args].join(" "));
+    expect(lines).toEqual([`${CLI.path} config example`, `open -t ${CONFIG}`, `${CLI.path} doctor --offline`]);
+    // With no argument, accept uses the CLI given at creation too.
+    const fs2 = new FakeFs();
+    const sh2 = shell();
+    expect((await createFirstRun({ fs: fs2, shell: sh2, configFile: CONFIG, cli: CLI }).accept()).written).toBe(true);
+    expect(sh2.calls[0]?.command).toBe(CLI.path);
+  });
+
   it("AC-17 reports no first run and never writes when the config file exists (FakeFs and a real temporary folder with nodeFs)", async () => {
     const fs = new FakeFs();
     fs.files.set(CONFIG, "mine: true\n");
