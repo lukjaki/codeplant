@@ -6,13 +6,11 @@ import {
   activityByJob,
   factoryLineText,
   jobActivityText,
-  probeStatus,
   startActivityPolling,
 } from "../dashboard/src/activity.js";
 import type { ActivityStatus, FactoryStatus } from "../dashboard/src/types.js";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { CodeplantServer } from "../src/server/server.js";
 import { SqliteStore } from "../src/store/sqlite.js";
@@ -29,7 +27,6 @@ const factory = (patch: Partial<FactoryStatus> = {}): FactoryStatus => ({
 
 describe("dashboard factory activity", () => {
   it("AC-25 header factory line texts", () => {
-    setFlag("factory_activity", true);
     const now = new Date(2026, 11, 16, 15, 0, 0);
     const tick = new Date(now.getTime() - 12_000).toISOString();
     expect(factoryLineText(factory({ last_tick_at: tick }), now)).toBe("factory running (last tick 12 s ago)");
@@ -42,7 +39,6 @@ describe("dashboard factory activity", () => {
   });
 
   it("AC-25 activity and reason per job", () => {
-    setFlag("factory_activity", true);
     const status: ActivityStatus = {
       factory: factory(),
       projects: [
@@ -98,7 +94,6 @@ describe("dashboard factory activity", () => {
     });
 
     it("AC-25 dashboard refreshes the activity every 10 seconds without a reload", async () => {
-      setFlag("factory_activity", true);
       await start();
       const now = new Date().toISOString();
       await store.writeHeartbeat({ host: hostname(), pid: 4242, written_at: now, last_tick_at: null, poll_interval_seconds: 3600, jobs: [] });
@@ -131,13 +126,6 @@ describe("dashboard factory activity", () => {
       expect(jobActivityText(activityByJob(seen[1]!).get(job.id)!)).toBe("queued: monthly budget reached");
       stop();
       expect(tick).toBeNull();
-    });
-
-    it("AC-25 no activity polling with factory_activity off", async () => {
-      await start();
-      const { status, activityOn } = await probeStatus(get);
-      expect(activityOn).toBe(false);
-      expect(status).toEqual({ server: { restart_needed: false, start: null, current: null }, run: null });
     });
   });
 });

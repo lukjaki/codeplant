@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { Sessions } from "../src/server/auth.js";
 import { CodeplantServer } from "../src/server/server.js";
@@ -61,7 +60,7 @@ describe("codeplant serve", () => {
       const runStart = { version: "0.0.1", hash: "a".repeat(64) };
       const runNow = { version: "0.0.2", hash: "b".repeat(64) };
       writeRunStatus(server.config.data_dir, { restart_needed: true, start: runStart, current: runNow });
-      const body = (await (await fetch(`${base}/api/status`)).json()) as Record<string, Record<string, unknown>>;
+      const body = (await (await fetch(`${base}/api/processes`)).json()) as Record<string, Record<string, unknown>>;
       expect(body.server).toEqual({ restart_needed: true, start: checker.start, current: computeFingerprint(dir) });
       expect(body.server!.start).not.toEqual(body.server!.current);
       expect(body.run).toMatchObject({ restart_needed: true, start: runStart, current: runNow });
@@ -69,7 +68,7 @@ describe("codeplant serve", () => {
 
     it("AC-7 reports no restart for the server and no known run process status", async () => {
       await start();
-      const body = (await (await fetch(`${base}/api/status`)).json()) as Record<string, unknown>;
+      const body = (await (await fetch(`${base}/api/processes`)).json()) as Record<string, unknown>;
       expect(body).toEqual({ server: { restart_needed: false, start: null, current: null }, run: null });
     });
   });
@@ -186,7 +185,6 @@ describe("codeplant serve", () => {
     const oauthEnv = { CODEPLANT_OAUTH_CLIENT_SECRET: "cs", CODEPLANT_SESSION_SECRET: "ss" };
 
     it("AC-24 GET /api/status returns { factory, projects } with only the visible project", async () => {
-      setFlag("factory_activity", true);
       await start(oauth, oauthEnv, undefined, ["other"]);
       const now = new Date().toISOString();
       await store.writeHeartbeat({ host: "box", pid: 4242, written_at: now, last_tick_at: now, poll_interval_seconds: 60, jobs: [] });
@@ -210,22 +208,10 @@ describe("codeplant serve", () => {
       expect(Object.keys(body.projects[0]!).sort()).toEqual(Object.keys(cli.projects[0]!).sort());
     });
 
-    it("GET /api/status leaves out factory and projects while factory_activity is off", async () => {
-      await start();
-      const body = (await (await fetch(`${base}/api/status`)).json()) as Record<string, unknown>;
-      expect(Object.keys(body).sort()).toEqual(["run", "server"]);
-    });
-
-    it("AC-24 GET /api/processes returns the restart status while factory_activity is on", async () => {
-      setFlag("factory_activity", true);
+    it("AC-24 GET /api/processes returns the restart status", async () => {
       await start();
       const body = (await (await fetch(`${base}/api/processes`)).json()) as Record<string, unknown>;
       expect(body).toEqual({ server: { restart_needed: false, start: null, current: null }, run: null });
-    });
-
-    it("GET /api/processes is 404 while factory_activity is off", async () => {
-      await start();
-      expect((await fetch(`${base}/api/processes`)).status).toBe(404);
     });
   });
 

@@ -2,12 +2,11 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { JobStore } from "../src/store/types.js";
 import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
 
-/** Scheduler reasons for held jobs (ticket #34, flag `factory_activity`). */
+/** Scheduler reasons for held jobs (ticket #34). */
 describe("scheduler queued reasons", () => {
   let store: JobStore;
   let root: string;
@@ -45,7 +44,6 @@ describe("scheduler queued reasons", () => {
   }
 
   it("AC-4 a job with an unmerged dependency gets queued_reason dependency and its note does not change", async () => {
-    setFlag("factory_activity", true);
     await store.createJob("app", 1, { state: "implementing", implement_runs: 1 });
     await store.createJob("app", 2, { state: "planning", depends_on: ["app-1"], note: "split part 2" });
     await store.createJob("app", 3, { state: "grilling" });
@@ -60,7 +58,6 @@ describe("scheduler queued reasons", () => {
   });
 
   it("AC-5 max_concurrent_jobs 1 starts one job and marks the other two global_limit", async () => {
-    setFlag("factory_activity", true);
     const e = engine({ maxJobs: 1, projects: ["a", "b", "c"] });
     for (const p of ["a", "b", "c"]) await store.createJob(p, 1, { state: "planning" });
     const picked = await e.runnable();
@@ -71,7 +68,6 @@ describe("scheduler queued reasons", () => {
   });
 
   it("AC-6 limits.max_concurrent 1 starts one job and marks the other project_limit", async () => {
-    setFlag("factory_activity", true);
     const e = engine({ maxJobs: 10, limits: { max_concurrent: 1 } });
     await store.createJob("app", 1, { state: "planning" });
     await store.createJob("app", 2, { state: "planning" });
@@ -81,7 +77,6 @@ describe("scheduler queued reasons", () => {
   });
 
   it("AC-7 a reached monthly budget holds a new grilling job with queued_reason budget and no held note", async () => {
-    setFlag("factory_activity", true);
     await store.createJob("app", 1, { state: "merged", cost_usd: 60 });
     await store.createJob("app", 2, { state: "grilling" });
     const picked = await engine({ limits: { monthly_budget_usd: 50 } }).runnable();
@@ -93,7 +88,6 @@ describe("scheduler queued reasons", () => {
   });
 
   it("AC-8 a full review queue holds a new implementing job with queued_reason review_queue and no held note", async () => {
-    setFlag("factory_activity", true);
     const picked = await (await fullReviewQueue()).runnable();
     expect(picked).toEqual([]);
     const j = await job("app-2");
@@ -103,7 +97,6 @@ describe("scheduler queued reasons", () => {
   });
 
   it("AC-9 three ticks with the same reason append exactly one held event", async () => {
-    setFlag("factory_activity", true);
     const e = await fullReviewQueue();
     for (let i = 0; i < 3; i++) await e.runnable();
     const events = await held("app-2");
@@ -112,7 +105,6 @@ describe("scheduler queued reasons", () => {
   });
 
   it("AC-10 a job that starts after its block is removed has queued_reason null and no new held event", async () => {
-    setFlag("factory_activity", true);
     const e = await fullReviewQueue();
     await e.runnable();
     // The block is recorded first, so the null below proves the scheduler cleared it.
@@ -124,13 +116,5 @@ describe("scheduler queued reasons", () => {
     expect(picked.map((j) => j.id)).toEqual(["app-2"]);
     expect((await job("app-2")).queued_reason).toBeNull();
     expect(await store.listEvents("app-2")).toHaveLength(before);
-  });
-
-  it("with factory_activity off the scheduler writes no queued_reason and keeps the held note", async () => {
-    const picked = await (await fullReviewQueue()).runnable();
-    expect(picked).toEqual([]);
-    const j = await job("app-2");
-    expect(j.queued_reason ?? null).toBeNull();
-    expect(j.note).toBe("held: review queue full");
   });
 });

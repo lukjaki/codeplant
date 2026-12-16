@@ -1,7 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isOn } from "../flags.js";
 import {
   type Attribution,
   type BaselineChangeRequest,
@@ -50,7 +49,7 @@ CREATE TABLE IF NOT EXISTS attributions (
 );
 `;
 
-/** Created on the first heartbeat call while `factory_activity` is on, so a flag-off store stays as before. */
+/** Created on the first heartbeat call, so a store that never writes a heartbeat has no such table. */
 const HEARTBEATS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS heartbeats (
   host TEXT NOT NULL,
@@ -201,7 +200,6 @@ export class SqliteStore implements JobStore {
   }
 
   async writeHeartbeat(hb: Heartbeat): Promise<void> {
-    if (!isOn("factory_activity")) return;
     this.ensureHeartbeats();
     this.db
       .prepare(`INSERT INTO heartbeats (host, pid, doc) VALUES (?, ?, ?) ON CONFLICT (host, pid) DO UPDATE SET doc = excluded.doc`)
@@ -209,7 +207,6 @@ export class SqliteStore implements JobStore {
   }
 
   async listHeartbeats(): Promise<Heartbeat[]> {
-    if (!isOn("factory_activity")) return [];
     this.ensureHeartbeats();
     return (this.db.prepare(`SELECT doc FROM heartbeats ORDER BY host, pid`).all() as Row[]).map(
       (r) => JSON.parse(String(r.doc)) as Heartbeat,

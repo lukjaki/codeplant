@@ -29,7 +29,7 @@ export interface AppState {
   replay: ReplayState;
   error: string | null;
   status: Status | null;
-  /** The factory and job activity; null while the server has `factory_activity` off. */
+  /** The factory and job activity; null before the first load. */
   activity: ActivityStatus | null;
 }
 
@@ -96,13 +96,13 @@ let stopActivity: (() => void) | null = null;
 
 /**
  * Load the process status for the restart banner. A failure keeps the last known status.
- * When the server has `factory_activity` on, also start polling the factory and job activity.
+ * Also start polling the factory and job activity.
  */
 export async function loadStatus(): Promise<void> {
   try {
-    const { status, activityOn } = await api.statusWithSource();
+    const status = await api.status();
     set({ status });
-    if (activityOn && !stopActivity) {
+    if (!stopActivity) {
       stopActivity = startActivityPolling({
         load: api.activity,
         onData: (activity) => set({ activity }),
@@ -113,7 +113,7 @@ export async function loadStatus(): Promise<void> {
       });
     }
   } catch {
-    // an older server has no /api/status; show no banner
+    // an older server has no /api/processes; show no banner
   }
 }
 

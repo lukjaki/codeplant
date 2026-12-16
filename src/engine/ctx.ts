@@ -6,7 +6,6 @@ import { type Plan, PlanSchema, type Spec, SpecSchema } from "../contract/schema
 import { parseFrontmatter, validateFile } from "../contract/validate.js";
 import type { AgentDriver, AgentRunRequest, AgentRunResult, StationName } from "../drivers/types.js";
 import type { Forge } from "../forge/types.js";
-import { isOn } from "../flags.js";
 import { renderEscalation } from "../render.js";
 import { HostSandbox } from "../sandbox/host.js";
 import type { CommandRunner, Sandbox } from "../sandbox/types.js";
@@ -98,7 +97,7 @@ export class Ctx {
   readonly log: (message: string) => void;
   readonly sandbox: Sandbox;
   private readonly sandboxIds = new Set<string>();
-  /** The live activity of each running station run, by job id (flag `factory_activity`). */
+  /** The live activity of each running station run, by job id. */
   readonly activity = new Map<string, ActivityTracker>();
 
   constructor(readonly deps: EngineDeps) {
@@ -251,7 +250,7 @@ export class Ctx {
       model: opts.model ?? agentFor(project, key).model,
       env: await this.agentEnv(project),
     };
-    const result = isOn("factory_activity") ? await this.runTracked(job, station, driver, request) : await driver.run(request);
+    const result = await this.runTracked(job, station, driver, request);
     await this.event(job, "agent_run", { station, driver: driver.name, ...result });
     if (result.costUsd) {
       const fresh = await this.reload(job);
@@ -313,7 +312,7 @@ export class Ctx {
       usage_limit_until: until.toISOString(),
       usage_limit_held_ms: (fresh.usage_limit_held_ms ?? 0) + Math.max(0, until.getTime() - now.getTime()),
       note,
-      ...(isOn("factory_activity") ? { queued_reason: "usage_limit" as const } : {}),
+      queued_reason: "usage_limit",
     });
     await this.event(job, "held", { reason: "usage limit", driver: e.driverName, resumes_at: until.toISOString(), message: e.agentMessage });
     this.log(`[${job.id}] ${note} (${e.driverName})`);

@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { setFlag } from "../src/flags.js";
 import type { Heartbeat } from "../src/store/types.js";
 
 /**
@@ -60,7 +59,6 @@ describe("PostgresStore heartbeats (fake pool)", () => {
   beforeEach(() => fake.state.reset());
 
   it("AC-1 PostgresStore keys heartbeats by host and pid, and a rewrite replaces only its own record", async () => {
-    setFlag("factory_activity", true);
     const store = await PostgresStore.connect("postgres://fake");
     await store.writeHeartbeat(hb("b", 2, "2026-03-01T10:00:00.000Z"));
     await store.writeHeartbeat(hb("a", 1, "2026-03-01T10:00:00.000Z"));
@@ -77,20 +75,11 @@ describe("PostgresStore heartbeats (fake pool)", () => {
   });
 
   it("retries table creation after a failure", async () => {
-    setFlag("factory_activity", true);
     const store = await PostgresStore.connect("postgres://fake");
     fake.state.failCreate = 1;
     await expect(store.listHeartbeats()).rejects.toThrow("create failed");
     expect(fake.state.log).toContain("ROLLBACK");
     expect(await store.listHeartbeats()).toEqual([]);
     expect(createCount()).toBe(2);
-  });
-
-  it("does nothing while factory_activity is off", async () => {
-    const store = await PostgresStore.connect("postgres://fake");
-    await store.writeHeartbeat(hb("a", 1, "2026-03-01T10:00:00.000Z"));
-    expect(await store.listHeartbeats()).toEqual([]);
-    expect(createCount()).toBe(0);
-    expect(fake.state.rows.size).toBe(0);
   });
 });

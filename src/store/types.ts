@@ -97,7 +97,7 @@ export interface Job {
   usage_limit_held_ms: number;
   /** The forge ticket a split part owns (its sub-issue); null or absent: it uses `ticket_number`. */
   sub_issue?: number | null;
-  /** The latest agent activity of the running station (flag `factory_activity`); null before the first run. */
+  /** The latest agent activity of the running station; null before the first run. */
   activity?: JobActivity | null;
   created_at: string;
   updated_at: string;
@@ -198,9 +198,9 @@ export interface JobStore {
   upsertAttribution(a: Attribution): Promise<void>;
   listAttributions(projectId: string): Promise<Attribution[]>;
 
-  /** Insert the heartbeat, or replace the one with the same (host, pid). No-op while `factory_activity` is off. */
+  /** Insert the heartbeat, or replace the one with the same (host, pid). */
   writeHeartbeat(hb: Heartbeat): Promise<void>;
-  /** Every heartbeat, ordered by host and pid. Empty while `factory_activity` is off. */
+  /** Every heartbeat, ordered by host and pid. */
   listHeartbeats(): Promise<Heartbeat[]>;
 
   close(): Promise<void>;
@@ -208,7 +208,6 @@ export interface JobStore {
 
 export function newJob(projectId: string, ticketNumber: number, now: string, init: JobPatch & { id?: string } = {}): Job {
   const { id, ...rest } = init;
-  const activity = isOn("factory_activity") ? { queued_reason: null, activity: null } : {};
   const subIssue = isOn("sub_issues") ? { sub_issue: null } : {};
   return {
     id: id ?? `${projectId}-${ticketNumber}`,
@@ -246,9 +245,10 @@ export function newJob(projectId: string, ticketNumber: number, now: string, ini
     cleaned_at: null,
     usage_limit_until: null,
     usage_limit_held_ms: 0,
+    queued_reason: null,
+    activity: null,
     created_at: now,
     updated_at: now,
-    ...activity,
     ...subIssue,
     ...rest,
   };

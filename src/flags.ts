@@ -10,7 +10,6 @@
  */
 export const FLAGS: Readonly<Record<string, string>> = {
   // example_flag: "what this flag gates",
-  factory_activity: "factory heartbeats, queued reasons and the job activity in status and the dashboard",
   sub_issues: "one forge sub-issue per split part, up-front planning and a single parent gate (ticket #38)",
 };
 

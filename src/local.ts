@@ -109,7 +109,7 @@ export interface RunFactoryOptions {
 
 /**
  * `codeplant run`: tick until idle, sleep for the poll interval, repeat. The loop writes this
- * process's heartbeat (flag `factory_activity`); `--once` does not. The caller closes the store.
+ * process's heartbeat; `--once` does not. The caller closes the store.
  */
 export async function runFactory(opts: RunFactoryOptions): Promise<void> {
   const { config, engine } = opts;
@@ -134,7 +134,7 @@ export interface DashboardOptions {
   port: number;
   build: (cfg: Config) => Promise<{ engine: Engine; store: JobStore; secrets: SecretProvider }>;
   log?: (m: string) => void;
-  /** Watches this process's own code; `GET /api/status` reports it. */
+  /** Watches this process's own code; `GET /api/processes` reports it. */
   updateChecker?: UpdateChecker;
 }
 

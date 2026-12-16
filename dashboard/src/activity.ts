@@ -1,6 +1,6 @@
-// The factory activity on the dashboard (flag `factory_activity`, on the server). This module is
+// The factory activity on the dashboard. This module is
 // React-free and imports only types, so the root tests can import it.
-import type { Activity, ActivityStatus, FactoryStatus, Status } from "./types.ts";
+import type { Activity, ActivityStatus, FactoryStatus } from "./types.ts";
 
 /** How often the dashboard reloads the factory and job activity. */
 export const ACTIVITY_INTERVAL_MS = 10_000;
@@ -83,21 +83,4 @@ export function startActivityPolling({ load, onData, every }: ActivityPolling): 
     stopped = true;
     cancel();
   };
-}
-
-/**
- * Loads the restart status. It tries /api/processes first, then /api/status (as `api.status()`).
- * `activityOn` is true only when /api/processes answered: the server has `factory_activity` on.
- * An error that `passThrough` accepts (a 401) is thrown without the fallback.
- */
-export async function probeStatus(
-  get: (path: string) => Promise<unknown>,
-  passThrough: (err: unknown) => boolean = () => false,
-): Promise<{ status: Status; activityOn: boolean }> {
-  try {
-    return { status: (await get("/api/processes")) as Status, activityOn: true };
-  } catch (err) {
-    if (passThrough(err)) throw err;
-    return { status: (await get("/api/status")) as Status, activityOn: false };
-  }
 }

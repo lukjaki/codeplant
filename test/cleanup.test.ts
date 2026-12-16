@@ -205,6 +205,7 @@ describe("per-job cleanup", () => {
     expect(existsSync(join(dataDir, "scratch", active.id, "review"))).toBe(true);
     expect(await branchHead("codeplant/10")).toBe(head);
     expect(await worktreeList()).toContain(active.worktree!);
-    expect(await eventTypes(active.id)).toEqual([]);
+    // The scheduler holds the job for its dependency; the cleanup appends nothing.
+    expect(await eventTypes(active.id)).toEqual(["held"]);
   });
 });

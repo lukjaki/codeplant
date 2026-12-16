@@ -5,7 +5,6 @@ import { parseConfig } from "../src/config.js";
 import { ClaudeCodeDriver } from "../src/drivers/claude-code.js";
 import type { AgentDriver, AgentRunRequest, AgentRunResult } from "../src/drivers/types.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { newJob } from "../src/store/types.js";
 import { FakeForge, makeRepo, SAMPLE_REPO, tempDir } from "./helpers.js";
@@ -140,7 +139,6 @@ describe("usage-limit holds", () => {
   });
 
   it("AC-9 the held job and another job for the same driver have the note \"held: usage limit, resumes at 14:10\" and queued_reason usage_limit", async () => {
-    setFlag("factory_activity", true);
     const { store, engine } = await setup(["app", "web"]);
     const until = new Date();
     until.setDate(until.getDate() + 1);

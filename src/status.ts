@@ -18,7 +18,7 @@ const FINISHED_STATES: readonly JobState[] = ["merged", "abandoned", "declined"]
 export type JobSummary = ReturnType<typeof summary>;
 export type WaitingItem = JobSummary & { link: string; commands: string[] };
 export type Activity = "working" | "queued" | "factory_not_running";
-/** Set only while `factory_activity` is on (buildStatus gets a FactoryView). */
+/** Set only when buildStatus gets a FactoryView. */
 export interface ActivityFields {
   activity?: Activity;
   queued_reason?: QueuedReason | null;
@@ -172,7 +172,7 @@ export function buildStatus(
 }
 
 /**
- * The data of `status --json` with `factory_activity` on, for the given projects only.
+ * The data of `status --json`, for the given projects only.
  * The CLI and `GET /api/status` both call it, so both return the same shape.
  */
 export async function collectFactoryStatus(
@@ -199,11 +199,6 @@ function duration(seconds: number): string {
   return h < 24 ? `${h}h ${m % 60}m` : `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
-/** Plain text for humans: one section per project, an explicit line for each empty group. */
-export function formatStatusText(status: ProjectStatus[]): string {
-  return `${formatGroups(status, (j) => `    ${j.id}  ${j.station}  for ${duration(j.running_seconds)}`).join("\n")}\n`;
-}
-
 function formatGroups(status: ProjectStatus[], inProgressLine: (j: InProgressItem) => string): string[] {
   const lines: string[] = [];
   for (const p of status) {
@@ -223,12 +218,7 @@ function formatGroups(status: ProjectStatus[], inProgressLine: (j: InProgressIte
   return lines;
 }
 
-/** One pretty-printed JSON array, one object per configured project, with a trailing newline. */
-export function formatStatusJson(status: ProjectStatus[]): string {
-  return `${JSON.stringify(status, null, 2)}\n`;
-}
-
-/** `status --json` with `factory_activity` on: one indented `{ factory, projects }` object (D6). */
+/** `status --json`: one indented `{ factory, projects }` object (D6). */
 export function formatFactoryStatusJson(factory: FactoryStatus, projects: ProjectStatus[]): string {
   return `${JSON.stringify({ factory, projects }, null, 2)}\n`;
 }
@@ -260,7 +250,7 @@ function activityText(j: InProgressItem): string {
   return "factory not running";
 }
 
-/** `status` text with `factory_activity` on: the factory line, then the three groups with the activity per job. */
+/** `status` text: the factory line, then the three groups with the activity per job. */
 export function formatFactoryStatusText(view: FactoryView, status: ProjectStatus[], mode: "local" | "serve", now: Date): string {
   const groups = formatGroups(status, (j) => `    ${j.id}  ${j.station}  ${activityText(j)}`);
   return `${[...factoryLines(view, mode, now), ...groups].join("\n")}\n`;

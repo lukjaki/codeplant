@@ -4,21 +4,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { ActivityTracker } from "../src/engine/activity.js";
 import { Ctx } from "../src/engine/ctx.js";
-import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { type JobActivity, type JobPatch, type JobStore, newJob } from "../src/store/types.js";
 import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
 
 describe("job activity field", () => {
   it("AC-10 newJob() returns a job with activity null", () => {
-    setFlag("factory_activity", true);
     const job = newJob("app", 1, "2026-01-01T00:00:00.000Z");
     expect(job).toHaveProperty("activity", null);
-  });
-
-  it("with the flag off, newJob() has no activity key", () => {
-    const job = newJob("app", 1, "2026-01-01T00:00:00.000Z");
-    expect(Object.hasOwn(job, "activity")).toBe(false);
   });
 });
 
@@ -115,7 +108,6 @@ describe("Ctx.runAgent activity", () => {
     });
 
   it("AC-11 a driver that emits 100 lines within 5 seconds causes at most two activity writes and the stored message_count is 100", async () => {
-    setFlag("factory_activity", true);
     const job = await store.createJob("app", 1, { state: "implementing" });
     const started = Date.now();
     await ctx(hundredLines()).runAgent(job, "implement", dir, "brief", { readOnly: false });
@@ -126,7 +118,6 @@ describe("Ctx.runAgent activity", () => {
   });
 
   it("AC-12 a station run appends exactly one activity event with message_count and last_action and no event per agent message", async () => {
-    setFlag("factory_activity", true);
     const job = await store.createJob("app", 1, { state: "implementing" });
     await ctx(hundredLines()).runAgent(job, "implement", dir, "brief", { readOnly: false });
     const events = await store.listEvents(job.id);
@@ -137,7 +128,6 @@ describe("Ctx.runAgent activity", () => {
   });
 
   it("the Ctx keeps the live tracker per job id while the station runs", async () => {
-    setFlag("factory_activity", true);
     const job = await store.createJob("app", 1, { state: "implementing" });
     let live: JobActivity | undefined;
     const c: Ctx = ctx(
@@ -151,21 +141,5 @@ describe("Ctx.runAgent activity", () => {
     await c.runAgent(job, "implement", dir, "brief", { readOnly: false });
     expect(live).toMatchObject({ message_count: 1, action: "running pnpm test" });
     expect(c.activity.has(job.id)).toBe(false);
-  });
-
-  it("with the flag off, a station run appends no activity event and writes no activity field", async () => {
-    const job = await store.createJob("app", 1, { state: "implementing" });
-    let hadCallback = true;
-    const driver = new ScriptedDriver({ implement: ({ emit }) => emit("running") });
-    const run = driver.run.bind(driver);
-    driver.run = (req) => {
-      hadCallback = req.onActivity !== undefined;
-      return run(req);
-    };
-    await ctx(driver).runAgent(job, "implement", dir, "brief", { readOnly: false });
-    expect(hadCallback).toBe(false);
-    expect(activityWrites).toHaveLength(0);
-    expect((await store.listEvents(job.id)).some((e) => e.type === "activity")).toBe(false);
-    expect(Object.hasOwn((await store.getJob(job.id))!, "activity")).toBe(false);
   });
 });

@@ -26,7 +26,7 @@ const STAGE_PRIORITY: Partial<Record<JobState, number>> = {
 const HELD_QUEUE = "held: review queue full";
 const HELD_USAGE_LIMIT = "held: usage limit";
 
-/** Readable texts for the `held` event (flag `factory_activity`); `dependency` names the job. */
+/** Readable texts for the `held` event; `dependency` names the job. */
 const REASON_TEXT: Record<Exclude<QueuedReason, "dependency">, string> = {
   global_limit: "concurrency limit (max_concurrent_jobs)",
   project_limit: "project concurrency limit",
@@ -54,11 +54,11 @@ export class Engine {
   private readonly running = new Map<string, number>();
   private readonly stalled = new Set<string>();
   private lastSweep: number | undefined;
-  /** Station runs in progress, for the heartbeat (flag `factory_activity`). */
+  /** Station runs in progress, for the heartbeat. */
   private readonly activity = new Map<string, HeartbeatJob>();
-  /** When the last tick of this process ended (flag `factory_activity`). */
+  /** When the last tick of this process ended. */
   lastTickAt: string | null = null;
-  /** Awaited at the end of each tick (flag `factory_activity`); the heartbeat writer sets it. */
+  /** Awaited at the end of each tick; the heartbeat writer sets it. */
   afterTick?: () => Promise<void>;
   private draining = false;
   private onDrained: (() => void) | null = null;
@@ -103,10 +103,8 @@ export class Engine {
     await this.watchdog();
     await this.cleanup();
     await this.maybeSweep();
-    if (isOn("factory_activity")) {
-      this.lastTickAt = new Date().toISOString();
-      await this.afterTick?.();
-    }
+    this.lastTickAt = new Date().toISOString();
+    await this.afterTick?.();
     return progress;
   }
 
@@ -122,7 +120,7 @@ export class Engine {
     }
   }
 
-  /** The station runs in progress in this process (flag `factory_activity`). */
+  /** The station runs in progress in this process. */
   activeRuns(): HeartbeatJob[] {
     return [...this.activity.values()].map((r) => ({ ...r }));
   }
@@ -168,22 +166,19 @@ export class Engine {
 
   async runnable(): Promise<Job[]> {
     if (this.draining) return [];
-    const { config, store } = this.deps;
+    const { store } = this.deps;
     const all = await store.listJobs({ activeOnly: true });
     const byId = new Map((await store.listJobs()).map((j) => [j.id, j]));
-    // With `factory_activity` on, dependency-blocked jobs stay candidates so they get a reason.
-    const reasons = isOn("factory_activity");
+    // Dependency-blocked jobs stay candidates so they get a reason.
     const candidates = all
       .filter((j) => STATIONS[j.state] && !this.running.has(j.id))
-      .filter((j) => reasons || j.depends_on.every((d) => byId.get(d)?.state === "merged"))
       .sort((a, b) => priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
     const perProject = new Map<string, number>();
     for (const id of this.running.keys()) {
       const p = byId.get(id)?.project_id;
       if (p) perProject.set(p, (perProject.get(p) ?? 0) + 1);
     }
-    let global = this.running.size;
-    const picked: Job[] = [];
+    const global = this.running.size;
     // Usage-limit holds, by driver name, from the stored jobs: they pause every run with that driver.
     const now = new Date().toISOString();
     const holds = new Map<string, string>();
@@ -200,45 +195,7 @@ export class Engine {
       const past = ["in_review", "shipping", "reviewing", "verifying"].includes(j.state) || (j.state === "implementing" && j.implement_runs > 0);
       if (past) inFlight.set(j.project_id, (inFlight.get(j.project_id) ?? 0) + 1);
     }
-    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds);
-    for (let job of candidates) {
-      if (global >= config.max_concurrent_jobs) break;
-      const project = this.ctx.project(job);
-      const n = perProject.get(project.id) ?? 0;
-      if (n >= project.limits.max_concurrent) continue;
-      if (!(await this.withinBudget(project, job))) continue;
-      if (holds.size) {
-        const driver = this.driverName(job);
-        const until = driver ? holds.get(driver) : undefined;
-        if (until) {
-          const note = usageLimitNote(until);
-          if (job.note !== note) {
-            await store.updateJob(job.id, { note, ...(isOn("factory_activity") ? { queued_reason: "usage_limit" as const } : {}) });
-          }
-          continue;
-        }
-      }
-      if (job.note?.startsWith(HELD_USAGE_LIMIT) || job.usage_limit_until) {
-        const clear = job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null, ...(isOn("factory_activity") ? { queued_reason: null } : {}) } : {};
-        job = await store.updateJob(job.id, { usage_limit_until: null, ...clear });
-      }
-      if (job.state === "implementing" && job.implement_runs === 0) {
-        const busy = inFlight.get(project.id) ?? 0;
-        if (busy >= project.limits.review_queue_cap) {
-          if (job.note !== HELD_QUEUE) {
-            await store.updateJob(job.id, { note: HELD_QUEUE });
-            await this.ctx.event(job, "held", { reason: "review queue full", in_flight: busy });
-          }
-          continue;
-        }
-        inFlight.set(project.id, busy + 1);
-        if (job.note === HELD_QUEUE) await store.updateJob(job.id, { note: null });
-      }
-      picked.push(job);
-      perProject.set(project.id, n + 1);
-      global++;
-    }
-    return picked;
+    return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds);
   }
 
   /** The name of the driver for the job's next station run, or null when it runs no agent. */
@@ -248,7 +205,7 @@ export class Engine {
   }
 
   /**
-   * The scheduler pass with `factory_activity` on (D4). Each skipped candidate gets the first
+   * The scheduler pass (D4). Each skipped candidate gets the first
    * reason that blocks it, in this order: dependency, global_limit, project_limit, budget,
    * usage_limit, review_queue. After the global limit is hit, no more jobs start, but every remaining
    * candidate still gets a reason. Only a usage-limit hold writes `note`, which names the reset time.
@@ -337,22 +294,10 @@ export class Engine {
     return spent < budget ? null : { spent, budget };
   }
 
-  /** Budget-aware admission: past the monthly budget, no new work starts; started work finishes. */
-  private async withinBudget(project: Project, job: Job): Promise<boolean> {
-    const over = await this.budgetReached(project, job);
-    if (!over) return true;
-    const { spent, budget } = over;
-    if (job.note !== "held: monthly budget reached") {
-      await this.deps.store.updateJob(job.id, { note: "held: monthly budget reached" });
-      await this.ctx.event(job, "held", { reason: "monthly budget reached", spent, budget });
-    }
-    return false;
-  }
-
   private async runStation(job: Job): Promise<boolean> {
     const station = STATIONS[job.state]!;
     this.running.set(job.id, Date.now());
-    if (isOn("factory_activity")) this.activity.set(job.id, { job_id: job.id, station: job.state, started_at: new Date().toISOString() });
+    this.activity.set(job.id, { job_id: job.id, station: job.state, started_at: new Date().toISOString() });
     try {
       const moved = await this.guard(job, () => station(this.ctx, job));
       const after = await this.ctx.reload(job);

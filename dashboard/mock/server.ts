@@ -391,7 +391,7 @@ const server = createServer(async (req, res) => {
     let m: RegExpMatchArray | null;
     if (path === "/api/me") return send(res, 200, me);
     if (path === "/api/projects") return send(res, 200, projects);
-    if (path === "/api/status") {
+    if (path === "/api/processes") {
       // MOCK_RESTART=1 shows the restart banner for the `run` process.
       const old = { version: "0.0.1", hash: "1f3a9c2be0d47a5561c0e9d8b7a6f5e4d3c2b1a0918273645546372819a0b1c2" };
       const now = { version: "0.0.1", hash: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d" };

@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type Config, parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { HeartbeatWriter } from "../src/heartbeat.js";
 import { runFactory, startDashboard, startLocal } from "../src/local.js";
 import { EnvSecretProvider } from "../src/secrets.js";
@@ -83,7 +82,6 @@ async function expectFreshHeartbeat(s: Setup): Promise<void> {
 
 describe("factory heartbeat", () => {
   it("AC-2 the engine lists a running station run with its station and start time", async () => {
-    setFlag("factory_activity", true);
     const s = await setup();
     const engine = s.engine();
     const before = Date.now();
@@ -104,7 +102,6 @@ describe("factory heartbeat", () => {
   });
 
   it("AC-2 a writer writes at start, on its timer and after a tick, with host, pid and poll interval", async () => {
-    setFlag("factory_activity", true);
     const writes: Heartbeat[] = [];
     const store = { writeHeartbeat: async (hb: Heartbeat) => void writes.push(hb) } as unknown as JobStore;
     const runs: HeartbeatJob[] = [{ job_id: "app-1", station: "grilling", started_at: "2026-12-15T10:00:00.000Z" }];
@@ -133,7 +130,6 @@ describe("factory heartbeat", () => {
   });
 
   it("a failed heartbeat write is logged and does not throw", async () => {
-    setFlag("factory_activity", true);
     const logs: string[] = [];
     const store = { writeHeartbeat: async () => Promise.reject(new Error("db down")) } as unknown as JobStore;
     const writer = new HeartbeatWriter({ store, engine: { activeRuns: () => [], lastTickAt: null }, pollIntervalSeconds: 60, log: (m) => logs.push(m) });
@@ -141,20 +137,7 @@ describe("factory heartbeat", () => {
     expect(logs).toEqual(["heartbeat write failed: db down"]);
   });
 
-  it("the writer writes nothing while factory_activity is off", async () => {
-    const writes: Heartbeat[] = [];
-    const store = { writeHeartbeat: async (hb: Heartbeat) => void writes.push(hb) } as unknown as JobStore;
-    const engine: { activeRuns: () => HeartbeatJob[]; lastTickAt: string | null; afterTick?: () => Promise<void> } = { activeRuns: () => [], lastTickAt: null };
-    const writer = new HeartbeatWriter({ store, engine, pollIntervalSeconds: 0.05 });
-    writer.start();
-    await wait(150);
-    await writer.stop();
-    expect(writes).toEqual([]);
-    expect(engine.afterTick).toBeUndefined();
-  });
-
   it("AC-2 serve keeps the heartbeat fresh during a station run longer than 3 × the poll interval", async () => {
-    setFlag("factory_activity", true);
     const s = await setup();
     const server = new CodeplantServer({ config: s.config, store: s.store, engine: s.engine(), secrets: new EnvSecretProvider({}), heartbeat: true, dashboardDir: s.dashboardDir });
     try {
@@ -167,7 +150,6 @@ describe("factory heartbeat", () => {
   });
 
   it("AC-2 start keeps the heartbeat fresh during a station run longer than 3 × the poll interval", async () => {
-    setFlag("factory_activity", true);
     const s = await setup();
     const h = await startLocal({
       config: { ...s.config, poll_interval_seconds: 3600 },
@@ -188,7 +170,6 @@ describe("factory heartbeat", () => {
   });
 
   it("AC-2 the run loop keeps the heartbeat fresh during a station run longer than 3 × the poll interval", async () => {
-    setFlag("factory_activity", true);
     const s = await setup();
     let stopped = false;
     const loop = runFactory({
@@ -211,7 +192,6 @@ describe("factory heartbeat", () => {
   });
 
   it("AC-3 run --once ticks until idle and leaves the store without a heartbeat", async () => {
-    setFlag("factory_activity", true);
     const s = await setup({ block: false });
     expect(await s.store.listHeartbeats()).toEqual([]);
     await runFactory({ config: s.config, engine: s.engine(), store: s.store, once: true });
@@ -220,7 +200,6 @@ describe("factory heartbeat", () => {
   });
 
   it("AC-3 the dashboard builds its engine and leaves the store without a heartbeat", async () => {
-    setFlag("factory_activity", true);
     const s = await setup({ block: false });
     expect(await s.store.listHeartbeats()).toEqual([]);
     let built = 0;

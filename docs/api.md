@@ -16,8 +16,8 @@
 | Method | Path | Role | Response |
 |---|---|---|---|
 | GET | `/api/me` | any | `{ "login": "alice", "role": "viewer"\|"operator"\|"admin", "operatorOf": ["proj-id"] }` |
-| GET | `/api/status` | any | `Status`. Tells if the server process or the `codeplant run` process needs a restart to run new code. While the `factory_activity` flag is on, it returns `FactoryActivityStatus` instead |
-| GET | `/api/processes` | any | `Status`. Only while the `factory_activity` flag is on; otherwise 404. The restart status moves here from `/api/status` |
+| GET | `/api/status` | any | `FactoryActivityStatus`. The factory line and the activity of each job in the projects that you can see |
+| GET | `/api/processes` | any | `Status`. Tells if the server process or the `codeplant run` process needs a restart to run new code |
 | GET | `/api/projects` | viewer | `[{ "id", "repo", "forge": "github"\|"gitlab" }]` |
 | GET | `/api/jobs?project=<id>&all=1` | viewer | `JobSummary[]`, active only unless `all=1` |
 | GET | `/api/jobs/:id` | viewer | `{ "job": Job, "events": JobEvent[], "runs": RunSummary[] }` |
@@ -81,7 +81,7 @@ interface Status {
   run: (ProcessStatus & { updated_at: string }) | null; // from <data_dir>/run-status.json; null when no `run` process wrote it
 }
 
-// GET /api/status while the `factory_activity` flag is on. The same shape as `codeplant status --json`.
+// GET /api/status. The same shape as `codeplant status --json`.
 interface FactoryActivityStatus {
   factory: FactoryStatus;
   projects: ProjectStatus[];      // only the projects that you can see
@@ -142,12 +142,10 @@ data: {"event": JobEvent, "job": JobSummary}
 | `merge_queue` | `{ action: "enqueued"\|"batch_verify"\|"ejected"\|"merged", batch?: number[], culprit?: number }` |
 | `attribution` | `{ change_request, status, cause }`. With `status: inconclusive`: `{ status, reason }`, where `reason` says why bisect found no commit |
 | `ticket_status` | `{ action: "read"\|"add"\|"remove"\|"close"\|"sync", label?, error }`. A ticket status update failed; the job carried on |
-| `held` | `{ reason: QueuedReason }`. The scheduler skipped a runnable job. Behind the `factory_activity` flag; see below |
+| `held` | `{ reason: QueuedReason }`. The scheduler skipped a runnable job; see below |
 | `error` | `{ state, message }` |
 
 ### The `held` event
-
-This shape is behind the `factory_activity` flag.
 
 The scheduler sets the job field `queued_reason` on each tick on which it skips a runnable job. It clears the field when the job starts. `reason` is one of these codes. The scheduler checks them in this order, and the first code that blocks the job wins:
 
