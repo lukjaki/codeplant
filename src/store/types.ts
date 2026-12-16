@@ -97,8 +97,23 @@ export interface Job {
   usage_limit_held_ms: number;
   /** The forge ticket a split part owns (its sub-issue); null or absent: it uses `ticket_number`. */
   sub_issue?: number | null;
+  /** The latest agent activity of the running station (flag `factory_activity`); null before the first run. */
+  activity?: JobActivity | null;
   created_at: string;
   updated_at: string;
+}
+
+/** Live activity of a station run. codeplant writes it at most once every 15 seconds and at the end of the run. */
+export interface JobActivity {
+  /** Time of the latest activity (ISO). */
+  at: string;
+  /** Short description of the latest action, for example "editing src/verify.ts" or "running". */
+  action: string;
+  /** Count of agent output messages in this station run. */
+  message_count: number;
+  station_started_at: string;
+  /** Id of the running Verify check, for example "basics.test"; null outside Verify. */
+  verify_check: string | null;
 }
 
 /** Reasons the scheduler holds a runnable job, in the order it checks them. */
@@ -193,7 +208,7 @@ export interface JobStore {
 
 export function newJob(projectId: string, ticketNumber: number, now: string, init: JobPatch & { id?: string } = {}): Job {
   const { id, ...rest } = init;
-  const activity = isOn("factory_activity") ? { queued_reason: null } : {};
+  const activity = isOn("factory_activity") ? { queued_reason: null, activity: null } : {};
   const subIssue = isOn("sub_issues") ? { sub_issue: null } : {};
   return {
     id: id ?? `${projectId}-${ticketNumber}`,

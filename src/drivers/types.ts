@@ -18,6 +18,17 @@ export interface AgentRunRequest {
   /** Model override for this station (e.g. a different model for Review). */
   model?: string;
   env?: Record<string, string>;
+  /**
+   * Called for each agent output message with its time and a short description of the action
+   * ("running" when the driver cannot parse it). Set only with the flag `factory_activity` on.
+   */
+  onActivity?: (update: AgentActivity) => void;
+}
+
+export interface AgentActivity {
+  /** ISO time of the message. */
+  at: string;
+  action: string;
 }
 
 export interface AgentRunResult {

@@ -14,6 +14,8 @@ export interface RunOptions {
    */
   network?: "none" | "egress" | "full";
   maxOutput?: number;
+  /** Called for each stdout or stderr line as it arrives (see ExecOptions.onLine). */
+  onLine?: (line: string) => void;
 }
 
 /** Runs commands for one job: on the host (local mode) or inside the job's container. */
