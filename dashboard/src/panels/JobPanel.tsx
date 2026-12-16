@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { jobActivityText, type JobActivity } from "../activity.ts";
 import { api } from "../api.ts";
 import { canOperate } from "../auth.ts";
 import { stateLabel, ticketUrl, time, usd } from "../format.ts";
@@ -12,9 +13,11 @@ interface Props {
   me: Me | null;
   projects: Project[];
   onClose(): void;
+  /** The job's activity; only while the server has `factory_activity` on. */
+  activity?: JobActivity;
 }
 
-export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
+export function JobPanel({ jobId, summary, me, projects, onClose, activity }: Props) {
   const [detail, setDetail] = useState<JobDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [file, setFile] = useState<{ run: string; file: string; text: string | null } | null>(null);
@@ -118,6 +121,12 @@ export function JobPanel({ jobId, summary, me, projects, onClose }: Props) {
             <dd>
               <span className={`pill ${p}`}>{stateLabel(job.state)}</span>
             </dd>
+            {activity && (
+              <>
+                <dt>Activity</dt>
+                <dd className={`activity ${activity.activity}`}>{jobActivityText(activity)}</dd>
+              </>
+            )}
             {job.parent_job_id && (
               <>
                 <dt>Split from</dt>

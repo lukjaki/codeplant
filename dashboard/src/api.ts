@@ -1,4 +1,5 @@
-import type { JobDetail, JobEvent, JobSummary, Ledger, Me, Project, ReplayFrom, StationStats, Status } from "./types.ts";
+import { probeStatus } from "./activity.ts";
+import type { ActivityStatus, JobDetail, JobEvent, JobSummary, Ledger, Me, Project, ReplayFrom, StationStats, Status } from "./types.ts";
 
 /** Thrown for any 401 so the app can show the forge sign-in button. */
 export class UnauthorizedError extends Error {
@@ -37,6 +38,10 @@ export const api = {
   projects: () => json<Project[]>("/api/projects"),
   // With the `factory_activity` flag on, the restart status is at /api/processes; otherwise it is at /api/status.
   status: () => json<Status>("/api/processes").catch((err: unknown) => (err instanceof UnauthorizedError ? Promise.reject(err) : json<Status>("/api/status"))),
+  /** The restart status, and whether the server has `factory_activity` on (/api/processes answered). */
+  statusWithSource: () => probeStatus((path) => json<unknown>(path), (err) => err instanceof UnauthorizedError),
+  /** With `factory_activity` on: the factory line and the activity of each job. */
+  activity: () => json<ActivityStatus>("/api/status"),
   jobs: (all = true) => json<JobSummary[]>(`/api/jobs${all ? "?all=1" : ""}`),
   job: (id: string) => json<JobDetail>(`/api/jobs/${enc(id)}`),
   runFile: async (id: string, run: string, file: string) =>

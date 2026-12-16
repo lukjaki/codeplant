@@ -109,6 +109,10 @@ a:hover { color: var(--bone-50); }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--bone-600); margin-right: 6px; vertical-align: 1px; }
 .dot.on { background: var(--bone-300); }
 .me { font-family: var(--font-mono); font-size: 12px; color: var(--bone-400); }
+.factory-line { font-family: var(--font-mono); font-size: 12px; color: var(--bone-400); }
+.factory-line.warn { color: var(--sodium-500); }
+.activity { display: block; font-family: var(--font-mono); font-size: 11px; color: var(--bone-400); }
+.activity.factory_not_running { color: var(--sodium-500); }
 .banner { padding: 6px 18px; background: var(--alarm-900); color: var(--alarm-200); border-bottom: 1px solid var(--alarm-edge); }
 .banner.warn { background: var(--sodium-900); color: var(--sodium-500); border-bottom-color: var(--sodium-edge); }
 

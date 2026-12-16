@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
+import { startActivityPolling } from "./activity.ts";
 import { api, fetchAllEvents, setUnauthorizedListener, UnauthorizedError } from "./api.ts";
 import { applyEvent, emptyFloor, escalationStation, floorFromJobs, withEscalationStation, type FloorState } from "./reducer.ts";
 import { advance, indexAtTime, startCursor, type ReplayCursor } from "./replay.ts";
-import type { JobEvent, Me, Project, Status, StreamMessage } from "./types.ts";
+import type { ActivityStatus, JobEvent, Me, Project, Status, StreamMessage } from "./types.ts";
 
 export type Mode = "live" | "replay";
 
@@ -28,6 +29,8 @@ export interface AppState {
   replay: ReplayState;
   error: string | null;
   status: Status | null;
+  /** The factory and job activity; null while the server has `factory_activity` off. */
+  activity: ActivityStatus | null;
 }
 
 const initialReplay = (): ReplayState => ({
@@ -51,6 +54,7 @@ let state: AppState = {
   replay: initialReplay(),
   error: null,
   status: null,
+  activity: null,
 };
 
 const listeners = new Set<() => void>();
@@ -88,10 +92,26 @@ let source: EventSource | null = null;
 export const STATUS_INTERVAL_MS = 60_000;
 let statusTimer: ReturnType<typeof setInterval> | null = null;
 
-/** Load the process status for the restart banner. A failure keeps the last known status. */
+let stopActivity: (() => void) | null = null;
+
+/**
+ * Load the process status for the restart banner. A failure keeps the last known status.
+ * When the server has `factory_activity` on, also start polling the factory and job activity.
+ */
 export async function loadStatus(): Promise<void> {
   try {
-    set({ status: await api.status() });
+    const { status, activityOn } = await api.statusWithSource();
+    set({ status });
+    if (activityOn && !stopActivity) {
+      stopActivity = startActivityPolling({
+        load: api.activity,
+        onData: (activity) => set({ activity }),
+        every: (tick, ms) => {
+          const t = setInterval(tick, ms);
+          return () => clearInterval(t);
+        },
+      });
+    }
   } catch {
     // an older server has no /api/status; show no banner
   }

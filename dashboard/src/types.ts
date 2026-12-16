@@ -128,3 +128,30 @@ export interface Status {
   server: ProcessStatus;
   run: (ProcessStatus & { updated_at: string }) | null;
 }
+
+/** GET /api/status with the `factory_activity` flag on: the factory line and the activity of each job. */
+export interface FactoryStatus {
+  running: boolean;
+  last_tick_at: string | null;
+  pid: number | null;
+  host: string | null;
+  poll_interval_seconds: number | null;
+}
+export type Activity = "working" | "queued" | "factory_not_running";
+export type QueuedReason = "global_limit" | "project_limit" | "budget" | "review_queue" | "dependency";
+export interface ActivityJob {
+  id: string;
+  activity?: Activity;
+  queued_reason?: QueuedReason | null;
+  /** Readable text: the queued reason, or null for working and factory_not_running. */
+  reason?: string | null;
+  working_seconds?: number;
+}
+export interface ActivityProject {
+  project_id: string;
+  in_progress: ActivityJob[];
+}
+export interface ActivityStatus {
+  factory: FactoryStatus;
+  projects: ActivityProject[];
+}
