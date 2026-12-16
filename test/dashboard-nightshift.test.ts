@@ -80,6 +80,16 @@ describe("drawer keys", () => {
     expect(drawerKey({ key: "k" }, base)).toBe("none");
   });
 
+  it("AC-3 accepts KeyboardEvent modifier fields (metaKey, ctrlKey, altKey)", () => {
+    for (const s of [base, { ...base, drawerOpen: true }, { ...base, typing: true }]) {
+      expect(drawerKey({ key: "1", metaKey: true }, s)).toBe("toggle");
+      expect(drawerKey({ key: "1", ctrlKey: true }, s)).toBe("toggle");
+      expect(drawerKey({ key: "k", metaKey: true }, s)).toBe("ack");
+    }
+    expect(drawerKey({ key: "o", altKey: true }, base)).toBe("none");
+    expect(drawerKey({ key: "a", ctrlKey: true }, base)).toBe("none");
+  });
+
   it("AC-3 single-letter keys do nothing while the user types in a field", () => {
     const typing = { ...base, typing: true };
     expect(drawerKey({ key: "o" }, typing)).toBe("none");

@@ -154,6 +154,10 @@ export interface KeyPress {
   meta?: boolean;
   ctrl?: boolean;
   alt?: boolean;
+  /** KeyboardEvent field names work too, so a raw event can be passed in. */
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
 }
 
 export interface DrawerState {
@@ -172,8 +176,8 @@ export type DrawerAction = "toggle" | "open" | "close-panel" | "close-drawer" | 
  * Esc closes the side panel first, then the drawer.
  */
 export function drawerKey(k: KeyPress, s: DrawerState): DrawerAction {
-  const mod = !!(k.meta || k.ctrl);
-  const plain = !mod && !k.alt && !s.typing;
+  const mod = !!(k.meta || k.ctrl || k.metaKey || k.ctrlKey);
+  const plain = !mod && !(k.alt || k.altKey) && !s.typing;
   if (mod && k.key === "1") return "toggle";
   if (mod && (k.key === "k" || k.key === "K")) return "ack";
   if (plain && k.key === "o") return s.drawerOpen ? "none" : "open";
