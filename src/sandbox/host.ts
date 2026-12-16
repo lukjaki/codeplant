@@ -7,7 +7,7 @@ export class HostRunner implements CommandRunner {
 
   run(cmd: string, args: string[], opts: RunOptions): Promise<ExecResult> {
     const env = opts.env ? { ...process.env, ...opts.env } : process.env;
-    const common = { cwd: opts.cwd, timeoutMs: opts.timeoutMs, env, maxOutput: opts.maxOutput };
+    const common = { cwd: opts.cwd, timeoutMs: opts.timeoutMs, env, maxOutput: opts.maxOutput, ...(opts.onLine ? { onLine: opts.onLine } : {}) };
     // `shell`: run `cmd` through `sh -c`; extra args become the script's positional parameters ($1…).
     if (opts.shell) return exec("sh", ["-c", cmd, "sh", ...args], common);
     return exec(cmd, args, common);

@@ -211,6 +211,7 @@ export class DockerSandbox implements Sandbox {
           cwd: process.cwd(),
           timeoutMs: opts.timeoutMs ? opts.timeoutMs + 5_000 : undefined,
           maxOutput: opts.maxOutput,
+          ...(opts.onLine ? { onLine: opts.onLine } : {}),
         });
       } finally {
         if (attach) await this.docker_(["network", "disconnect", "-f", attach, container]);

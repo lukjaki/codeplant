@@ -341,6 +341,8 @@ export interface ScriptContext {
   /** 1-based count of runs of this station so far. */
   run: number;
   write(path: string, content: string): void;
+  /** Report one agent output message, like a real driver does through onActivity. */
+  emit(action?: string): void;
 }
 
 /** Agent stand-in: each station is a function that writes files, like a real agent would. */
@@ -362,6 +364,7 @@ export class ScriptedDriver implements AgentDriver {
       brief,
       run: this.calls.filter((s) => s === req.station).length,
       write: (path, content) => writeFiles(req.workspace, { [path]: content }),
+      emit: (action = "running") => req.onActivity?.({ at: new Date().toISOString(), action }),
     });
     return { exitCode: 0, timedOut: false, durationMs: 1, costUsd: 0.01 };
   }

@@ -4,7 +4,7 @@ import { join, sep } from "node:path";
 import { agentFor, type Config, type Project, type StationAgentKey } from "../config.js";
 import { type Plan, PlanSchema, type Spec, SpecSchema } from "../contract/schemas.js";
 import { parseFrontmatter, validateFile } from "../contract/validate.js";
-import type { AgentDriver, StationName } from "../drivers/types.js";
+import type { AgentDriver, AgentRunRequest, AgentRunResult, StationName } from "../drivers/types.js";
 import type { Forge } from "../forge/types.js";
 import { isOn } from "../flags.js";
 import { renderEscalation } from "../render.js";
@@ -14,6 +14,7 @@ import type { SecretProvider } from "../secrets.js";
 import type { Job, JobPatch, JobState, JobStore } from "../store/types.js";
 import type { ShellRun } from "../verify.js";
 import { archiveRun, discardUncommitted, ensureWorktree, uncommittedFiles } from "../workspace.js";
+import { ActivityTracker } from "./activity.js";
 import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 
 /** The agent could not work at all; retrying the station would only fail the same way. */
@@ -97,6 +98,8 @@ export class Ctx {
   readonly log: (message: string) => void;
   readonly sandbox: Sandbox;
   private readonly sandboxIds = new Set<string>();
+  /** The live activity of each running station run, by job id (flag `factory_activity`). */
+  readonly activity = new Map<string, ActivityTracker>();
 
   constructor(readonly deps: EngineDeps) {
     this.log = deps.log ?? (() => {});
@@ -237,7 +240,7 @@ export class Ctx {
     const runDir = this.nextRunDir(job, station);
     const key = opts.agentKey ?? (station as StationAgentKey);
     const driver = this.deps.driver(project, key);
-    const result = await driver.run({
+    const request: AgentRunRequest = {
       station,
       workspace: dir,
       readOnly: opts.readOnly,
@@ -247,7 +250,8 @@ export class Ctx {
       runner: await this.runner(job, dir),
       model: opts.model ?? agentFor(project, key).model,
       env: await this.agentEnv(project),
-    });
+    };
+    const result = isOn("factory_activity") ? await this.runTracked(job, station, driver, request) : await driver.run(request);
     await this.event(job, "agent_run", { station, driver: driver.name, ...result });
     if (result.costUsd) {
       const fresh = await this.reload(job);
@@ -271,6 +275,23 @@ export class Ctx {
       }
     }
     return {};
+  }
+
+  /** Run the driver with an ActivityTracker, then append one `activity` event for the run. */
+  private async runTracked(job: Job, station: StationName, driver: AgentDriver, request: AgentRunRequest): Promise<AgentRunResult> {
+    const tracker = new ActivityTracker({
+      station,
+      write: async (activity) => void (await this.store.updateJob(job.id, { activity })),
+    });
+    this.activity.set(job.id, tracker);
+    try {
+      await tracker.start();
+      return await driver.run({ ...request, onActivity: (update) => tracker.record(update) });
+    } finally {
+      if (this.activity.get(job.id) === tracker) this.activity.delete(job.id);
+      const final = await tracker.finish();
+      await this.event(job, "activity", { station, message_count: final.message_count, last_action: final.action });
+    }
   }
 
   async escalate(job: Job, reason: string, details: string[], resume: JobState): Promise<boolean> {
