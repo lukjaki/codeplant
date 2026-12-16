@@ -13,6 +13,7 @@
     "core:window:allow-destroy",
     "core:webview:allow-create-webview-window",
     "core:app:default",
+    "core:app:allow-default-window-icon",
     "notification:default",
     {
       "identifier": "shell:allow-execute",

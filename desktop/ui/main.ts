@@ -72,4 +72,16 @@ async function main(): Promise<void> {
   setTimeout(loop, c.pollMs);
 }
 
-void main();
+/**
+ * A startup failure (for example a Tauri call the capability does not grant) would otherwise
+ * leave the app running with no menu-bar icon and no message. Show the error and Quit instead.
+ */
+async function errorTray(e: unknown): Promise<void> {
+  const message = e instanceof Error ? e.message : String(e);
+  console.error("codeplant could not start:", e);
+  const notice = await MenuItem.new({ text: `codeplant could not start: ${message}`, enabled: false });
+  const quit = await MenuItem.new({ text: "Quit", action: () => void quitApp() });
+  await TrayIcon.new({ id: "codeplant-error", title: "codeplant ⚠", menu: await Menu.new({ items: [notice, quit] }) });
+}
+
+main().catch((e: unknown) => errorTray(e).catch((e2: unknown) => console.error("codeplant could not show the error:", e2)));
