@@ -30,6 +30,11 @@ export const COLORS = {
   steel: 0x4a4842,
 };
 
+/** Colour of the quiet or stalled tag on a crate (flag `factory_activity`): sodium for quiet, alarm for stalled. */
+export function activityBadgeColor(badge: "quiet" | "stalled"): number {
+  return badge === "stalled" ? COLORS.escalated : COLORS.waiting;
+}
+
 /** Machines are one steel; the line reads by shape and label, not by a rainbow. */
 export const STATION_COLORS: Record<Station, number> = {
   intake: 0x4a4842,

@@ -5,7 +5,9 @@ import {
   ACTIVITY_INTERVAL_MS,
   activityByJob,
   factoryLineText,
+  floorBadges,
   jobActivityText,
+  jobRunText,
   probeStatus,
   startActivityPolling,
 } from "../dashboard/src/activity.js";
@@ -62,6 +64,17 @@ describe("dashboard factory activity", () => {
     expect(jobActivityText(byJob.get("app-2")!)).toBe("queued: review queue full");
     expect(jobActivityText(byJob.get("app-3")!)).toBe("factory not running");
     expect(byJob.has("app-4")).toBe(false);
+  });
+
+  it("AC-22 no run activity text for a job without activity", () => {
+    setFlag("factory_activity", true);
+    const status: ActivityStatus = {
+      factory: factory(),
+      projects: [{ project_id: "app", in_progress: [{ id: "app-1", station: "plan", activity: "working", working_seconds: 30 }] }],
+    };
+    const byJob = activityByJob(status);
+    expect(jobRunText(byJob.get("app-1")!)).toBeNull();
+    expect(floorBadges(byJob).size).toBe(0);
   });
 
   describe("against a running server", () => {
@@ -131,6 +144,57 @@ describe("dashboard factory activity", () => {
       expect(jobActivityText(activityByJob(seen[1]!).get(job.id)!)).toBe("queued: monthly budget reached");
       stop();
       expect(tick).toBeNull();
+    });
+
+    const runActivity = (silentSeconds: number, stationSeconds: number, action: string) => {
+      const now = Date.now();
+      return {
+        at: new Date(now - silentSeconds * 1000).toISOString(),
+        action,
+        message_count: 3,
+        station_started_at: new Date(now - stationSeconds * 1000).toISOString(),
+        verify_check: null,
+      };
+    };
+
+    it("AC-22 job panel and operations list show station, time in station, last activity and latest action", async () => {
+      setFlag("factory_activity", true);
+      await start();
+      const job = await store.createJob("app", 7);
+      await store.updateJob(job.id, { state: "implementing", activity: runActivity(20, 240, "editing src/verify.ts") });
+
+      const { status, activityOn } = await probeStatus(get);
+      expect(activityOn).toBe(true);
+      expect(status).toBeTruthy();
+      const byJob = activityByJob((await get("/api/status")) as ActivityStatus);
+      const a = byJob.get(job.id)!;
+      expect(a.station).toBe("implementing");
+      expect(a.last_action).toBe("editing src/verify.ts");
+      expect(a.label).toBe("active");
+      expect(jobRunText(a)).toBe("implementing · 4m in station · last activity 20s ago · editing src/verify.ts");
+    });
+
+    it("AC-23 floor view shows a quiet badge and a stalled badge", async () => {
+      setFlag("factory_activity", true);
+      await start();
+      const quiet = await store.createJob("app", 7);
+      await store.updateJob(quiet.id, { state: "implementing", activity: runActivity(11 * 60, 30 * 60, "running") });
+      const stalled = await store.createJob("app", 8);
+      await store.updateJob(stalled.id, { state: "planning", activity: runActivity(21 * 60, 40 * 60, "reading spec.md") });
+      const active = await store.createJob("app", 9);
+      await store.updateJob(active.id, { state: "grilling", activity: runActivity(5, 60, "running") });
+
+      const badges = floorBadges(activityByJob((await get("/api/status")) as ActivityStatus));
+      expect(badges.get(quiet.id)).toBe("quiet");
+      expect(badges.get(stalled.id)).toBe("stalled");
+      expect(badges.has(active.id)).toBe(false);
+      expect(badges.size).toBe(2);
+    });
+
+    it("AC-23 no badges with factory_activity off", async () => {
+      await start();
+      const { activityOn } = await probeStatus(get);
+      expect(activityOn).toBe(false);
     });
 
     it("AC-25 no activity polling with factory_activity off", async () => {

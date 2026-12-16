@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { jobActivityText, type JobActivity } from "../activity.ts";
+import { jobActivityText, jobRunText, type JobActivity } from "../activity.ts";
 import { api } from "../api.ts";
 import { canOperate } from "../auth.ts";
 import { stateLabel, ticketUrl, time, usd } from "../format.ts";
@@ -125,6 +125,12 @@ export function JobPanel({ jobId, summary, me, projects, onClose, activity }: Pr
               <>
                 <dt>Activity</dt>
                 <dd className={`activity ${activity.activity}`}>{jobActivityText(activity)}</dd>
+              </>
+            )}
+            {activity && jobRunText(activity) && (
+              <>
+                <dt>Run</dt>
+                <dd className={`run-activity${activity.label ? ` ${activity.label}` : ""}`}>{jobRunText(activity)}</dd>
               </>
             )}
             {job.parent_job_id && (

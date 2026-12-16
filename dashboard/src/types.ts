@@ -146,7 +146,15 @@ export interface ActivityJob {
   /** Readable text: the queued reason, or null for working and factory_not_running. */
   reason?: string | null;
   working_seconds?: number;
+  /** The job's station; the next four are set only for a job with run activity. */
+  station?: string;
+  station_seconds?: number;
+  last_activity_seconds?: number;
+  last_action?: string;
+  label?: ActivityLabel;
 }
+/** How long the running station has been silent. */
+export type ActivityLabel = "active" | "quiet" | "stalled";
 export interface ActivityProject {
   project_id: string;
   in_progress: ActivityJob[];

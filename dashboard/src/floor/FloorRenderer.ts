@@ -3,7 +3,7 @@ import { STATIONS, type Station } from "../types.ts";
 import { escalatedStations, stationCounts, visibleCrates, type Crate, type FloorState } from "../reducer.ts";
 import { beltPath, depth, easeInOutCubic, isoToScreen, pointAlong, type Pt } from "./iso.ts";
 import { BAY, BELT_END, BELT_START, EXIT_X, calloutText, crateTargets, machineOrigin, machineSlot, MACHINE_SIZE } from "./layout.ts";
-import { COLORS, STATION_COLORS, STATION_LABELS, crateColor, drawBox, drawTile, shade, tileOutline } from "./art.ts";
+import { COLORS, STATION_COLORS, STATION_LABELS, activityBadgeColor, crateColor, drawBox, drawTile, shade, tileOutline } from "./art.ts";
 
 /**
  * Thin imperative renderer over the pure floor model. All placement decisions come from
@@ -31,6 +31,8 @@ interface CrateView {
   node: Container;
   body: Graphics;
   label: Text;
+  /** The "QUIET" or "STALLED" tag above the label (flag `factory_activity`). */
+  badge: Text;
   callout: Container;
   calloutText: Text;
   calloutBg: Graphics;
@@ -67,6 +69,7 @@ export class FloorRenderer {
   private state: FloorState | null = null;
   private selectedJob: string | null = null;
   private selectedStation: Station | null = null;
+  private badges: ReadonlyMap<string, "quiet" | "stalled"> = new Map();
   private beltOffset = 0;
   private clock = 0;
   private userMoved = false;
@@ -138,6 +141,15 @@ export class FloorRenderer {
     if (this.state && this.ready) {
       for (const v of this.crates.values()) v.drawKey = "";
       for (const v of this.machines.values()) v.drawKey = "";
+      this.update(this.state);
+    }
+  }
+
+  /** Job id → quiet or stalled tag on its crate. Empty while the server has `factory_activity` off. */
+  setBadges(badges: ReadonlyMap<string, "quiet" | "stalled">): void {
+    this.badges = badges;
+    if (this.state && this.ready) {
+      for (const v of this.crates.values()) v.drawKey = "";
       this.update(this.state);
     }
   }
@@ -367,7 +379,11 @@ export class FloorRenderer {
     const label = this.text(`#${c.job.ticket_number}`, 14, COLORS.text, true, MONO);
     label.anchor.set(0.5, 1);
     label.position.set(0, -24);
-    node.addChild(body, label);
+    const badge = this.text("", 11, COLORS.waiting, true, MONO);
+    badge.anchor.set(0.5, 1);
+    badge.position.set(0, -40);
+    badge.visible = false;
+    node.addChild(body, label, badge);
     node.eventMode = "static";
     node.cursor = "pointer";
     node.on("pointertap", () => {
@@ -392,6 +408,7 @@ export class FloorRenderer {
       node,
       body,
       label,
+      badge,
       callout,
       calloutText,
       calloutBg,
@@ -410,7 +427,8 @@ export class FloorRenderer {
     const selected = this.selectedJob === c.id;
     const bay = c.inBay && (c.status === "waiting" || c.status === "escalated");
     const text = bay ? calloutText(c, 52) : "";
-    const key = `${c.status}|${selected}|${text}|${c.job.ticket_number}`;
+    const badge = this.badges.get(c.id) ?? null;
+    const key = `${c.status}|${selected}|${text}|${c.job.ticket_number}|${badge ?? ""}`;
     if (key === v.drawKey) return;
     v.drawKey = key;
     const g = v.body.clear();
@@ -427,6 +445,11 @@ export class FloorRenderer {
     drawTile(g, -0.32, -0.06, 0.64, 0.12, 0.605, shade(color, 1.35), 0.9);
     if (c.job.parent_job_id) g.circle(0, -12, 3).fill(COLORS.text); // split child marker
     v.label.text = `#${c.job.ticket_number}`;
+    v.badge.visible = badge !== null;
+    if (badge) {
+      v.badge.text = badge.toUpperCase();
+      v.badge.style.fill = activityBadgeColor(badge);
+    }
     // callout
     v.callout.visible = bay;
     if (bay) {

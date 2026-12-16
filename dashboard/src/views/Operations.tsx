@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { jobActivityText, type JobActivity } from "../activity.ts";
+import { jobActivityText, jobRunText, type JobActivity } from "../activity.ts";
 import { api } from "../api.ts";
 import { stateLabel, ticketUrl, usd } from "../format.ts";
 import { age, operationsOrder, opsNav, priorityOf, stationLabel, statusText, yourMove, type Priority } from "../ops.ts";
@@ -144,6 +144,7 @@ export function Operations({ jobs, projects, now, handover, shiftLabel, onClose,
                 <span className="status">
                   {statusText(j)}
                   {act && <span className={`activity ${act.activity}`}>{jobActivityText(act)}</span>}
+                  {act && jobRunText(act) && <span className={`run-activity${act.label ? ` ${act.label}` : ""}`}>{jobRunText(act)}</span>}
                 </span>
                 <span className="age">{p === "done" ? "" : age(j.updated_at, now)}</span>
                 <span className="move">
