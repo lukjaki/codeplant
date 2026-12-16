@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.ts";
 import { stateLabel, ticketUrl, usd } from "../format.ts";
-import { age, operationsOrder, priorityOf, stationLabel, statusText, yourMove, type Priority } from "../ops.ts";
+import { age, operationsOrder, opsNav, priorityOf, stationLabel, statusText, yourMove, type Priority } from "../ops.ts";
 import { SplitFlap } from "../ui.tsx";
 import type { JobDetail, JobEvent, JobSummary, Project } from "../types.ts";
 
@@ -69,7 +69,6 @@ export function Operations({ jobs, projects, now, handover, shiftLabel, onClose,
   // follow the job, not the row index: the board re-sorts as live events arrive
   const found = selId ? rows.findIndex((r) => r.id === selId) : -1;
   const at = found >= 0 ? found : 0;
-  const current = rows[at];
 
   useEffect(() => {
     board.current?.querySelector<HTMLElement>(`[data-row="${at}"]`)?.scrollIntoView({ block: "nearest" });
@@ -77,17 +76,14 @@ export function Operations({ jobs, projects, now, handover, shiftLabel, onClose,
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement) return;
-    if (e.key === "j" || e.key === "ArrowDown") {
-      e.preventDefault();
-      setSelId(rows[Math.min(rows.length - 1, at + 1)]?.id ?? null);
-    } else if (e.key === "k" || e.key === "ArrowUp") {
-      e.preventDefault();
-      setSelId(rows[Math.max(0, at - 1)]?.id ?? null);
-    } else if (e.key === "Enter" && current) {
-      e.preventDefault();
-      setExpanded(expanded === current.id ? null : current.id);
-    } else if (e.key === "o" && current) {
-      const url = ticketUrl(projects.find((p) => p.id === current.project_id), current.ticket_number);
+    const nav = opsNav(e.key, rows, at, expanded);
+    if (nav.kind === "none") return;
+    e.preventDefault();
+    if (nav.kind === "select") setSelId(rows[nav.index]?.id ?? null);
+    else if (nav.kind === "expand") setExpanded(nav.expanded);
+    else {
+      const j = rows.find((r) => r.id === nav.jobId);
+      const url = j ? ticketUrl(projects.find((p) => p.id === j.project_id), j.ticket_number) : null;
       if (url) window.open(url, "_blank", "noopener");
     }
   };

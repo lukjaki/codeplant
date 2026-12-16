@@ -1,9 +1,11 @@
-import { age, firstOut, type Alarm, type Handover } from "../ops.ts";
+import { useMemo } from "react";
+import { alarmTiles, type Handover } from "../ops.ts";
 import { usd } from "../format.ts";
 import { SplitFlap } from "../ui.tsx";
+import type { JobSummary } from "../types.ts";
 
 interface Props {
-  alarms: Alarm[];
+  jobs: JobSummary[];
   acked: ReadonlySet<string>;
   onAck(keys: string[]): void;
   onJob(id: string): void;
@@ -18,12 +20,12 @@ interface Props {
 const MAX_TILES = 5;
 
 /** HUD over the floor: counters (top left), alarm tiles (top right), handover, and the Operations bar. */
-export function FloorOverlay({ alarms, acked, onAck, onJob, onOperations, onFit, handover, shiftLabel, running, now }: Props) {
-  const p1 = alarms.filter((a) => a.priority === "p1").length;
-  const p2 = alarms.length - p1;
-  const first = firstOut(alarms, acked);
-  const unacked = alarms.filter((a) => a.priority === "p1" && !acked.has(a.key));
-  const shown = alarms.slice(0, MAX_TILES);
+export function FloorOverlay({ jobs, acked, onAck, onJob, onOperations, onFit, handover, shiftLabel, running, now }: Props) {
+  const tiles = useMemo(() => alarmTiles(jobs, acked, now), [jobs, acked, now]);
+  const p1 = tiles.filter((t) => t.priority === "p1").length;
+  const p2 = tiles.length - p1;
+  const unacked = tiles.filter((t) => t.flashing);
+  const shown = tiles.slice(0, MAX_TILES);
 
   return (
     <>
@@ -42,33 +44,30 @@ export function FloorOverlay({ alarms, acked, onAck, onJob, onOperations, onFit,
         </button>
       </div>
 
-      {alarms.length > 0 && (
+      {tiles.length > 0 && (
         <section className="overlay alarm-rail" aria-label="Alarms">
           <span className="label">Alarms · priority, age</span>
-          {shown.map((a) => {
-            const isUnacked = a.priority === "p1" && !acked.has(a.key);
-            return (
-              <button
-                key={a.key}
-                className={`alarm ${a.priority}${isUnacked ? " unacked" : ""}`}
-                onClick={() => {
-                  onAck([a.key]);
-                  onJob(a.jobId);
-                }}
-              >
-                <span>
-                  {a.priority.toUpperCase()} · {a.label} · #{a.ticket}
-                </span>
-                <span className="sub">
-                  {age(a.since, now)} · {a.priority === "p2" || !isUnacked ? "acknowledged" : "not acked"}
-                </span>
-                {a.key === first && <span className="first-out">FIRST OUT</span>}
-              </button>
-            );
-          })}
-          {alarms.length > MAX_TILES && (
+          {shown.map((t) => (
+            <button
+              key={t.key}
+              className={`alarm ${t.priority}${t.flashing ? " unacked" : ""}`}
+              onClick={() => {
+                onAck([t.key]);
+                onJob(t.jobId);
+              }}
+            >
+              <span>
+                {t.priority.toUpperCase()} · {t.label} · #{t.ticket}
+              </span>
+              <span className="sub">
+                {t.age} · {t.flashing ? "not acked" : "acknowledged"}
+              </span>
+              {t.firstOut && <span className="first-out">FIRST OUT</span>}
+            </button>
+          ))}
+          {tiles.length > MAX_TILES && (
             <button className="link more" onClick={onOperations}>
-              +{alarms.length - MAX_TILES} more in Operations
+              +{tiles.length - MAX_TILES} more in Operations
             </button>
           )}
           {unacked.length > 0 && (

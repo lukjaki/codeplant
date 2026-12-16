@@ -3,7 +3,7 @@ import { api } from "./api.ts";
 import { FloorOverlay, handoverSentence } from "./floor/FloorOverlay.tsx";
 import { FloorView } from "./floor/FloorView.tsx";
 import { usd } from "./format.ts";
-import { alarmsOf, handoverOf, jobsOnFloor, priorityOf, shiftStart } from "./ops.ts";
+import { alarmsOf, drawerKey, handoverOf, jobsOnFloor, priorityOf, shiftStart } from "./ops.ts";
 import { JobPanel } from "./panels/JobPanel.tsx";
 import { StationPanel } from "./panels/StationPanel.tsx";
 import { ReplayBar } from "./ReplayBar.tsx";
@@ -61,21 +61,19 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      const plain = !mod && !e.altKey && !typing(e);
-      // ⌘1 / ⌘K for the desktop shell; browsers keep ⌘1 for tab switching, so O and A work too
-      if ((mod && e.key === "1") || (plain && e.key === "o" && !ops)) {
-        e.preventDefault();
-        setOps((o) => !o);
-      } else if ((mod && (e.key === "k" || e.key === "K")) || (plain && e.key === "a")) {
-        e.preventDefault();
-        ack(alarms.filter((a) => a.priority === "p1").map((a) => a.key));
-      } else if (e.key === "Escape") {
-        if (job || station) {
-          setJob(null);
-          setStation(null);
-        } else setOps(false);
-      }
+      const action = drawerKey(
+        { key: e.key, meta: e.metaKey, ctrl: e.ctrlKey, alt: e.altKey },
+        { drawerOpen: ops, panelOpen: !!(job || station), typing: typing(e) },
+      );
+      if (action === "none") return;
+      if (action !== "close-panel" && action !== "close-drawer") e.preventDefault();
+      if (action === "toggle") setOps((o) => !o);
+      else if (action === "open") setOps(true);
+      else if (action === "ack") ack(alarms.filter((a) => a.priority === "p1").map((a) => a.key));
+      else if (action === "close-panel") {
+        setJob(null);
+        setStation(null);
+      } else setOps(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -155,7 +153,7 @@ export function App() {
               onStation={openStation}
               overlay={(fit) => (
                 <FloorOverlay
-                  alarms={alarms}
+                  jobs={jobs}
                   acked={acked}
                   onAck={ack}
                   onJob={openJob}
