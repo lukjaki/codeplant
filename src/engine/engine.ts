@@ -21,6 +21,7 @@ import { cleanupJob } from "./cleanup.js";
 import { AgentFailedError, Ctx, type EngineDeps, USAGE_LIMIT_MAX_HELD_MS, UsageLimitError, usageLimitHoldUntil, usageLimitNote } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
+import { findOverlap, type Holder, isHolder, isOverlapNote, overlapNote, plannedFiles } from "./overlap.js";
 import { nextAgentKey, STATIONS } from "./stations.js";
 import { sweep } from "./sweep.js";
 import { syncTicketStatus } from "./ticket-status.js";
@@ -48,6 +49,7 @@ const REASON_TEXT: Record<Exclude<QueuedReason, "dependency" | PlanReason>, stri
   budget: "monthly budget reached",
   review_queue: "review queue full",
   usage_limit: "the agent's usage limit is reached",
+  file_overlap: "another started job plans to change the same files",
 };
 
 /** The sweep of orphan files runs on the first tick and then once an hour (ticket #25). */
@@ -217,7 +219,9 @@ export class Engine {
       const past = ["in_review", "shipping", "reviewing", "verifying"].includes(j.state) || (j.state === "implementing" && j.implement_runs > 0);
       if (past) inFlight.set(j.project_id, (inFlight.get(j.project_id) ?? 0) + 1);
     }
-    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds, plans);
+    // Overlap holds (flag `overlap_hold`): jobs past their first Implement run, with their planned files.
+    const overlap = isOn("overlap_hold") ? this.overlapHolders(all) : null;
+    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds, plans, overlap);
     for (let job of candidates) {
       if (global >= config.max_concurrent_jobs) break;
       const project = this.ctx.project(job);
@@ -238,6 +242,11 @@ export class Engine {
       if (job.note?.startsWith(HELD_USAGE_LIMIT) || job.usage_limit_until) {
         const clear = job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null, ...(isOn("factory_activity") ? { queued_reason: null } : {}) } : {};
         job = await store.updateJob(job.id, { usage_limit_until: null, ...clear });
+      }
+      if (overlap) {
+        const free = await this.overlapCheck(job, overlap, false);
+        if (!free) continue;
+        job = free;
       }
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
@@ -354,6 +363,7 @@ export class Engine {
     global: number,
     holds: ReadonlyMap<string, string>,
     plans: ReadonlyMap<string, ProductionPlan> = new Map(),
+    overlap: readonly Holder[] | null = null,
   ): Promise<Job[]> {
     const { config, store } = this.deps;
     const picked: Job[] = [];
@@ -397,6 +407,11 @@ export class Engine {
       if (job.note?.startsWith(HELD_USAGE_LIMIT) || job.usage_limit_until) {
         job = await store.updateJob(job.id, { usage_limit_until: null, ...(job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null } : {}) });
       }
+      if (overlap) {
+        const free = await this.overlapCheck(job, overlap, true);
+        if (!free) continue;
+        job = free;
+      }
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
         if (busy >= project.limits.review_queue_cap) {
@@ -412,6 +427,38 @@ export class Engine {
       global++;
     }
     return picked;
+  }
+
+  /** The jobs that can hold others for an overlap, with their planned files (flag `overlap_hold`). */
+  private overlapHolders(active: readonly Job[]): Holder[] {
+    const holders: Holder[] = [];
+    for (const job of active) {
+      if (job.implement_runs <= 0) continue;
+      const files = plannedFiles(this.ctx, job);
+      if (files) holders.push({ job, files });
+    }
+    return holders;
+  }
+
+  /**
+   * The overlap check (flag `overlap_hold`) for a job before its first Implement run. Returns null
+   * when a started job of the same project plans to change the same files: the job gets the note
+   * "waits for <id>: both change <file>" and, with `reasons`, the queued reason file_overlap.
+   * Otherwise returns the job, with an old overlap note cleared.
+   */
+  private async overlapCheck(job: Job, holders: readonly Holder[], reasons: boolean): Promise<Job | null> {
+    if (job.state !== "implementing" || job.implement_runs !== 0) return job;
+    const { store } = this.deps;
+    const files = plannedFiles(this.ctx, job);
+    const hit = files ? findOverlap(files, holders.filter((h) => isHolder(h.job, job))) : null;
+    if (hit) {
+      const text = overlapNote(hit.holder.id, hit.files[0]!);
+      if (job.note !== text) job = await store.updateJob(job.id, { note: text });
+      if (reasons) await this.setQueuedReason(job, "file_overlap", { text, holder: hit.holder.id, files: hit.files });
+      return null;
+    }
+    if (isOverlapNote(job.note)) return await store.updateJob(job.id, { note: null });
+    return job;
   }
 
   /**
