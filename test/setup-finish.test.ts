@@ -236,6 +236,16 @@ describe("codeplant setup: clone, token, label and doctor", () => {
     expect(r.out).not.toMatch(/^summary: /m);
   });
 
+  it("a first-change-request caller (the openForge key without secrets) stops after the write", async () => {
+    const f = await fixture();
+    f.forge.repoLabels.clear();
+    const r = await f.run({ ...yesFor(f), forge: undefined, openForge: async () => f.forge, secrets: undefined });
+    expect(r.written).toBe(true);
+    expect(r.exitCode).toBe(0);
+    expect(f.forge.repoLabels.has("codeplant")).toBe(false);
+    expect(r.out).not.toMatch(/^summary: /m);
+  });
+
   it("AC-16 setup runs doctor also when the config already has the values", async () => {
     const f = await fixture();
     await f.run(yesFor(f));
