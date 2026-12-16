@@ -5,6 +5,7 @@ import { GitHubForge } from "../src/forge/github.js";
 import { ticketUrl } from "../src/forge/urls.js";
 import { GitLabApiError, GitLabForge } from "../src/forge/gitlab.js";
 import { GitHubWebhookParser, GitLabWebhookParser, webhookParser } from "../src/forge/webhooks.js";
+import { FakeForge } from "./helpers.js";
 
 // ---- tiny fetch router fake ----
 
@@ -103,6 +104,59 @@ describe("GitLabForge", () => {
     const { forge, calls } = gitlab({});
     await expect(forge.currentUser()).rejects.toThrow(/setup_command/);
     await expect(forge.createLabel("codeplant", { color: "0e8a16", description: "x" })).rejects.toThrow(/setup_command/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("AC-20 GitLab createTicket creates a normal issue and links it to the parent as a related issue without editing the parent", async () => {
+    setFlag("sub_issues", true);
+    const { forge, calls } = gitlab({
+      [`POST ${GL}/issues`]: {
+        status: 201,
+        body: {
+          id: 7001,
+          iid: 41,
+          project_id: 77,
+          title: "Part 1",
+          description: "AC-1",
+          author: { username: "codeplant-bot" },
+          web_url: "https://gitlab.example.com/group/sub/repo/-/issues/41",
+          labels: ["codeplant", "codeplant:planning"],
+        },
+      },
+      [`POST ${GL}/issues/38/links`]: { status: 201, body: {} },
+      [`PUT ${GL}/issues/41`]: { body: { iid: 41, state: "closed" } },
+    });
+    const ticket = await forge.createTicket({ title: "Part 1", body: "AC-1", labels: ["codeplant", "codeplant:planning"] });
+    expect(ticket).toEqual({
+      number: 41,
+      title: "Part 1",
+      body: "AC-1",
+      author: "codeplant-bot",
+      url: "https://gitlab.example.com/group/sub/repo/-/issues/41",
+      labels: ["codeplant", "codeplant:planning"],
+    });
+    expect(calls[0]!.method).toBe("POST");
+    expect(calls[0]!.body).toEqual({ title: "Part 1", description: "AC-1", labels: "codeplant,codeplant:planning" });
+
+    await forge.linkSubIssue(38, 41);
+    expect(calls[1]!.method).toBe("POST");
+    expect(calls[1]!.url.pathname).toBe(`${GL}/issues/38/links`);
+    expect(calls[1]!.body).toEqual({ target_project_id: "group/sub/repo", target_issue_iid: 41, link_type: "relates_to" });
+
+    await forge.closeTicketNotPlanned(41);
+    expect(calls[2]!.method).toBe("PUT");
+    expect(calls[2]!.url.pathname).toBe(`${GL}/issues/41`);
+    expect(calls[2]!.body).toEqual({ state_event: "close" });
+
+    expect(calls).toHaveLength(3);
+    expect(calls.filter((c) => c.url.pathname === `${GL}/issues/38` && c.method !== "GET")).toHaveLength(0);
+  });
+
+  it("createTicket, linkSubIssue and closeTicketNotPlanned refuse to run while sub_issues is off (GitLab)", async () => {
+    const { forge, calls } = gitlab({});
+    await expect(forge.createTicket({ title: "t", body: "b", labels: [] })).rejects.toThrow(/sub_issues/);
+    await expect(forge.linkSubIssue(38, 41)).rejects.toThrow(/sub_issues/);
+    await expect(forge.closeTicketNotPlanned(41)).rejects.toThrow(/sub_issues/);
     expect(calls).toHaveLength(0);
   });
 
@@ -399,6 +453,60 @@ describe("GitHubForge", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("AC-19 GitHub createTicket, linkSubIssue and closeTicketNotPlanned call the issues and sub-issues APIs", async () => {
+    setFlag("sub_issues", true);
+    const { forge, calls } = github({
+      [`POST ${GH}/issues`]: {
+        status: 201,
+        body: {
+          id: 9041,
+          number: 41,
+          title: "Part 1",
+          body: "AC-1",
+          user: { login: "codeplant[bot]" },
+          html_url: "https://github.com/acme/app/issues/41",
+          labels: [{ name: "codeplant" }, { name: "codeplant:planning" }],
+        },
+      },
+      [`GET ${GH}/issues/41`]: { body: { id: 9041, number: 41 } },
+      [`POST ${GH}/issues/38/sub_issues`]: { status: 201, body: { id: 9038, number: 38 } },
+      [`PATCH ${GH}/issues/41`]: { body: { id: 9041, number: 41, state: "closed" } },
+    });
+    const ticket = await forge.createTicket({ title: "Part 1", body: "AC-1", labels: ["codeplant", "codeplant:planning"] });
+    expect(ticket).toEqual({
+      number: 41,
+      title: "Part 1",
+      body: "AC-1",
+      author: "codeplant[bot]",
+      url: "https://github.com/acme/app/issues/41",
+      labels: ["codeplant", "codeplant:planning"],
+    });
+    expect(calls[0]!.method).toBe("POST");
+    expect(calls[0]!.url.pathname).toBe(`${GH}/issues`);
+    expect(calls[0]!.body).toEqual({ title: "Part 1", body: "AC-1", labels: ["codeplant", "codeplant:planning"] });
+
+    await forge.linkSubIssue(38, 41);
+    expect(calls[1]!.method).toBe("GET");
+    expect(calls[1]!.url.pathname).toBe(`${GH}/issues/41`);
+    expect(calls[2]!.method).toBe("POST");
+    expect(calls[2]!.url.pathname).toBe(`${GH}/issues/38/sub_issues`);
+    expect(calls[2]!.body).toEqual({ sub_issue_id: 9041 });
+
+    await forge.closeTicketNotPlanned(41);
+    expect(calls[3]!.method).toBe("PATCH");
+    expect(calls[3]!.url.pathname).toBe(`${GH}/issues/41`);
+    expect(calls[3]!.body).toEqual({ state: "closed", state_reason: "not_planned" });
+    expect(calls).toHaveLength(4);
+  });
+
+  it("createTicket, linkSubIssue and closeTicketNotPlanned refuse to run while sub_issues is off (GitHub)", async () => {
+    const { forge, calls } = github({});
+    await expect(forge.createTicket({ title: "t", body: "b", labels: [] })).rejects.toThrow(/sub_issues/);
+    await expect(forge.linkSubIssue(38, 41)).rejects.toThrow(/sub_issues/);
+    await expect(forge.closeTicketNotPlanned(41)).rejects.toThrow(/sub_issues/);
+    expect(calls).toHaveLength(0);
+  });
+
   it("exposes kind and ticket labels", async () => {
     const { forge } = github({
       [`GET ${GH}/issues/3`]: {
@@ -676,5 +784,31 @@ describe("ticketUrl", () => {
     expect(ticketUrl({ forge: "gitlab", repo: "group/name", gitlab_base_url: "https://gitlab.example.com/" }, 18)).toBe(
       "https://gitlab.example.com/group/name/-/issues/18",
     );
+  });
+});
+
+describe("FakeForge sub-issue operations", () => {
+  it("AC-19 AC-20 FakeForge creates open tickets, records sub-issue links and not-planned closes", async () => {
+    const forge = new FakeForge();
+    forge.addTicket(38, "Parent", "spec", "alice");
+    const a = await forge.createTicket({ title: "Part 1", body: "AC-1", labels: ["codeplant"] });
+    const b = await forge.createTicket({ title: "Part 2", body: "AC-2", labels: ["codeplant", "extra"] });
+    expect(a.number).toBe(39);
+    expect(b.number).toBe(40);
+    expect(b.labels).toEqual(["codeplant", "extra"]);
+    expect(forge.tickets.get(39)?.state).toBe("open");
+    expect((await forge.getTicket(40)).body).toBe("AC-2");
+
+    await forge.linkSubIssue(38, 39);
+    await forge.linkSubIssue(38, 40);
+    expect(forge.subIssueLinks).toEqual([
+      { parent: 38, child: 39 },
+      { parent: 38, child: 40 },
+    ]);
+
+    await forge.closeTicketNotPlanned(40);
+    expect(forge.tickets.get(40)?.state).toBe("closed");
+    expect(forge.closedNotPlanned).toEqual([40]);
+    expect(forge.tickets.get(38)?.state).toBe("open");
   });
 });

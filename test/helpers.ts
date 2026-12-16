@@ -117,6 +117,10 @@ export class FakeForge implements Forge {
   readonly mergeOptions: { number: number; method: MergeOptions["method"]; commit?: MergeOptions["commit"] }[] = [];
   /** Every closeTicket call, in order, so tests can assert "closed exactly once". */
   readonly closedTickets: number[] = [];
+  /** Every linkSubIssue call, in order. */
+  readonly subIssueLinks: { parent: number; child: number }[] = [];
+  /** Every closeTicketNotPlanned call, in order. */
+  readonly closedNotPlanned: number[] = [];
   commitToCr = new Map<string, number[]>();
   /** Switches for access checks (`codeplant doctor`). */
   badToken = false;
@@ -194,6 +198,26 @@ export class FakeForge implements Forge {
     const t = this.tickets.get(number);
     if (!t) throw new Error(`no ticket ${number}`);
     this.closedTickets.push(number);
+    t.state = "closed";
+  }
+
+  /** Adds an open ticket with the next free number (no trigger-label event, like a bot-created issue). */
+  async createTicket(input: { title: string; body: string; labels: string[] }): Promise<Ticket> {
+    const number = Math.max(0, ...this.tickets.keys()) + 1;
+    this.tickets.set(number, { number, title: input.title, body: input.body, author: "codeplant-bot", url: `https://example.test/${number}`, labels: [...input.labels], labeledBy: null, labeledAt: null, state: "open" });
+    return this.getTicket(number);
+  }
+
+  async linkSubIssue(parent: number, child: number): Promise<void> {
+    if (!this.tickets.has(parent)) throw new Error(`no ticket ${parent}`);
+    if (!this.tickets.has(child)) throw new Error(`no ticket ${child}`);
+    this.subIssueLinks.push({ parent, child });
+  }
+
+  async closeTicketNotPlanned(number: number): Promise<void> {
+    const t = this.tickets.get(number);
+    if (!t) throw new Error(`no ticket ${number}`);
+    this.closedNotPlanned.push(number);
     t.state = "closed";
   }
 

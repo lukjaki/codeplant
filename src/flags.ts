@@ -13,6 +13,7 @@ export const FLAGS: Readonly<Record<string, string>> = {
   // example_flag: "what this flag gates",
   desktop_app: "the macOS menu-bar app in desktop/ (codeplant #21)",
   factory_activity: "factory heartbeats, queued reasons and the job activity in status and the dashboard",
+  sub_issues: "one forge sub-issue per split part, up-front planning and a single parent gate (ticket #38)",
 };
 
 export interface FlagSet {

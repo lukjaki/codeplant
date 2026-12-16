@@ -130,6 +130,37 @@ export class GitHubForge implements Forge {
     await this.octokit.rest.issues.update({ ...this.repoParams, issue_number: number, state: "closed" });
   }
 
+  async createTicket(input: { title: string; body: string; labels: string[] }): Promise<Ticket> {
+    requireSubIssuesFlag("createTicket");
+    const { data } = await this.octokit.rest.issues.create({ ...this.repoParams, title: input.title, body: input.body, labels: input.labels });
+    return {
+      number: data.number,
+      title: data.title,
+      body: data.body ?? "",
+      author: data.user?.login ?? "",
+      url: data.html_url,
+      labels: data.labels
+        .map((l) => (typeof l === "string" ? l : (l.name ?? "")))
+        .filter((l) => l !== ""),
+    };
+  }
+
+  /** The sub-issues API takes the child's internal id, not its number, so read the id first. */
+  async linkSubIssue(parent: number, child: number): Promise<void> {
+    requireSubIssuesFlag("linkSubIssue");
+    const { data } = await this.octokit.rest.issues.get({ ...this.repoParams, issue_number: child });
+    await this.octokit.request("POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues", {
+      ...this.repoParams,
+      issue_number: parent,
+      sub_issue_id: data.id,
+    });
+  }
+
+  async closeTicketNotPlanned(number: number): Promise<void> {
+    requireSubIssuesFlag("closeTicketNotPlanned");
+    await this.octokit.rest.issues.update({ ...this.repoParams, issue_number: number, state: "closed", state_reason: "not_planned" });
+  }
+
   async openChangeRequest(input: { head: string; base: string; title: string; body: string }): Promise<ChangeRequest> {
     const { data } = await this.octokit.rest.pulls.create({ ...this.repoParams, ...input });
     return { number: data.number, url: data.html_url };
@@ -272,4 +303,8 @@ export class GitHubForge implements Forge {
 
 function requireSetupFlag(method: string): void {
   if (!isOn("setup_command")) throw new Error(`GitHubForge.${method} needs the setup_command feature flag`);
+}
+
+function requireSubIssuesFlag(method: string): void {
+  if (!isOn("sub_issues")) throw new Error(`GitHubForge.${method} needs the sub_issues feature flag`);
 }

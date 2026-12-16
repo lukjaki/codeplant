@@ -198,6 +198,41 @@ export class GitLabForge implements Forge {
     await this.send("PUT", this.projectPath(`/issues/${number}`), {}, { state_event: "close" });
   }
 
+  async createTicket(input: { title: string; body: string; labels: string[] }): Promise<Ticket> {
+    requireSubIssuesFlag("createTicket");
+    const i = await this.json<GLIssue>(
+      "POST",
+      this.projectPath("/issues"),
+      {},
+      { title: input.title, description: input.body, labels: input.labels.join(",") },
+    );
+    return {
+      number: i.iid,
+      title: i.title,
+      body: i.description ?? "",
+      author: i.author?.username ?? "",
+      url: i.web_url,
+      labels: i.labels,
+    };
+  }
+
+  /** A related-issue link; works on every GitLab tier and does not edit the parent. */
+  async linkSubIssue(parent: number, child: number): Promise<void> {
+    requireSubIssuesFlag("linkSubIssue");
+    await this.send(
+      "POST",
+      this.projectPath(`/issues/${parent}/links`),
+      {},
+      { target_project_id: this.project, target_issue_iid: child, link_type: "relates_to" },
+    );
+  }
+
+  /** GitLab has no "not planned" close reason, so this is a plain close. */
+  async closeTicketNotPlanned(number: number): Promise<void> {
+    requireSubIssuesFlag("closeTicketNotPlanned");
+    await this.send("PUT", this.projectPath(`/issues/${number}`), {}, { state_event: "close" });
+  }
+
   // ---- merge requests ----
 
   async openChangeRequest(input: { head: string; base: string; title: string; body: string }): Promise<ChangeRequest> {
@@ -350,4 +385,8 @@ export class GitLabForge implements Forge {
 
 function requireSetupFlag(method: string): void {
   if (!isOn("setup_command")) throw new Error(`GitLabForge.${method} needs the setup_command feature flag`);
+}
+
+function requireSubIssuesFlag(method: string): void {
+  if (!isOn("sub_issues")) throw new Error(`GitLabForge.${method} needs the sub_issues feature flag`);
 }
