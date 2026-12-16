@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { formatIssues } from "./contract/validate.js";
-import { applyFlags } from "./flags.js";
+import { applyFlags, isOn } from "./flags.js";
 
 /**
  * Governance configuration (ADR-0013). Local mode reads ~/.codeplant/config.yml; the team
@@ -20,6 +20,13 @@ export const AgentSpecSchema = z.object({
   implement_allowed_tools: z.array(z.string()).optional(),
 });
 export type AgentSpec = z.infer<typeof AgentSpecSchema>;
+
+/** With `factory_activity` on: the default minutes of silence before a job shows quiet. */
+export const QUIET_MINUTES_DEFAULT = 10;
+/** With `factory_activity` on: the default minutes of silence before a job is stalled. */
+export const STALL_MINUTES_DEFAULT_ACTIVITY = 20;
+/** With `factory_activity` off: the default stall_minutes, as before. */
+const STALL_MINUTES_DEFAULT = 120;
 
 export const STATION_AGENT_KEYS = ["grill", "reproduce", "plan", "holdout", "implement", "review", "init"] as const;
 
@@ -72,8 +79,27 @@ export const ProjectSchema = z.object({
       review_queue_cap: z.number().int().positive().default(5),
       max_concurrent: z.number().int().positive().default(2),
       monthly_budget_usd: z.number().positive().optional(),
-      stall_minutes: z.number().positive().default(120),
+      stall_minutes: z.number().positive().optional(),
+      /** Minutes of silence before `status` shows a job as quiet (flag `factory_activity`). */
+      quiet_minutes: z.number().positive().optional(),
       attribution_window_days: z.number().int().positive().default(90),
+    })
+    .transform(({ stall_minutes, quiet_minutes, ...rest }) => {
+      const activity = isOn("factory_activity");
+      return {
+        ...rest,
+        stall_minutes: stall_minutes ?? (activity ? STALL_MINUTES_DEFAULT_ACTIVITY : STALL_MINUTES_DEFAULT),
+        quiet_minutes: quiet_minutes ?? (activity ? QUIET_MINUTES_DEFAULT : undefined),
+      };
+    })
+    .superRefine((limits, ctx) => {
+      if (limits.quiet_minutes !== undefined && limits.quiet_minutes >= limits.stall_minutes) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["quiet_minutes"],
+          message: `quiet_minutes (${limits.quiet_minutes}) must be smaller than stall_minutes (${limits.stall_minutes})`,
+        });
+      }
     })
     .default({}),
 });
@@ -147,7 +173,11 @@ export function loadConfig(path = DEFAULT_CONFIG_PATH): Config {
   if (!existsSync(path)) {
     throw new Error(`no config at ${path}. Run \`codeplant config example > ${path}\` and edit it.`);
   }
-  const cfg = parseConfig(parseYaml(readFileSync(path, "utf8")));
+  const raw: unknown = parseYaml(readFileSync(path, "utf8"));
+  // Turn the flags on before parsing: limit defaults (stall_minutes) depend on them.
+  const rawFlags = raw && typeof raw === "object" && "flags" in raw ? raw.flags : undefined;
+  if (Array.isArray(rawFlags)) applyFlags(rawFlags.filter((f): f is string => typeof f === "string"));
+  const cfg = parseConfig(raw);
   const unknown = applyFlags(cfg.flags);
   if (unknown.length) console.error(`codeplant: ignoring unknown feature flag(s) in ${path}: ${unknown.join(", ")}`);
   return cfg;
