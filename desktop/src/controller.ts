@@ -76,6 +76,12 @@ export function createController(opts: ControllerOptions): Controller {
     update = newWatcher();
   }
 
+  /** Finds the CLI and gives its login shell PATH to the shell, so every CLI command gets it (D7). */
+  async function findCli(): Promise<void> {
+    cli = await resolveCli({ cliPath: settings.cliPath, shellPath: opts.shellPath, shell, fs });
+    if (cli.kind === "found") shell.setPath?.(cli.envPath);
+  }
+
   function render(): void {
     const menu = menuState({ cli, supervisor, restartAfterUpdate: settings.restartAfterUpdate, update: update.status(), configExists });
     tray.render({
@@ -97,7 +103,7 @@ export function createController(opts: ControllerOptions): Controller {
     async init() {
       requireDesktopApp();
       settings = await loadSettings(fs, settingsFile);
-      cli = await resolveCli({ cliPath: settings.cliPath, shellPath: opts.shellPath, shell, fs });
+      await findCli();
       await readConfig();
       if (!configExists) windows.open("firstrun");
       await onAppOpen({ settings, configExists, cli, supervisor });
@@ -110,15 +116,18 @@ export function createController(opts: ControllerOptions): Controller {
       if (state === "running-owned" || state === "running-external") {
         try {
           jobs = await fetchJobs(http, address);
+          // The rule sees only lists that GET /api/jobs returned, so a stop or a start never
+          // makes jobs that already wait look new (D4, AC-9).
+          const result = rule.process(jobs);
+          waiting = result.waiting;
+          for (const n of result.notifications) notifier.show(n);
         } catch {
-          // keep the last list; the next poll tries again
+          // keep the last list and count; the next poll tries again
         }
       } else {
         jobs = [];
+        waiting = 0;
       }
-      const result = rule.process(jobs);
-      waiting = result.waiting;
-      for (const n of result.notifications) notifier.show(n);
       if (cli.kind === "found") {
         if (update.due()) await update.check(cli);
         await update.tick(cli, jobs);
@@ -173,7 +182,7 @@ export function createController(opts: ControllerOptions): Controller {
       requireDesktopApp();
       const cliPath = settings.cliPath;
       settings = await loadSettings(fs, settingsFile);
-      if (settings.cliPath !== cliPath) cli = await resolveCli({ cliPath: settings.cliPath, shellPath: opts.shellPath, shell, fs });
+      if (settings.cliPath !== cliPath) await findCli();
       render();
     },
   };

@@ -12,6 +12,8 @@ export interface ShellResult {
 /** Runs a command to completion. */
 export interface Shell {
   run(command: string, args: string[]): Promise<ShellResult>;
+  /** Sets the PATH for later run() calls, so CLI commands see the login shell PATH (D7). */
+  setPath?(path: string): void;
 }
 
 export interface SpawnOptions {

@@ -44,7 +44,7 @@ function setup(config: string | null = "server:\n  host: 127.0.0.2\n  port: 8123
     if (!f) throw new Error("no tray frame");
     return f;
   };
-  return { fs, http, spawner, frames, opened, notices, opts, last, controller: createController(opts) };
+  return { fs, shell, http, spawner, frames, opened, notices, opts, last, controller: createController(opts) };
 }
 
 const job = (id: string, state: string) => ({ id, project_id: "acme", ticket_number: 7, state });
@@ -98,6 +98,40 @@ describe("desktop controller", () => {
     await t.controller.poll();
     expect(t.notices).toHaveLength(1);
     expect(t.notices[0]).toMatchObject({ jobId: "j1", kind: "waiting" });
+  });
+
+  it("AC-19 jobs that already wait when the factory starts get no notice", async () => {
+    const t = setup();
+    await t.controller.init();
+    expect(t.last().title).toBe("");
+    t.http.jobs = { status: 200, body: [job("j1", "awaiting_review")] };
+    await t.controller.action("start");
+    await t.controller.poll();
+    expect(t.last()).toMatchObject({ title: "1", tooltip: "Factory running · 1 waiting" });
+    expect(t.notices).toEqual([]);
+  });
+
+  it("AC-19 a stop and a start do not notify again for jobs that waited before the stop", async () => {
+    const t = setup();
+    t.http.healthy = true;
+    t.http.jobs = { status: 200, body: [job("j1", "awaiting_review")] };
+    await t.controller.init();
+    t.http.healthy = false;
+    await t.controller.poll();
+    expect(t.last().title).toBe("");
+    t.http.healthy = true;
+    await t.controller.poll();
+    expect(t.last().title).toBe("1");
+    expect(t.notices).toEqual([]);
+  });
+
+  it("AC-16 CLI commands run with the login shell PATH", async () => {
+    const t = setup();
+    await t.controller.init();
+    expect(t.shell.path).toBe("/usr/bin:/opt/homebrew/bin");
+    const cliCalls = t.shell.calls.filter((c) => c.command === CLI_PATH);
+    expect(cliCalls.length).toBeGreaterThan(0);
+    expect(cliCalls.every((c) => c.path === "/usr/bin:/opt/homebrew/bin")).toBe(true);
   });
 
   it("AC-16 the controller opens the first-run window and Start stays disabled when the config file is missing", async () => {

@@ -3,10 +3,15 @@ import type { ChildHandle, Clock, Fs, Http, HttpResponse, Shell, ShellResult, Sp
 
 /** A shell that answers each command line from a table; unknown commands fail with code 127. */
 export class FakeShell implements Shell {
-  readonly calls: { command: string; args: string[] }[] = [];
+  /** Each call records the PATH that setPath gave the shell, or "" before any setPath. */
+  readonly calls: { command: string; args: string[]; path: string }[] = [];
+  path = "";
   constructor(private readonly answer: (command: string, args: string[]) => ShellResult | undefined) {}
+  setPath(path: string): void {
+    this.path = path;
+  }
   async run(command: string, args: string[]): Promise<ShellResult> {
-    this.calls.push({ command, args });
+    this.calls.push({ command, args, path: this.path });
     return this.answer(command, args) ?? { code: 127, stdout: "", stderr: "not found" };
   }
 }
