@@ -76,6 +76,8 @@ export interface EngineDeps {
   log?: (message: string) => void;
   /** Called after every event is stored (serve streams it to the dashboard). */
   onEvent?: (jobId: string) => void;
+  /** The scheduler clock for the production plan (flag `production_plan`); defaults to the system clock. */
+  now?: () => Date;
 }
 
 export interface Workspace {

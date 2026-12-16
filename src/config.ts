@@ -32,6 +32,18 @@ export const ProjectSchema = z.object({
   base_branch: z.string().default("main"),
   remote: z.string().default("origin"),
   trigger_label: z.string().default("codeplant"),
+  /** IANA time zone for the production window (flag `production_plan`); unset means the server's zone. */
+  timezone: z
+    .string()
+    .refine((tz) => {
+      try {
+        new Intl.DateTimeFormat("en-US", { timeZone: tz });
+        return true;
+      } catch {
+        return false;
+      }
+    }, "an IANA time zone name, such as Europe/Warsaw")
+    .optional(),
   trigger_allowlist: z.array(z.string()).min(1),
   approvers: z.array(z.string()).min(1),
   /** Who may `/merge`; defaults to the approvers. */

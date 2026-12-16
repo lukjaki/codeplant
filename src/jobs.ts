@@ -1,3 +1,4 @@
+import { isOn } from "./flags.js";
 import type { Job, JobStore } from "./store/types.js";
 
 /** The public job shape shared by `GET /api/jobs` and `codeplant jobs --json`. */
@@ -15,6 +16,8 @@ export function summary(j: Job) {
     escalation_reason: j.escalation_reason,
     created_at: j.created_at,
     updated_at: j.updated_at,
+    // Flag `production_plan`: why the scheduler holds the job; `reason` is the plan reason text.
+    ...(isOn("production_plan") ? { queued_reason: j.queued_reason ?? null, reason: j.queued_text ?? null } : {}),
   };
 }
 

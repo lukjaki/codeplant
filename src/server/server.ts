@@ -11,9 +11,11 @@ import { HeartbeatWriter } from "../heartbeat.js";
 import { summary } from "../jobs.js";
 import { isOn } from "../flags.js";
 import { buildLedger } from "../ledger.js";
+import { startedImplement } from "../plan/order.js";
+import { extendTonight, parseHm, startNow, windowState } from "../plan/window.js";
 import type { SecretProvider } from "../secrets.js";
 import { collectFactoryStatus } from "../status.js";
-import { type Job, type JobEvent, type JobState, type JobStore, TERMINAL_STATES } from "../store/types.js";
+import { type Job, type JobEvent, type JobState, type JobStore, type PlanWindow, type ProductionPlan, TERMINAL_STATES } from "../store/types.js";
 import { type ProcessStatus, readRunStatus, type UpdateChecker } from "../update.js";
 import { localAdmin, type Me, newState, oauthProvider, roleOf, Sessions } from "./auth.js";
 
@@ -299,6 +301,10 @@ export class CodeplantServer {
     };
     let m: RegExpExecArray | null;
 
+    if (isOn("production_plan") && (m = /^\/api\/projects\/([^/]+)\/plan(?:\/([a-z-]+))?$/.exec(path))) {
+      return this.planApi(req, res, me, decodeURIComponent(m[1]!), m[2] ?? null);
+    }
+
     if (req.method === "GET") {
       if (path === "/api/me") return this.json(res, 200, { login: me.login, role: me.role, operatorOf: me.operatorOf });
       if (path === "/api/status" && isOn("factory_activity")) {
@@ -363,7 +369,7 @@ export class CodeplantServer {
     if (req.method === "POST") {
       if ((m = /^\/api\/jobs\/([^/]+)\/(cancel|replay)$/.exec(path))) {
         const j = await job(decodeURIComponent(m[1]!));
-        if (me.role !== "admin" && !me.operatorOf.includes(j.project_id)) throw new HttpError(403, "operators only");
+        requireOperator(me, j.project_id);
         if (TERMINAL_STATES.includes(j.state)) throw new HttpError(409, `job is ${j.state}`);
         if (m[2] === "cancel") {
           await this.opts.engine.ctx.transition(j, "abandoned", { note: `cancelled from the dashboard by ${me.login}` });
@@ -441,6 +447,72 @@ export class CodeplantServer {
     res.end(readFileSync(file));
   }
 
+  /**
+   * The production plan API (flag `production_plan`). GET reads the plan; each POST changes it,
+   * for operators of the project and admins only (D4), and records a `plan` event per affected job.
+   */
+  private async planApi(req: IncomingMessage, res: ServerResponse, me: Me, projectId: string, action: string | null): Promise<void> {
+    const { store } = this.opts;
+    const project = this.config.projects.find((p) => p.id === projectId);
+    if (!project || !me.projects.includes(projectId)) throw new HttpError(404, "no such project");
+    const now = this.opts.engine.deps.now?.() ?? new Date();
+    const plan = await store.getPlan(projectId);
+    if (req.method === "GET" && action === null) {
+      return this.json(res, 200, { plan, timezone: project.timezone ?? null, window_state: windowState(plan, project.timezone, now) });
+    }
+    if (req.method !== "POST" || action === null) throw new HttpError(404, "not found");
+    requireOperator(me, projectId);
+    const body = JSON.parse((await readBody(req, 100_000)) || "{}") as Record<string, unknown>;
+    const jobs = new Map((await store.listJobs({ projectId })).map((j) => [j.id, j]));
+    let next: ProductionPlan;
+    let affected: string[];
+    if (action === "order") {
+      const order = body.order;
+      if (!Array.isArray(order) || !order.every((id): id is string => typeof id === "string")) throw new HttpError(400, "order must be a list of job ids");
+      const unknown = order.filter((id) => !jobs.has(id));
+      if (unknown.length || new Set(order).size !== order.length) throw new HttpError(400, `order has unknown or repeated job ids: ${unknown.join(", ")}`);
+      const moved = [...new Set([...plan.order, ...order])].filter((id) => plan.order.indexOf(id) !== order.indexOf(id));
+      const started = moved.filter((id) => jobs.get(id) && startedImplement(jobs.get(id)!));
+      if (started.length) throw new HttpError(409, `already past the first implement run: ${started.join(", ")}`);
+      next = { ...plan, order };
+      affected = moved;
+    } else if (action === "pin" || action === "pins") {
+      const id = body.job_id;
+      const at = body.at;
+      if (typeof id !== "string" || !jobs.has(id)) throw new HttpError(400, "job_id must be a job of this project");
+      if (at !== null && (typeof at !== "string" || Number.isNaN(Date.parse(at)))) throw new HttpError(400, "at must be an ISO date and time, or null to clear the pin");
+      if (startedImplement(jobs.get(id)!)) throw new HttpError(409, `already past the first implement run: ${id}`);
+      const pins = { ...plan.pins };
+      if (at === null) delete pins[id];
+      else pins[id] = new Date(at).toISOString();
+      next = { ...plan, pins };
+      affected = [id];
+    } else if (action === "window") {
+      const w = body.window;
+      if (w !== null && !(typeof w === "object" && parseHm(String((w as PlanWindow).start)) && parseHm(String((w as PlanWindow).end)))) {
+        throw new HttpError(400, "window must be {start, end} as HH:MM, or null");
+      }
+      next = { ...plan, window: w === null ? null : { start: (w as PlanWindow).start, end: (w as PlanWindow).end }, override: null };
+      affected = plan.order;
+    } else if (action === "start-now" || action === "extend") {
+      const r = action === "start-now" ? startNow(plan, project.timezone, now) : extendTonight(plan, project.timezone, now, String(body.end ?? ""));
+      if (!r.ok) throw new HttpError(400, r.error);
+      next = { ...plan, override: r.override };
+      affected = plan.order;
+    } else {
+      throw new HttpError(404, "not found");
+    }
+    next = { ...next, moved: [], updated_at: now.toISOString() };
+    await store.savePlan(next);
+    for (const id of affected) {
+      const j = jobs.get(id);
+      if (j) await this.opts.engine.ctx.event(j, "plan", { author: me.login, change: action });
+    }
+    await this.publish();
+    this.wake();
+    return this.json(res, 200, { plan: next, window_state: windowState(next, project.timezone, now) });
+  }
+
   private json(res: ServerResponse, status: number, body: unknown): void {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -454,6 +526,11 @@ function listFiles(dir: string, prefix = ""): string[] {
     else out.push(`${prefix}${e.name}`);
   }
   return out.sort();
+}
+
+/** Changes to a project need an operator of the project or an admin (D4); local mode makes the local user an admin. */
+function requireOperator(me: Me, projectId: string): void {
+  if (me.role !== "admin" && !me.operatorOf.includes(projectId)) throw new HttpError(403, "operators only");
 }
 
 function readBody(req: IncomingMessage, max: number): Promise<string> {

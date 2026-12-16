@@ -6,6 +6,8 @@ import {
   type Job,
   type JobState,
   type JobStore,
+  PLAN_REASONS,
+  type PlanReason,
   type QueuedReason,
   TERMINAL_STATES,
   WAITING_STATES,
@@ -105,7 +107,7 @@ export function buildFactory(heartbeats: readonly Heartbeat[], now: Date): Facto
   };
 }
 
-const REASON_TEXT: Record<Exclude<QueuedReason, "dependency">, string> = {
+const REASON_TEXT: Record<Exclude<QueuedReason, "dependency" | PlanReason>, string> = {
   global_limit: "concurrency limit (max_concurrent_jobs)",
   project_limit: "project concurrency limit",
   budget: "monthly budget reached",
@@ -130,7 +132,8 @@ function activityOf(job: Job, view: FactoryView, byId: ReadonlyMap<string, Job>,
   if (queued_reason === "usage_limit" && job.note?.startsWith("held: usage limit")) {
     return { activity: "queued", queued_reason, reason: job.note.slice("held: ".length) };
   }
-  if (queued_reason) return { activity: "queued", queued_reason, reason: REASON_TEXT[queued_reason] };
+  if (queued_reason && PLAN_REASONS.includes(queued_reason)) return { activity: "queued", queued_reason, reason: job.queued_text ?? null };
+  if (queued_reason) return { activity: "queued", queued_reason, reason: REASON_TEXT[queued_reason as keyof typeof REASON_TEXT] };
   return { activity: "queued", queued_reason, reason: "waiting for the next tick" };
 }
 

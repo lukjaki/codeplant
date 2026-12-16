@@ -11,7 +11,10 @@ import {
   type JobPatch,
   type JobState,
   type JobStore,
+  emptyPlan,
   newJob,
+  type ProductionPlan,
+  planToSave,
   TERMINAL_STATES,
 } from "./types.js";
 
@@ -60,12 +63,16 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 );
 `;
 
+/** Created on first use (flag `production_plan`), so a flag-off store stays as before. */
+const PLANS_SCHEMA = `CREATE TABLE IF NOT EXISTS plans (project_id TEXT PRIMARY KEY, doc TEXT NOT NULL);`;
+
 type Row = Record<string, unknown>;
 
 /** Local-mode store: node:sqlite, jobs as JSON documents (no migrations for new fields). */
 export class SqliteStore implements JobStore {
   private readonly db: DatabaseSync;
   private heartbeatsReady = false;
+  private plansReady = false;
 
   constructor(
     path: string,
@@ -214,6 +221,28 @@ export class SqliteStore implements JobStore {
     return (this.db.prepare(`SELECT doc FROM heartbeats ORDER BY host, pid`).all() as Row[]).map(
       (r) => JSON.parse(String(r.doc)) as Heartbeat,
     );
+  }
+
+  private ensurePlans(): void {
+    if (this.plansReady) return;
+    this.db.exec(PLANS_SCHEMA);
+    this.plansReady = true;
+  }
+
+  async getPlan(projectId: string): Promise<ProductionPlan> {
+    this.ensurePlans();
+    const row = this.db.prepare(`SELECT doc FROM plans WHERE project_id = ?`).get(projectId) as Row | undefined;
+    return row ? { ...emptyPlan(projectId), ...(JSON.parse(String(row.doc)) as ProductionPlan) } : emptyPlan(projectId);
+  }
+
+  async savePlan(plan: ProductionPlan): Promise<void>;
+  async savePlan(projectId: string, plan: Partial<ProductionPlan>): Promise<void>;
+  async savePlan(planOrProjectId: ProductionPlan | string, fields?: Partial<ProductionPlan>): Promise<void> {
+    const plan = planToSave(planOrProjectId, fields);
+    this.ensurePlans();
+    this.db
+      .prepare(`INSERT INTO plans (project_id, doc) VALUES (?, ?) ON CONFLICT (project_id) DO UPDATE SET doc = excluded.doc`)
+      .run(plan.project_id, JSON.stringify(plan));
   }
 
   async close(): Promise<void> {
