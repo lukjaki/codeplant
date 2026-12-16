@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { activityByJob, factoryLineText } from "./activity.ts";
 import { api } from "./api.ts";
 import { FloorOverlay, handoverSentence } from "./floor/FloorOverlay.tsx";
 import { FloorView } from "./floor/FloorView.tsx";
@@ -25,6 +26,7 @@ export function App() {
   const replay = useApp((s) => s.replay);
   const error = useApp((s) => s.error);
   const restart = useApp((s) => restartBannerText(s.status));
+  const activity = useApp((s) => s.activity);
   const floor = useApp(currentFloor);
   const [tab, setTab] = useState<Tab>("floor");
   const [ops, setOps] = useState(false);
@@ -40,6 +42,7 @@ export function App() {
   }, []);
 
   const jobs = useMemo(() => jobsOnFloor(floor), [floor]);
+  const jobActivity = useMemo(() => (activity ? activityByJob(activity) : undefined), [activity]);
   const alarms = useMemo(() => alarmsOf(jobs), [jobs]);
   const since = shiftStart(now);
   const shiftLabel = new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -104,6 +107,11 @@ export function App() {
       <header className="top">
         <span className="brand">codeplant</span>
         {repo && <span className="me">{repo}</span>}
+        {activity && (
+          <span className={`factory-line${activity.factory.running ? "" : " warn"}`} role="status">
+            {factoryLineText(activity.factory, new Date())}
+          </span>
+        )}
         <nav className="tabs" aria-label="Views">
           <button className={tab === "floor" && !ops ? "active" : ""} aria-current={tab === "floor" && !ops ? "page" : undefined} onClick={() => (setTab("floor"), setOps(false))}>
             Floor
@@ -188,12 +196,13 @@ export function App() {
                 shiftLabel={shiftLabel}
                 onClose={() => setOps(false)}
                 onDetails={openJob}
+                activity={jobActivity}
               />
             </>
           )}
         </div>
         {job && (
-          <JobPanel key={job} jobId={job} summary={floor.crates[job]?.job} me={me} projects={projects} onClose={() => setJob(null)} />
+          <JobPanel key={job} jobId={job} summary={floor.crates[job]?.job} me={me} projects={projects} onClose={() => setJob(null)} activity={jobActivity?.get(job)} />
         )}
         {tab === "floor" && station && !job && (
           <StationPanel station={station} floor={floor} onJob={openJob} onClose={() => setStation(null)} />

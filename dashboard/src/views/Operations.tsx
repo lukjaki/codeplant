@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { jobActivityText, type JobActivity } from "../activity.ts";
 import { api } from "../api.ts";
 import { stateLabel, ticketUrl, usd } from "../format.ts";
 import { age, operationsOrder, priorityOf, stationLabel, statusText, yourMove, type Priority } from "../ops.ts";
@@ -14,6 +15,8 @@ interface Props {
   onClose(): void;
   /** Open the full job panel (artifacts, events, operator actions). */
   onDetails(id: string): void;
+  /** Job id → activity; only while the server has `factory_activity` on. */
+  activity?: ReadonlyMap<string, JobActivity>;
 }
 
 /** How many finished jobs to keep at the bottom of the board. */
@@ -23,7 +26,7 @@ const DONE_SHOWN = 8;
  * The Operations drawer: every job, sorted by who must act (P1 tripped, P2 waiting on you,
  * running, queued, done), then oldest first. j/k move, Enter expands in place, o opens the ticket.
  */
-export function Operations({ jobs, projects, now, handover, shiftLabel, onClose, onDetails }: Props) {
+export function Operations({ jobs, projects, now, handover, shiftLabel, onClose, onDetails, activity }: Props) {
   const [filter, setFilter] = useState("");
   const [selId, setSelId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -121,6 +124,7 @@ export function Operations({ jobs, projects, now, handover, shiftLabel, onClose,
           const header = group && lastGroup !== "done" ? <div className="group label">Shipped and closed</div> : null;
           lastGroup = p;
           const move = yourMove(j);
+          const act = activity?.get(j.id);
           const title = titles[j.id] || describe(j);
           const url = ticketUrl(projects.find((x) => x.id === j.project_id), j.ticket_number);
           return (
@@ -141,7 +145,10 @@ export function Operations({ jobs, projects, now, handover, shiftLabel, onClose,
                   {title}
                 </span>
                 <span className="station">{stationLabel(j)}</span>
-                <span className="status">{statusText(j)}</span>
+                <span className="status">
+                  {statusText(j)}
+                  {act && <span className={`activity ${act.activity}`}>{jobActivityText(act)}</span>}
+                </span>
                 <span className="age">{p === "done" ? "" : age(j.updated_at, now)}</span>
                 <span className="move">
                   {move && url ? (
