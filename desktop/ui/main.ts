@@ -1,5 +1,7 @@
 /** The hidden main page: it starts the controller and runs the poll loop. */
 import { emit, listen } from "@tauri-apps/api/event";
+import { Menu, MenuItem } from "@tauri-apps/api/menu";
+import { TrayIcon } from "@tauri-apps/api/tray";
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
 import { isPermissionGranted, onAction, requestPermission } from "@tauri-apps/plugin-notification";
 import { type Controller, createController, type MenuAction } from "../src/controller.js";
