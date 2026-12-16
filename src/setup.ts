@@ -55,19 +55,9 @@ export interface SetupOptions {
   openForge?: (project: Project) => Promise<Forge>;
   /**
    * The secret provider for the forge token and doctor. Default: the provider of the config.
-   * Every caller gets the token, label and doctor steps unless it sets `writeOnly`, or it uses
-   * the `openForge` option name of the first change request (the key is present, even when
-   * undefined) and gives no `secrets`. These first callers expect setup to stop after the write.
+   * Every caller gets the token, label and doctor steps unless it sets `writeOnly`.
    */
   secrets?: (config: Config) => SecretProvider;
-}
-
-/**
- * True when setup stops after the config write: the caller sets `writeOnly`, or it is a caller
- * of the first change request (the `openForge` key without `secrets`).
- */
-function writeOnly(opts: SetupOptions): boolean {
-  return opts.writeOnly === true || ("openForge" in opts && !opts.secrets);
 }
 
 export type ForgeOpener = (project: Project, secrets: SecretProvider) => Promise<Forge>;
@@ -611,7 +601,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     }
 
     // 8. Store the token, create the trigger label and run doctor (D6).
-    if (writeOnly(opts)) return { exitCode: 0, written };
+    if (opts.writeOnly) return { exitCode: 0, written };
     const config = loadConfig(configPath);
     const saved = config.projects.find((p) => p.id === id);
     if (saved) {
