@@ -64,12 +64,15 @@ export function guardedConflicts(files: string[], recipe: Recipe): string[] {
   return files.filter((f) => f.startsWith(".codeplant/") || matchesAny(f, CI_PATHS) || matchesAny(f, recipe.protected_paths));
 }
 
-/** Diff guardrails for Implement (design §2.5). */
+/**
+ * Diff guardrails for Implement (design §2.5). `allowDeletedTests` is for a flag removal, whose job
+ * includes deleting the tests of the flag being off (ADR-0021); Verify flags them for the reviewer.
+ */
 export function checkGuardrails(
   changes: ChangedFile[],
   plan: Plan,
   recipe: Recipe,
-  opts: { allowKnowledge?: boolean } = {},
+  opts: { allowKnowledge?: boolean; allowDeletedTests?: boolean } = {},
 ): string[] {
   const violations: string[] = [];
   const planned = new Set(plan.steps.flatMap((s) => s.files).map((f) => planPath(f).path));
@@ -77,7 +80,9 @@ export function checkGuardrails(
     if (opts.allowKnowledge && c.path.startsWith(".codeplant/knowledge/")) continue;
     if (c.path.startsWith(".codeplant/")) violations.push(`modified codeplant config ${c.path}`);
     else if (matchesAny(c.path, CI_PATHS)) violations.push(`modified CI config ${c.path}`);
-    else if (c.status === "D" && TEST_FILE.test(c.path)) violations.push(`deleted test file ${c.path}`);
+    else if (c.status === "D" && TEST_FILE.test(c.path)) {
+      if (!opts.allowDeletedTests) violations.push(`deleted test file ${c.path}`);
+    }
     else if (matchesAny(c.path, recipe.protected_paths) && !planned.has(c.path)) {
       violations.push(`modified protected path ${c.path} outside the approved plan`);
     }

@@ -174,6 +174,14 @@ describe("guardrails", () => {
     );
     expect(v).toHaveLength(4);
   });
+
+  it("lets a flag removal delete test files, and nothing else", () => {
+    const changes = [
+      { status: "D", path: "src/a.test.ts" },
+      { status: "M", path: ".codeplant/recipe.yml" },
+    ];
+    expect(checkGuardrails(changes, plan, recipe, { allowDeletedTests: true })).toEqual(["modified codeplant config .codeplant/recipe.yml"]);
+  });
 });
 
 describe("globs", () => {

@@ -273,9 +273,10 @@ describe("gate calibration: feature flags", () => {
     base = await git(local, "rev-parse", "HEAD");
   });
 
-  async function verify(files: Record<string, string>, opts: { darkFlag?: string; regressionOnly?: boolean; flagRemoval?: boolean }, from = base) {
+  async function verify(files: Record<string, string>, opts: { darkFlag?: string; regressionOnly?: boolean; flagRemoval?: boolean }, from = base, remove: string[] = []) {
     await git(local, "checkout", "--quiet", "--force", "-B", `flag-${Math.random().toString(36).slice(2)}`, from);
     writeFiles(local, { ...GOOD, ...files });
+    for (const f of remove) await git(local, "rm", "--quiet", f);
     await git(local, "add", "-A");
     await git(local, ...ID, "commit", "--quiet", "-m", "change");
     const head = await git(local, "rev-parse", "HEAD");
@@ -346,6 +347,14 @@ describe("gate calibration: feature flags", () => {
     expect(r.checks.find((c) => c.id === "hygiene.guardrails")?.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
     expect(r.checks.find((c) => c.id === "hygiene.removed_tests")?.result).toBe("flag");
     expect(r.result).toBe("pass");
+  });
+
+  it("lets a flag removal delete a whole test file and flags it for the reviewer", async () => {
+    const r = await verify({}, { regressionOnly: true, flagRemoval: true }, base, ["test/add.test.mjs"]);
+    expect(r.checks.find((c) => c.id === "hygiene.guardrails")?.result, JSON.stringify(r.checks, null, 1)).toBe("pass");
+    const removed = r.checks.find((c) => c.id === "hygiene.removed_tests");
+    expect(removed?.result).toBe("flag");
+    expect(removed?.summary).toContain("deleted test file test/add.test.mjs");
   });
 
   it("catches: deleted tests in any other change", async () => {

@@ -282,10 +282,16 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
     const diff = (await exec("git", ["diff", "-U0", "--no-color", input.baseSha, input.headSha], { cwd: headDir })).stdout;
     const lines = diffLines(diff);
     const weakened = weakenedTests(lines);
-    const guard = [...checkGuardrails(changes, input.plan, recipe, { allowKnowledge: true }), ...(input.flagRemoval ? [] : weakened)];
+    const guard = [
+      ...checkGuardrails(changes, input.plan, recipe, { allowKnowledge: true, allowDeletedTests: input.flagRemoval }),
+      ...(input.flagRemoval ? [] : weakened),
+    ];
     checks.push(guard.length ? failCheck("hygiene.guardrails", guard.join("; "), guard.join("\n")) : { id: "hygiene.guardrails", result: "pass", summary: "no guardrail violations" });
-    if (input.flagRemoval && weakened.length) {
-      checks.push({ id: "hygiene.removed_tests", result: "flag", summary: `the flag removal deletes tests; check they only covered the flag being off: ${weakened.join("; ")}` });
+    const removed = input.flagRemoval
+      ? [...changes.filter((c) => c.status === "D" && TEST_FILE.test(c.path)).map((c) => `deleted test file ${c.path}`), ...weakened]
+      : [];
+    if (removed.length) {
+      checks.push({ id: "hygiene.removed_tests", result: "flag", summary: `the flag removal deletes tests; check they only covered the flag being off: ${removed.join("; ")}` });
     }
     const secrets = findSecrets(lines);
     checks.push(secrets.length ? failCheck("hygiene.secrets", secrets.join("; "), secrets.join("\n")) : { id: "hygiene.secrets", result: "pass", summary: "no secrets found" });

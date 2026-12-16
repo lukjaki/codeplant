@@ -682,7 +682,7 @@ async function implementOnce(ctx: Ctx, job: Job, dir: string, label = ""): Promi
   );
   const pending = new Set(await uncommittedFiles(dir));
   const own = changes.filter((c) => !(proposed.has(c.path) && !pending.has(c.path)));
-  const violations = checkGuardrails(own, plan, recipe.recipe);
+  const violations = checkGuardrails(own, plan, recipe.recipe, { allowDeletedTests: !!fresh.flag_removal });
   if (violations.length) {
     await discardUncommitted(dir);
     return { kind: "rejected", handled: await ctx.escalate(fresh, "Implement broke codeplant's guardrails; its uncommitted changes were discarded.", violations, "implementing") };
