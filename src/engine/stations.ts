@@ -59,6 +59,7 @@ import {
 import { proposeAttribution } from "./attribution.js";
 import { type Ctx, READ_ONLY_ROLE, sha256 } from "./ctx.js";
 import { jobTicket, syncTicketStatus } from "./ticket-status.js";
+import { inSetPhase, maybePostSplitGate } from "./split-gate.js";
 
 const KNOWLEDGE_HINT = "Read .codeplant/knowledge/ (glossary, ADRs, conventions, examples) if it exists, and follow it.";
 
@@ -362,6 +363,10 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
   if (errors.length) return ctx.rejectOutput(job, "plan", errors);
   writeFileSync(join(ctx.jobDir(job), "plan.md"), v.raw);
 
+  if (isOn("sub_issues")) {
+    if (!job.ac_ids && v.value.split.length > 1) return splitJob(ctx, await ctx.store.updateJob(job.id, { plan_triggers: triggers }), v.value);
+    if (job.sub_issue != null && !job.flag_removal) return partPlanned(ctx, job, v.value, triggers);
+  }
   if (v.value.split.length > 1 && !triggers.length) return splitJob(ctx, job, v.value);
   const commentId = await forge.postComment(jobTicket(job), renderPlan(v.value, triggers));
   await ctx.transition(job, triggers.length ? "awaiting_plan_approval" : "implementing", {
@@ -369,6 +374,24 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
     station_attempt: 0,
     note: null,
   });
+  return true;
+}
+
+/**
+ * A part with a sub-issue wrote a valid plan (`sub_issues` on). It always waits at a gate: in the
+ * set phase the parent's summary is the gate, after set approval its own plan on the sub-issue is.
+ */
+async function partPlanned(ctx: Ctx, job: Job, plan: Plan, triggers: string[]): Promise<boolean> {
+  const setPhase = await inSetPhase(ctx, job);
+  const waiting = setPhase
+    ? "This part waits for the approval of the whole split on the parent ticket."
+    : "Approvers: comment `/approve-plan` here to start this part, or `/replan <guidance>`.";
+  const commentId = await ctx.forge(job).postComment(jobTicket(job), renderPlan(plan, triggers, waiting));
+  await ctx.transition(job, "awaiting_plan_approval", { gate_comment_id: commentId, plan_triggers: triggers, plan_approved: false, station_attempt: 0, note: null });
+  if (setPhase) {
+    const parent = await ctx.store.getJob(job.parent_job_id!);
+    if (parent) await maybePostSplitGate(ctx, parent);
+  }
   return true;
 }
 
@@ -465,7 +488,7 @@ async function splitIntoSubIssues(ctx: Ctx, job: Job, groups: Plan["split"], ids
 async function finishSplit(ctx: Ctx, job: Job, groups: Plan["split"], ids: string[], flag: string | null): Promise<boolean> {
   await ctx.event(job, "split", { children: ids, ...(flag ? { flag } : {}) });
   if (isOn("production_plan")) await ctx.store.savePlan(replaceInOrder(await ctx.store.getPlan(job.project_id), job.id, ids));
-  await ctx.forge(job).postComment(
+  const notice = await ctx.forge(job).postComment(
     job.ticket_number,
     renderNotice(
       [
@@ -479,9 +502,14 @@ async function finishSplit(ctx: Ctx, job: Job, groups: Plan["split"], ids: strin
               "When all of them have merged, comment `/release` to remove the flag.",
             ]
           : []),
+        ...(isOn("sub_issues") ? ["", "Every part plans now. When every part has a valid plan, codeplant posts one summary here for approval."] : []),
       ].join("\n"),
     ),
   );
+  if (isOn("sub_issues")) {
+    await ctx.transition(job, "awaiting_plan_approval", { note: null, feature_flag: flag, gate_comment_id: notice, station_attempt: 0 });
+    return true;
+  }
   await ctx.transition(job, "done", { note: null, feature_flag: flag });
   return true;
 }

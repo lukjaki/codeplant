@@ -47,7 +47,7 @@ export function renderSpecForApproval(spec: Spec, hash: string, approvers: strin
   return lines.join("\n");
 }
 
-export function renderPlan(plan: Plan, triggers: string[]): string {
+export function renderPlan(plan: Plan, triggers: string[], waiting?: string): string {
   const lines = [`### codeplant · plan`, "", `**Approach:** ${plan.approach}`, ""];
   for (const s of plan.steps) lines.push(`- **${s.id}** ${s.description} _(covers ${s.covers.join(", ") || "—"})_`);
   lines.push("", `Size: ${plan.size.files} files, ~${plan.size.est_lines} lines.`);
@@ -60,7 +60,9 @@ export function renderPlan(plan: Plan, triggers: string[]): string {
   }
   if (plan.risks.length) lines.push("", "**Risks**", ...plan.risks.map((r) => `- ${r}`));
   if (plan.assumptions.length) lines.push("", "**Open assumptions**", ...plan.assumptions.map((a) => `- ${a}`));
-  if (triggers.length) {
+  if (waiting) {
+    lines.push("", ...(triggers.length ? ["**Plan triggers:**", ...triggers.map((t) => `- ${t}`), ""] : []), waiting);
+  } else if (triggers.length) {
     lines.push(
       "",
       "**This plan needs a human check:**",
@@ -72,6 +74,36 @@ export function renderPlan(plan: Plan, triggers: string[]): string {
     lines.push("", "No review triggers fired; implementation is starting.");
   }
   lines.push("", MARKER);
+  return lines.join("\n");
+}
+
+/** One part of a split, as the parent's summary gate shows it (`sub_issues` on). */
+export interface SplitGatePart {
+  id: string;
+  subIssue: number | null;
+  after: string[];
+  size: { files: number; est_lines: number };
+  files: string[];
+  triggers: string[];
+}
+
+/** The parent's one gate comment for a split whose parts all have a valid plan. */
+export function renderSplitGate(parts: SplitGatePart[], parentTriggers: string[]): string {
+  const lines = [`### codeplant · split plans ready for approval`, "", `Every part has a valid plan. The parts, in order:`, ""];
+  for (const p of parts) {
+    lines.push(`- **\`${p.id}\`**${p.subIssue != null ? ` (#${p.subIssue})` : ""}${p.after.length ? `, after ${p.after.map((a) => `\`${a}\``).join(", ")}` : ""}`);
+    lines.push(`  - Size: ${p.size.files} files, ~${p.size.est_lines} lines.`);
+    lines.push(`  - Files: ${p.files.map((f) => `\`${f}\``).join(", ") || "—"}`);
+    lines.push(`  - Plan triggers: ${p.triggers.join("; ") || "none"}`);
+  }
+  lines.push("", "**Plan triggers of the parent plan:**", ...(parentTriggers.length ? parentTriggers.map((t) => `- ${t}`) : ["- none"]));
+  lines.push(
+    "",
+    "Approvers: comment `/approve-plan` here to approve every part. A part starts when the parts it depends on have merged.",
+    "To change one part, comment `/replan <guidance>` on its sub-issue. codeplant then posts a new summary here.",
+    "",
+    MARKER,
+  );
   return lines.join("\n");
 }
 
