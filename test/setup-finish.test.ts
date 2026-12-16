@@ -226,10 +226,10 @@ describe("codeplant setup: clone, token, label and doctor", () => {
     expect(bad.exitCode).toBe(1);
   });
 
-  it("the openForge option without a secret provider stops after the write and runs no token, label or doctor step", async () => {
+  it("writeOnly stops after the write and runs no token, label or doctor step", async () => {
     const f = await fixture();
     f.forge.repoLabels.clear();
-    const r = await f.run({ ...yesFor(f), forge: undefined, openForge: async () => f.forge, secrets: undefined });
+    const r = await f.run({ ...yesFor(f), writeOnly: true });
     expect(r.written).toBe(true);
     expect(r.exitCode).toBe(0);
     expect(f.forge.repoLabels.has("codeplant")).toBe(false);

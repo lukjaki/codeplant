@@ -53,6 +53,8 @@ async function fixture(repoUrl = "https://github.com/acme/widget.git"): Promise<
       input,
       path: defaultPath,
       openForge: async () => forge,
+      // These tests cover the questions and the config write; test/setup-finish.test.ts covers the rest.
+      writeOnly: true,
       ...opts,
     });
     return { ...result, out };

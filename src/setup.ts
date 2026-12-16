@@ -23,6 +23,8 @@ export interface SetupOptions {
   yes?: boolean;
   update?: boolean;
   offline?: boolean;
+  /** Stop after the config write: store no token, create no label and run no doctor. */
+  writeOnly?: boolean;
   projectId?: string;
   /**
    * The forge kind ("github" or "gitlab", the --forge option), or, as in runDoctor, a function
@@ -601,9 +603,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     }
 
     // 8. Store the token, create the trigger label and run doctor (D6).
-    // A caller that gives the `openForge` option but no secret provider (the write-only runs of
-    // the first change request) stops after the write.
-    if ("openForge" in opts && !opts.secrets) return { exitCode: 0, written };
+    if (opts.writeOnly) return { exitCode: 0, written };
     const config = loadConfig(configPath);
     const saved = config.projects.find((p) => p.id === id);
     if (saved) {
