@@ -85,7 +85,6 @@ describe("GitLabForge", () => {
   });
 
   it("AC-17 GitLab currentUser calls GET /api/v4/user and returns the username", async () => {
-    setFlag("setup_command", true);
     const { forge, calls } = gitlab({ "GET /api/v4/user": { body: { id: 1, username: "alice" } } });
     expect(await forge.currentUser()).toBe("alice");
     expect(calls).toHaveLength(1);
@@ -93,18 +92,10 @@ describe("GitLabForge", () => {
   });
 
   it("AC-17 GitLab createLabel posts name, #color and description to /projects/group%2Fsub%2Frepo/labels", async () => {
-    setFlag("setup_command", true);
     const { forge, calls } = gitlab({ [`POST ${GL}/labels`]: { status: 201, body: { id: 5, name: "codeplant" } } });
     await forge.createLabel("codeplant", { color: "0e8a16", description: "Start codeplant on this ticket" });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.body).toEqual({ name: "codeplant", color: "#0e8a16", description: "Start codeplant on this ticket" });
-  });
-
-  it("currentUser and createLabel refuse to run while setup_command is off", async () => {
-    const { forge, calls } = gitlab({});
-    await expect(forge.currentUser()).rejects.toThrow(/setup_command/);
-    await expect(forge.createLabel("codeplant", { color: "0e8a16", description: "x" })).rejects.toThrow(/setup_command/);
-    expect(calls).toHaveLength(0);
   });
 
   it("AC-20 GitLab createTicket creates a normal issue and links it to the parent as a related issue without editing the parent", async () => {
@@ -432,25 +423,16 @@ describe("GitHubForge", () => {
   });
 
   it("AC-17 GitHub currentUser calls GET /user and returns the login", async () => {
-    setFlag("setup_command", true);
     const { forge, calls } = github({ "GET /user": { body: { login: "octocat", id: 1 } } });
     expect(await forge.currentUser()).toBe("octocat");
     expect(calls).toHaveLength(1);
   });
 
   it("AC-17 GitHub createLabel posts name, color and description to /repos/acme/app/labels", async () => {
-    setFlag("setup_command", true);
     const { forge, calls } = github({ [`POST ${GH}/labels`]: { status: 201, body: { id: 5, name: "codeplant" } } });
     await forge.createLabel("codeplant", { color: "0e8a16", description: "Start codeplant on this ticket" });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.body).toEqual({ name: "codeplant", color: "0e8a16", description: "Start codeplant on this ticket" });
-  });
-
-  it("currentUser and createLabel refuse to run while setup_command is off", async () => {
-    const { forge, calls } = github({});
-    await expect(forge.currentUser()).rejects.toThrow(/setup_command/);
-    await expect(forge.createLabel("codeplant", { color: "0e8a16", description: "x" })).rejects.toThrow(/setup_command/);
-    expect(calls).toHaveLength(0);
   });
 
   it("AC-19 GitHub createTicket, linkSubIssue and closeTicketNotPlanned call the issues and sub-issues APIs", async () => {

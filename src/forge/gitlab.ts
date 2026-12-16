@@ -372,19 +372,13 @@ export class GitLabForge implements Forge {
   // ---- setup ----
 
   async currentUser(): Promise<string> {
-    requireSetupFlag("currentUser");
     const user = await this.json<GLUser>("GET", "/user");
     return user.username;
   }
 
   async createLabel(name: string, opts: { color: string; description: string }): Promise<void> {
-    requireSetupFlag("createLabel");
     await this.send("POST", this.projectPath("/labels"), {}, { name, color: `#${opts.color}`, description: opts.description });
   }
-}
-
-function requireSetupFlag(method: string): void {
-  if (!isOn("setup_command")) throw new Error(`GitLabForge.${method} needs the setup_command feature flag`);
 }
 
 function requireSubIssuesFlag(method: string): void {

@@ -4,7 +4,6 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { ConfigSchema } from "../src/config.js";
-import { setFlag } from "../src/flags.js";
 import { lineDiff, runSetup, type SetupOptions } from "../src/setup.js";
 import { git } from "../src/util/exec.js";
 import { FakeForge, makeRepo, SAMPLE_REPO, tempDir } from "./helpers.js";
@@ -20,7 +19,6 @@ interface Fixture {
 }
 
 async function fixture(repoUrl = "https://github.com/acme/widget.git"): Promise<Fixture> {
-  setFlag("setup_command", true);
   const root = tempDir("codeplant-setup-");
   const { local } = await makeRepo(root, SAMPLE_REPO);
   await git(local, "remote", "set-url", "origin", repoUrl);
@@ -92,13 +90,6 @@ projects:
 `;
 
 describe("codeplant setup", () => {
-  it("setup refuses to run with setup_command off", async () => {
-    const f = await fixture();
-    setFlag("setup_command", false);
-    await expect(f.run(yesFor(f))).rejects.toThrow(/setup_command/);
-    expect(existsSync(f.configPath)).toBe(false);
-  });
-
   it("AC-1 writes a config that ConfigSchema accepts with project 'widget', repo 'acme/widget', forge github and ['alice'] logins", async () => {
     const f = await fixture();
     const r = await f.run(yesFor(f));

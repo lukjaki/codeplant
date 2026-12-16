@@ -329,53 +329,51 @@ program
   });
 
 preloadFlags();
-if (isOn("setup_command")) {
-  program
-    .command("setup")
-    .description("ask a few questions and add or update a project in the config")
-    .option("-y, --yes", "do not ask; use the options and the defaults")
-    .option("--update", "with --yes: change a project that exists already")
-    .option("--offline", "skip the live agent prompt and the forge checks of doctor")
-    .option("--project-id <id>", "project id")
-    .option("--forge <forge>", "github or gitlab")
-    .option("--gitlab-url <url>", "GitLab base URL")
-    .option("--repo <repo>", "owner/name (GitLab: group/subgroup/name)")
-    .option("--base-branch <branch>", "base branch")
-    .option("--path <path>", "local path of the clone")
-    .option("--clone", "with --yes: clone the repo when the local path does not exist")
-    .option("--clone-url <url>", "the URL to clone from (default: the HTTPS URL of the repo)")
-    .option("--token-stdin", "read the forge token from stdin and store it with codeplant secrets")
-    .option("--trigger-allowlist <logins>", "comma-separated logins")
-    .option("--approvers <logins>", "comma-separated logins")
-    .option("--driver <driver>", "claude-code, codex or acp")
-    .option("--agent-command <command>", "the agent command")
-    .action(async (opts: Record<string, string | boolean | undefined>) => {
-      const configPath = program.opts<{ config: string }>().config;
-      const str = (k: string) => (typeof opts[k] === "string" ? (opts[k] as string) : undefined);
-      const result = await runSetup({
-        configPath,
-        yes: opts.yes === true,
-        update: opts.update === true,
-        offline: opts.offline === true,
-        projectId: str("projectId"),
-        forge: str("forge"),
-        gitlabUrl: str("gitlabUrl"),
-        repo: str("repo"),
-        baseBranch: str("baseBranch"),
-        localPath: str("path"),
-        clone: opts.clone === true,
-        cloneUrl: str("cloneUrl"),
-        tokenStdin: opts.tokenStdin === true,
-        triggerAllowlist: str("triggerAllowlist"),
-        approvers: str("approvers"),
-        driver: str("driver"),
-        agentCommand: str("agentCommand"),
-        input: opts.yes === true && opts.tokenStdin !== true ? undefined : process.stdin,
-        output: process.stdout,
-      });
-      process.exitCode = result.exitCode;
+program
+  .command("setup")
+  .description("ask a few questions and add or update a project in the config")
+  .option("-y, --yes", "do not ask; use the options and the defaults")
+  .option("--update", "with --yes: change a project that exists already")
+  .option("--offline", "skip the live agent prompt and the forge checks of doctor")
+  .option("--project-id <id>", "project id")
+  .option("--forge <forge>", "github or gitlab")
+  .option("--gitlab-url <url>", "GitLab base URL")
+  .option("--repo <repo>", "owner/name (GitLab: group/subgroup/name)")
+  .option("--base-branch <branch>", "base branch")
+  .option("--path <path>", "local path of the clone")
+  .option("--clone", "with --yes: clone the repo when the local path does not exist")
+  .option("--clone-url <url>", "the URL to clone from (default: the HTTPS URL of the repo)")
+  .option("--token-stdin", "read the forge token from stdin and store it with codeplant secrets")
+  .option("--trigger-allowlist <logins>", "comma-separated logins")
+  .option("--approvers <logins>", "comma-separated logins")
+  .option("--driver <driver>", "claude-code, codex or acp")
+  .option("--agent-command <command>", "the agent command")
+  .action(async (opts: Record<string, string | boolean | undefined>) => {
+    const configPath = program.opts<{ config: string }>().config;
+    const str = (k: string) => (typeof opts[k] === "string" ? (opts[k] as string) : undefined);
+    const result = await runSetup({
+      configPath,
+      yes: opts.yes === true,
+      update: opts.update === true,
+      offline: opts.offline === true,
+      projectId: str("projectId"),
+      forge: str("forge"),
+      gitlabUrl: str("gitlabUrl"),
+      repo: str("repo"),
+      baseBranch: str("baseBranch"),
+      localPath: str("path"),
+      clone: opts.clone === true,
+      cloneUrl: str("cloneUrl"),
+      tokenStdin: opts.tokenStdin === true,
+      triggerAllowlist: str("triggerAllowlist"),
+      approvers: str("approvers"),
+      driver: str("driver"),
+      agentCommand: str("agentCommand"),
+      input: opts.yes === true && opts.tokenStdin !== true ? undefined : process.stdin,
+      output: process.stdout,
     });
-}
+    process.exitCode = result.exitCode;
+  });
 
 program
   .command("config")

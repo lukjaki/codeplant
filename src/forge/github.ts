@@ -290,19 +290,13 @@ export class GitHubForge implements Forge {
   }
 
   async currentUser(): Promise<string> {
-    requireSetupFlag("currentUser");
     const { data } = await this.octokit.rest.users.getAuthenticated();
     return data.login;
   }
 
   async createLabel(name: string, opts: { color: string; description: string }): Promise<void> {
-    requireSetupFlag("createLabel");
     await this.octokit.rest.issues.createLabel({ ...this.repoParams, name, color: opts.color, description: opts.description });
   }
-}
-
-function requireSetupFlag(method: string): void {
-  if (!isOn("setup_command")) throw new Error(`GitHubForge.${method} needs the setup_command feature flag`);
 }
 
 function requireSubIssuesFlag(method: string): void {

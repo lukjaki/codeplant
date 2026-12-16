@@ -50,6 +50,12 @@ You need Node 22.13 or later, git, a GitHub or GitLab token and a coding agent. 
    ./dist/cli.js config example > ~/.codeplant/config.yml
    ```
 
+   Or let `codeplant setup` ask a few questions and write the project to the config for you. It shows a diff before each write. `--yes` uses the options and the defaults and asks nothing; `--update` changes a project that exists already. Run `./dist/cli.js setup --help` for every option, and see [docs/usage.md](docs/usage.md#codeplant-setup).
+
+   ```bash
+   ./dist/cli.js setup
+   ```
+
 3. Check your setup:
 
    ```bash
