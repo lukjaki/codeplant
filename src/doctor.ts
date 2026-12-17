@@ -4,15 +4,20 @@ import { delimiter, join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { agentFor, type Config, loadConfig, type Project, STATION_AGENT_KEYS } from "./config.js";
 import { formatIssues } from "./contract/validate.js";
+import { isOn } from "./flags.js";
 import type { Forge } from "./forge/types.js";
+import { PRIORITY_LABELS } from "./priority.js";
 import { RECIPE_PATH, RecipeSchema } from "./recipe.js";
 import { forgeFactory, secretProvider } from "./runtime.js";
 import type { SecretProvider } from "./secrets.js";
 import { exec } from "./util/exec.js";
 
 /**
- * `codeplant doctor`: check the local setup before a job runs. Every failed check is a
- * problem with a fix; a warning only marks a check that did not run, with the reason.
+ * `codeplant doctor`: check the local setup before a job runs. Check levels:
+ * - `problem`: a failed check, with a fix. Only problems make the exit status fail.
+ * - `warning`: a check that did not run, with the reason.
+ * - `warning` can also mean "works, but a feature is not set up", with a fix
+ *   (for example, missing priority labels with the flag `ticket_priority` on).
  * Secret values never reach the output, only secret names.
  */
 
@@ -57,7 +62,7 @@ export interface DoctorReport {
 
 export function renderCheck(r: CheckResult): string[] {
   const lines = [`${r.status.padEnd(8)}${r.name}: ${r.detail}`];
-  if (r.status === "problem" && r.fix) lines.push(`        fix: ${r.fix}`);
+  if ((r.status === "problem" || (r.status === "warning" && isOn("ticket_priority"))) && r.fix) lines.push(`        fix: ${r.fix}`);
   return lines;
 }
 
@@ -320,8 +325,12 @@ async function forgeChecks(project: Project, secrets: SecretProvider, opts: Doct
   const tokenName = `project ${project.id}: forge token`;
   const repoName = `project ${project.id}: repo`;
   const labelName = `project ${project.id}: trigger label`;
+  const priorityName = `project ${project.id}: priority labels`;
+  const priorityOn = isOn("ticket_priority");
   const skip = (name: string, reason: string): CheckResult => ({ status: "warning", name, detail: `skipped: ${reason}` });
-  if (opts.offline) return [tokenName, repoName, labelName].map((n) => skip(n, "--offline"));
+  /** The priority-label check skipped, as a list to append (empty with the flag off). */
+  const skipPriority = (reason: string): CheckResult[] => (priorityOn ? [skip(priorityName, reason)] : []);
+  if (opts.offline) return [...[tokenName, repoName, labelName].map((n) => skip(n, "--offline")), ...skipPriority("--offline")];
 
   const tokenSource = (await secrets.get(project.id, project.token_secret).catch(() => undefined))
     ? `secret "${project.token_secret}"`
@@ -332,6 +341,7 @@ async function forgeChecks(project: Project, secrets: SecretProvider, opts: Doct
     { status: "problem", name: tokenName, detail: redact(detail), fix: tokenFix(project) },
     skip(repoName, `the forge token check failed`),
     skip(labelName, `the forge token check failed`),
+    ...skipPriority("the forge token check failed"),
   ];
 
   let forge: Forge;
@@ -354,6 +364,7 @@ async function forgeChecks(project: Project, secrets: SecretProvider, opts: Doct
         fix: `check repo in the config, and give the token read access to ${project.repo}`,
       },
       skip(labelName, "the repo check failed"),
+      ...skipPriority("the repo check failed"),
     ];
   }
   const repo: CheckResult = { status: "ok", name: repoName, detail: `${project.repo} is reachable` };
@@ -370,7 +381,27 @@ async function forgeChecks(project: Project, secrets: SecretProvider, opts: Doct
   } catch (e) {
     label = { status: "problem", name: labelName, detail: redact(`cannot read labels: ${(e as Error).message}`), fix: tokenFix(project) };
   }
-  return [token, repo, label];
+  if (!priorityOn) return [token, repo, label];
+  return [token, repo, label, await checkPriorityLabels(project, forge, priorityName, redact)];
+}
+
+export const PRIORITY_LABELS_FIX = "run codeplant setup or create the labels";
+
+/** Flag `ticket_priority`: missing priority labels break nothing, so the result is a warning, never a problem (D10). */
+async function checkPriorityLabels(project: Project, forge: Forge, name: string, redact: (s: string) => string): Promise<CheckResult> {
+  const missing: string[] = [];
+  try {
+    for (const label of PRIORITY_LABELS) if (!(await forge.labelExists(label))) missing.push(label);
+  } catch (e) {
+    return { status: "warning", name, detail: redact(`cannot read labels: ${(e as Error).message}`), fix: PRIORITY_LABELS_FIX };
+  }
+  if (missing.length === 0) return { status: "ok", name, detail: "priority labels codeplant:p0..codeplant:p3 exist" };
+  return {
+    status: "warning",
+    name,
+    detail: `${missing.map((l) => `"${l}"`).join(", ")} ${missing.length === 1 ? "does" : "do"} not exist in ${project.repo}`,
+    fix: PRIORITY_LABELS_FIX,
+  };
 }
 
 // ---- the full run ----
@@ -453,6 +484,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
       add({ status: "problem", name: `project ${project.id}: forge token`, detail: `cannot open the secrets: ${secretsError}`, fix: tokenFix(project) });
       skip(`project ${project.id}: repo`, "the forge token check failed");
       skip(`project ${project.id}: trigger label`, "the forge token check failed");
+      if (isOn("ticket_priority")) skip(`project ${project.id}: priority labels`, "the forge token check failed");
     }
     const clone = await checkClone(project);
     add(clone);

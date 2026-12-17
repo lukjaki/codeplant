@@ -5,8 +5,10 @@ import type { Readable, Writable } from "node:stream";
 import { type Document, isMap, isSeq, parseDocument, parse as parseYaml } from "yaml";
 import { type Config, expandHome, loadConfig, parseConfig, type Project, ProjectSchema } from "./config.js";
 import { checkClone, findCommand, runDoctor } from "./doctor.js";
+import { isOn } from "./flags.js";
 import type { Forge } from "./forge/types.js";
 import { cloneUrl } from "./forge/urls.js";
+import { PRIORITY_LABELS } from "./priority.js";
 import { forgeFactory, secretProvider } from "./runtime.js";
 import type { SecretProvider } from "./secrets.js";
 import { exec } from "./util/exec.js";
@@ -86,6 +88,14 @@ export interface SetupResult {
 /** Fixed colour (hex, no "#") and description of the trigger label that setup creates. */
 export const LABEL_COLOR = "0e8a16";
 export const LABEL_DESCRIPTION = "codeplant: start work on this ticket";
+/** Flag `ticket_priority`: the color and the descriptions of the priority labels. */
+export const PRIORITY_LABEL_COLOR = "d93f0b";
+export const PRIORITY_LABEL_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  "codeplant:p0": "codeplant priority p0: urgent, start first",
+  "codeplant:p1": "codeplant priority p1: high",
+  "codeplant:p2": "codeplant priority p2: normal (no label gives p2)",
+  "codeplant:p3": "codeplant priority p3: low, start last",
+};
 
 export const DRIVERS = ["claude-code", "codex", "acp"] as const;
 const FORGES = ["github", "gitlab"] as const;
@@ -405,6 +415,24 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     }
   };
 
+  /** Flag `ticket_priority`: create each missing priority label, and never create an existing one again (D11). */
+  const createPriorityLabels = async (project: Project): Promise<void> => {
+    let forge: Forge | null = null;
+    for (const label of PRIORITY_LABELS) {
+      try {
+        forge ??= await openForge(project);
+        if (await forge.labelExists(label)) {
+          say(`the label "${label}" exists in ${project.repo}`);
+          continue;
+        }
+        await forge.createLabel(label, { color: PRIORITY_LABEL_COLOR, description: PRIORITY_LABEL_DESCRIPTIONS[label] ?? label });
+        say(`created the label "${label}" in ${project.repo}`);
+      } catch (e) {
+        say(`cannot create label "${label}" in ${project.repo}: ${(e as Error).message}`);
+      }
+    }
+  };
+
   const doctorForge: ForgeOpener | undefined = opts.openForge
     ? (project) => opts.openForge!(project)
     : typeof opts.forge === "function"
@@ -605,6 +633,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     if (saved) {
       await storeToken(saved, config);
       await createTriggerLabel(saved);
+      if (isOn("ticket_priority")) await createPriorityLabels(saved);
     }
     const report = await runDoctor({
       configPath,
