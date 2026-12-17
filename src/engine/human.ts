@@ -76,7 +76,8 @@ export async function handleTicketComments(ctx: Ctx, job: Job): Promise<boolean>
         }
         if (job.sub_issue != null && !(await dependenciesMerged(ctx, job))) {
           await ctx.event(job, "command", { comment: c.id, author: c.author, command: cmd.name, arg: cmd.arg });
-          await ctx.store.updateJob(job.id, { plan_approved: true, last_comment_id: c.id });
+          const approved = await ctx.store.updateJob(job.id, { plan_approved: true, last_comment_id: c.id });
+          await syncTicketStatus(ctx, approved, approved.state);
           return true;
         }
       }

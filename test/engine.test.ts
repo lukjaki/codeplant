@@ -1073,9 +1073,6 @@ size: { files: 2, est_lines: 8 }
         expect(parentLabels).not.toBeNull();
         expect((await job("app-1-a")).state).toBe("in_review");
         expect(statusOf(2)).toEqual(["codeplant:in-review"]);
-        expect(statusOf(3)).toEqual(["codeplant:awaiting-approval"]);
-        forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
-        await e.tick();
         expect(statusOf(3)).toEqual(["codeplant:in-progress"]);
         expect(forge.tickets.get(1)!.labels).toEqual(parentLabels);
         await e.runUntilIdle();

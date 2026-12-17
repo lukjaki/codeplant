@@ -5,6 +5,7 @@ import type { Job } from "../store/types.js";
 import { headSha, startRebase } from "../workspace.js";
 import type { Ctx } from "./ctx.js";
 import { handleTicketComments } from "./human.js";
+import { syncTicketStatus } from "./ticket-status.js";
 
 /**
  * The parent gate of a split (`sub_issues` on): every part plans at once, the parent waits in
@@ -73,7 +74,10 @@ export async function approveSplit(ctx: Ctx, parent: Job): Promise<string | null
   const all = await ctx.store.listJobs({ projectId: parent.project_id });
   for (const p of parts) {
     if (depsMerged(p, all)) await ctx.transition(p, "implementing", { ...FRESH, plan_approved: true });
-    else await ctx.store.updateJob(p.id, { plan_approved: true });
+    else {
+      const approved = await ctx.store.updateJob(p.id, { plan_approved: true });
+      await syncTicketStatus(ctx, approved, approved.state);
+    }
   }
   await ctx.transition(parent, "done", { note: null });
   return null;

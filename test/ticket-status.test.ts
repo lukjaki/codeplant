@@ -6,7 +6,7 @@ import { Engine } from "../src/engine/engine.js";
 import { handleChangeRequest } from "../src/engine/human.js";
 import { mergeQueuePass } from "../src/engine/merge-queue.js";
 import { setFlag } from "../src/flags.js";
-import { STATUS_LABELS, statusLabel } from "../src/engine/ticket-status.js";
+import { STATUS_LABELS, statusLabel, syncTicketStatus } from "../src/engine/ticket-status.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { JOB_STATES, type Job, type JobPatch, type JobState, type JobStore } from "../src/store/types.js";
 import { git } from "../src/util/exec.js";
@@ -251,5 +251,22 @@ describe("ticket status labels", () => {
     const a = await job("planning", { id: "app-1-a", parent_job_id: "app-1" });
     await ctx().transition(a, "in_review");
     expect(labelsOf(1)).toEqual(["codeplant:in-review"]);
+  });
+
+  it("AC-5 an approved part that waits for its dependencies shows codeplant:in-progress on its sub-issue", async () => {
+    setFlag("sub_issues", true);
+    await job("done", { id: "app-1" });
+    forge.addTicket(2, "Add multiply (part a)", "Part a.", null);
+    forge.addTicket(3, "Add multiply (part b)", "Part b.", null);
+    const c = ctx();
+    const a = await job("planning", { id: "app-1-a", parent_job_id: "app-1", sub_issue: 2 });
+    const b = await job("planning", { id: "app-1-b", parent_job_id: "app-1", sub_issue: 3, depends_on: ["app-1-a"] });
+    await c.transition(a, "awaiting_plan_approval");
+    const waiting = await c.transition(b, "awaiting_plan_approval");
+    expect(labelsOf(3)).toEqual(["codeplant:awaiting-approval"]);
+    const approved = await store.updateJob(waiting.id, { plan_approved: true });
+    await syncTicketStatus(c, approved, approved.state);
+    expect(labelsOf(3)).toEqual(["codeplant:in-progress"]);
+    expect(labelsOf(2)).toEqual(["codeplant:awaiting-approval"]);
   });
 });
