@@ -241,7 +241,7 @@ export async function handleChangeRequest(ctx: Ctx, job: Job): Promise<boolean> 
 
 async function ticketAbandon(ctx: Ctx, job: Job): Promise<boolean> {
   const project = ctx.project(job);
-  const comments = await ctx.forge(job).listComments(job.ticket_number, job.last_comment_id);
+  const comments = await ctx.forge(job).listComments(jobTicket(job), job.last_comment_id);
   if (!comments.length) return false;
   const lastId = comments[comments.length - 1]!.id;
   for (const c of comments) {

@@ -15,7 +15,7 @@ import type { Job, JobPatch, JobState, JobStore } from "../store/types.js";
 import type { ShellRun } from "../verify.js";
 import { archiveRun, discardUncommitted, ensureWorktree, uncommittedFiles } from "../workspace.js";
 import { ActivityTracker } from "./activity.js";
-import { inSetPhase, noticeBlockedPart } from "./split-gate.js";
+import { inSetPhase, noticeBlockedPart, partAbandoned } from "./split-gate.js";
 import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 
 /** The agent could not work at all; retrying the station would only fail the same way. */
@@ -156,6 +156,7 @@ export class Ctx {
       await this.event(job, "state", { from: job.state, to });
       this.log(`[${job.id}] ${job.state} → ${to}`);
       await syncTicketStatus(this, updated, to);
+      if (to === "abandoned") await partAbandoned(this, updated).catch((err: unknown) => this.event(job, "notice_failed", { error: String(err) }));
     }
     return updated;
   }

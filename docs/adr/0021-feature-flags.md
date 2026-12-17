@@ -17,6 +17,7 @@ Plan splits a large feature into several change requests (ADR-0015), each small 
 - Flags do not pile up: each flagged feature ends with a change request that removes its flag. `/abandon` on the waiting job keeps the flag on purpose.
 - `flag.default-off` costs one more run of the test suite per flagged change request.
 - It proves only what the base branch's tests cover. Behaviour that no test covers can still leak with the flag off; Review is the backstop.
+- Each part of a split works on its own sub-issue, and the parent ticket keeps the flag and `/release` ([ADR-0022](0022-sub-issues-and-split-gate.md)).
 
 ## Alternatives considered
 - Feature branches that merge once at the end: big-bang review and late conflicts.
