@@ -71,6 +71,26 @@ const mr = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("GitLabForge", () => {
+  it("AC-4 findTriggeredTickets returns the ticket labels from the list response (GitHub)", async () => {
+    setFlag("ticket_priority", true);
+    const { forge, calls } = github({
+      [`GET ${GH}/issues`]: { body: [{ number: 3, labels: ["codeplant", { name: "codeplant:p0" }, { name: null }] }, { number: 5, pull_request: {}, labels: [] }] },
+      [`GET ${GH}/issues/3/events`]: { body: [{ event: "labeled", label: { name: "codeplant" }, actor: { login: "alice" }, created_at: "2026-12-01T00:00:00Z" }] },
+    });
+    expect(await forge.findTriggeredTickets("codeplant")).toEqual([
+      { number: 3, triggeredBy: "alice", triggeredAt: "2026-12-01T00:00:00Z", labels: ["codeplant", "codeplant:p0"] },
+    ]);
+    expect(calls.map((c) => c.url.pathname)).toEqual([`${GH}/issues`, `${GH}/issues/3/events`]);
+  });
+
+  it("findTriggeredTickets has no labels with ticket_priority off (GitHub)", async () => {
+    const { forge } = github({
+      [`GET ${GH}/issues`]: { body: [{ number: 3, labels: ["codeplant:p0"] }] },
+      [`GET ${GH}/issues/3/events`]: { body: [] },
+    });
+    expect(await forge.findTriggeredTickets("codeplant")).toEqual([{ number: 3, triggeredBy: null, triggeredAt: null }]);
+  });
+
   it("AC-18 checkRepoAccess maps 200, 401 and 404 to ok, bad_token and no_repo", async () => {
     expect(await gitlab({ [`GET ${GL}`]: { body: { id: 1 } } }).forge.checkRepoAccess()).toEqual({ status: "ok" });
     expect((await gitlab({ [`GET ${GL}`]: { status: 401, body: {} } }).forge.checkRepoAccess()).status).toBe("bad_token");
@@ -233,6 +253,20 @@ describe("GitLabForge", () => {
     ]);
     expect(calls[0]!.url.searchParams.get("labels")).toBe("codeplant");
     expect(calls[0]!.url.searchParams.get("state")).toBe("opened");
+  });
+
+  it("AC-4 findTriggeredTickets returns the ticket labels from the list response (GitLab)", async () => {
+    setFlag("ticket_priority", true);
+    const { forge, calls } = gitlab({
+      [`GET ${GL}/issues`]: { body: [{ iid: 3, labels: ["codeplant", "codeplant:p0"] }, { iid: 4 }] },
+      [`GET ${GL}/issues/3/resource_label_events`]: { body: [] },
+      [`GET ${GL}/issues/4/resource_label_events`]: { body: [] },
+    });
+    expect(await forge.findTriggeredTickets("codeplant")).toEqual([
+      { number: 3, triggeredBy: null, triggeredAt: null, labels: ["codeplant", "codeplant:p0"] },
+      { number: 4, triggeredBy: null, triggeredAt: null, labels: [] },
+    ]);
+    expect(calls.map((c) => c.url.pathname)).toEqual([`${GL}/issues`, `${GL}/issues/3/resource_label_events`, `${GL}/issues/4/resource_label_events`]);
   });
 
   it("maps merge requests", async () => {

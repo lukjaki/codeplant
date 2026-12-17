@@ -13,6 +13,7 @@ export const FLAGS: Readonly<Record<string, string>> = {
   factory_activity: "factory heartbeats, queued reasons and the job activity in status and the dashboard",
   sub_issues: "one forge sub-issue per split part, up-front planning and a single parent gate (ticket #38)",
   production_plan: "the production plan: ticket order, pins and a daily production window per project (ticket #49)",
+  ticket_priority: "ticket priority from codeplant:p0..p3 labels, priority scheduling and aging (ticket #46)",
 };
 
 export interface FlagSet {

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { type Command, isCodeplantComment, parseCommands } from "../commands.js";
 import { mergersOf } from "../config.js";
 import type { Comment } from "../forge/types.js";
+import { inheritedPriority } from "../priority.js";
 import { renderNotice } from "../render.js";
 import type { Job, JobPatch, JobState } from "../store/types.js";
 import { resetToRemoteBranch } from "../workspace.js";
@@ -265,6 +266,7 @@ async function prepareFlagRemoval(ctx: Ctx, job: Job): Promise<Job | null> {
     approved_spec_hash: parent.approved_spec_hash,
     last_comment_id: job.last_comment_id,
     branch: `codeplant/${job.ticket_number}-flag`,
+    ...inheritedPriority(parent),
   });
 }
 
