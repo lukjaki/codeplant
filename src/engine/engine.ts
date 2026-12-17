@@ -51,8 +51,12 @@ const REASON_TEXT: Record<Exclude<QueuedReason, "dependency" | PlanReason>, stri
 /** The sweep of orphan files runs on the first tick and then once an hour (ticket #25). */
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
-/** How often tick() runs the stall check while station runs are in progress (flag `factory_activity`). */
-const STALL_CHECK_INTERVAL_MS = 60_000;
+/**
+ * How often tick() runs the stall check while station runs are in progress (flag `factory_activity`).
+ * The check reads one job per running station, so a short interval is cheap, and the alarm comes
+ * within seconds of the stall limit.
+ */
+const STALL_CHECK_INTERVAL_MS = 1_000;
 
 export function priority(job: Job): number {
   const stage = STAGE_PRIORITY[job.state] ?? 9;
@@ -517,7 +521,7 @@ export class Engine {
 
   /**
    * With `factory_activity` on, tick() awaits its station runs, so it runs the stall check every
-   * minute while they are in progress. The timer does not keep the process alive.
+   * second while they are in progress. The timer does not keep the process alive.
    */
   private stallTimer(): ReturnType<typeof setInterval> {
     let checking = false;

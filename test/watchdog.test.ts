@@ -135,6 +135,20 @@ describe("stall watchdog", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("AC-16 with the flag on, tick() posts the stall comment within seconds of the limit, without a direct stall check", async () => {
+    setFlag("factory_activity", true);
+    const e = engine({ stall_minutes: 20 });
+    const { tick } = await startRun(e);
+    at(21 * MIN);
+    const deadline = performance.now() + 5_000;
+    while (!stallComments().length && performance.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    expect(stallComments()).toHaveLength(1);
+    expect(await stalledEvents()).toHaveLength(1);
+    release();
+    await tick;
+    expect(finished).toBe(1);
+  });
+
   it("AC-17 a second watchdog run, or new activity followed by silence again, posts no second stall comment in the same station run", async () => {
     setFlag("factory_activity", true);
     const e = engine({ stall_minutes: 20 });
