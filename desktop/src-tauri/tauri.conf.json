@@ -15,12 +15,16 @@
         "label": "main",
         "title": "codeplant",
         "url": "index.html",
-        "visible": false
+        "visible": false,
+        "backgroundThrottling": "disabled"
       }
     ],
     "security": {
       "csp": null
     }
+  },
+  "plugins": {
+    "shell": { "open": "https?://[^\\s]+" }
   },
   "bundle": {
     "active": true,

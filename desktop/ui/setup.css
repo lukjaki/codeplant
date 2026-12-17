@@ -1,0 +1,51 @@
+body {
+  color-scheme: dark;
+  background: #181514;
+  color: #f7f0e2;
+  margin: 24px;
+  font:
+    14px/1.45 -apple-system,
+    sans-serif;
+  accent-color: #ffbf36;
+}
+h1 {
+  font-size: 23px;
+  letter-spacing: -0.5px;
+}
+label {
+  display: block;
+  margin: 12px 0;
+}
+input[type="number"],
+input[type="text"],
+pre {
+  width: 100%;
+  box-sizing: border-box;
+  background: #100e0c;
+  border: 1px solid #564f47;
+  padding: 8px;
+  border-radius: 5px;
+  margin-top: 5px;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+pre:empty {
+  display: none;
+}
+button {
+  background: #ffbf36;
+  color: #181007;
+  border-radius: 6px;
+  border: none;
+  padding: 10px 18px;
+  font-weight: 650;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.6;
+}
+#status {
+  margin-left: 10px;
+}

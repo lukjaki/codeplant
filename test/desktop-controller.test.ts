@@ -49,6 +49,44 @@ function setup(config: string | null = "server:\n  host: 127.0.0.2\n  port: 8123
 const job = (id: string, state: string) => ({ id, project_id: "acme", ticket_number: 7, state });
 
 describe("desktop controller", () => {
+  it("reports startup to the floor and accepts only one simultaneous start from the floor and tray", async () => {
+    const t = setup();
+    const states: string[] = [];
+    t.opts.onJobs = (_server, _jobs, status, runner) => states.push(status + "/" + runner);
+    t.http.jobs = { status: 200, body: [] };
+    await t.controller.init();
+    await Promise.all([t.controller.action("start"), t.controller.action("start")]);
+    expect(t.spawner.spawned).toHaveLength(1);
+    expect(states).toEqual(["offline/stopped", "offline/starting", "live/running-owned"]);
+  });
+
+  it("offers a retry when the CLI exits during startup", async () => {
+    const t = setup();
+    t.spawner.onSpawn = (child) => child.exit(1);
+    let result = "";
+    t.opts.onJobs = (_server, _jobs, _status, runner) => { result = runner; };
+    await t.controller.init();
+    await t.controller.action("start");
+    expect(result).toBe("failed");
+    expect(t.last().menu.start).toBe(true);
+    t.spawner.onSpawn = () => (t.http.healthy = true);
+    await t.controller.action("start");
+    expect(result).toBe("running-owned");
+  });
+
+  it("targets a specific work order from notifications and routes classic to the browser", async () => {
+    const t = setup();
+    let focus: string | undefined;
+    let external: string | undefined;
+    t.opts.windows.open = (_name, _url, id) => { focus = id; };
+    t.opts.windows.openExternal = (url) => { external = url; };
+    await t.controller.init();
+    t.controller.notificationClicked("job/7");
+    expect(focus).toBe("job/7");
+    await t.controller.action("openClassic");
+    expect(external).toBe("http://127.0.0.2:8123");
+  });
+
   it("AC-18 Open dashboard opens the dashboard window at the configured host and port", async () => {
     const t = setup();
     await t.controller.init();

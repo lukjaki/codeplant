@@ -8,6 +8,14 @@ export interface JobInfo {
   project_id: string;
   ticket_number: number;
   state: string;
+  work_type?: string;
+  parent_job_id?: string;
+  queued_reason?: string;
+  reason?: string;
+  cr_url?: string;
+  escalation_reason?: string;
+  updated_at?: string;
+  repair_attempts?: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -15,6 +23,11 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 /** A job waits on a human when its state starts with `awaiting_`. */
 export function isWaiting(state: string): boolean {
   return state.startsWith("awaiting_");
+}
+
+/** Include manual reviews and escalations in the floor and menu bar inbox. */
+export function needsAttention(state: string): boolean {
+  return isWaiting(state) || state === "in_review" || state === "escalated";
 }
 
 /** An active job holds a process: its state is neither a waiting state nor a final state (D8). */
@@ -33,7 +46,12 @@ function toJobInfo(v: unknown): JobInfo | undefined {
   if (typeof id !== "string" || typeof project_id !== "string" || typeof ticket_number !== "number" || typeof state !== "string") {
     return undefined;
   }
-  return { id, project_id, ticket_number, state };
+  const job: JobInfo = { id, project_id, ticket_number, state };
+  for (const key of ["work_type", "parent_job_id", "queued_reason", "reason", "cr_url", "escalation_reason", "updated_at"] as const) {
+    if (typeof v[key] === "string") job[key] = v[key];
+  }
+  if (typeof v.repair_attempts === "number") job.repair_attempts = v.repair_attempts;
+  return job;
 }
 
 /** Reads the job list of every project from GET /api/jobs. Items without the expected fields are dropped. */

@@ -1,4 +1,4 @@
-import { isWaiting, type JobInfo, waitingCount } from "./jobs.js";
+import { needsAttention, type JobInfo } from "./jobs.js";
 import type { Clock } from "./ports.js";
 import type { Settings } from "./settings.js";
 
@@ -38,7 +38,7 @@ const HOUR_MS = 60 * 60 * 1000;
  */
 export function createNotificationRule(opts: NotificationRuleOptions): NotificationRule {
   const { clock } = opts;
-  /** Waiting job id → the time of its last notice, or when the rule first saw it wait. */
+  /** Job and decision → the time of its last notice, or when the rule first saw it wait. */
   let waitingSince: Map<string, number> | undefined;
 
   return {
@@ -51,23 +51,24 @@ export function createNotificationRule(opts: NotificationRuleOptions): Notificat
       const notifications: Notice[] = [];
 
       for (const job of jobs) {
-        if (!isWaiting(job.state)) continue;
-        const since = before.get(job.id);
+        if (!needsAttention(job.state)) continue;
+        const key = JSON.stringify([job.id, job.state]);
+        const since = before.get(key);
         if (since === undefined) {
-          next.set(job.id, now);
+          next.set(key, now);
           if (!first && settings.notify) notifications.push(notice(job, "waiting", settings.sound));
           continue;
         }
         if (settings.notify && settings.remind && now - since >= settings.remindEveryHours * HOUR_MS) {
           notifications.push(notice(job, "reminder", settings.sound));
-          next.set(job.id, now);
+          next.set(key, now);
         } else {
-          next.set(job.id, since);
+          next.set(key, since);
         }
       }
 
       waitingSince = next;
-      return { waiting: waitingCount(jobs), notifications };
+      return { waiting: next.size, notifications };
     },
   };
 }
@@ -80,7 +81,7 @@ function notice(job: JobInfo, kind: Notice["kind"], sound: boolean): Notice {
     ticketNumber: job.ticket_number,
     kind,
     title: kind === "waiting" ? `${where} waits for you` : `${where} still waits for you`,
-    body: `The job is in ${job.state}. Open the dashboard to act on it.`,
+    body: `${job.state.charAt(0).toUpperCase() + job.state.slice(1).replaceAll("_", " ")}. Open the work order on the factory floor.`,
     sound,
   };
 }

@@ -2,6 +2,7 @@ import { readServerAddress, type ServerAddress, serverUrl } from "./address.js";
 import { onAppOpen } from "./app.js";
 import { type CliResult, resolveCli } from "./cli.js";
 import { createFirstRun, type FirstRun, type FirstRunResult } from "./firstrun.js";
+import type { FloorState, RunnerState } from "./floor.js";
 import { fetchJobs, type JobInfo } from "./jobs.js";
 import { menuState } from "./menu.js";
 import { createNotificationRule, type NotificationRule } from "./notify.js";
@@ -10,7 +11,7 @@ import { DEFAULT_SETTINGS, loadSettings, type Settings } from "./settings.js";
 import { createSupervisor, type Supervisor } from "./supervisor.js";
 import { createUpdateWatcher, type UpdateWatcher } from "./update.js";
 
-export type MenuAction = "start" | "stop" | "restart" | "openDashboard" | "settings" | "quit";
+export type MenuAction = "start" | "stop" | "restart" | "openDashboard" | "openClassic" | "settings" | "quit";
 
 export interface ControllerOptions {
   shell: Shell;
@@ -27,6 +28,8 @@ export interface ControllerOptions {
   settingsFile: string;
   /** The user's login shell, usually $SHELL. */
   shellPath: string;
+  home?: string;
+  onJobs?(server: string, jobs: JobInfo[], status: FloorState, runner: RunnerState): void;
 }
 
 export interface Controller {
@@ -37,7 +40,7 @@ export interface Controller {
   /** Handles a click on a tray menu item. Quit stops an owned factory; the caller then exits the app. */
   action(action: MenuAction): Promise<void>;
   /** A click on a notification opens the dashboard window (AC-18). */
-  notificationClicked(): void;
+  notificationClicked(jobId?: string): void;
   /** The user accepts the first-run offer. */
   acceptFirstRun(): Promise<FirstRunResult>;
   /** Reads the settings file again, after the Settings window saved it. */
@@ -55,6 +58,9 @@ export function createController(opts: ControllerOptions): Controller {
   let configExists = false;
   let jobs: JobInfo[] = [];
   let waiting = 0;
+  let floorState: FloorState = "offline";
+  let starting = false;
+  let failed = false;
   const firstRun: FirstRun = createFirstRun({ fs, shell, configFile });
   const rule: NotificationRule = createNotificationRule({ clock, settings: () => settings });
   let supervisor: Supervisor = newSupervisor();
@@ -76,12 +82,15 @@ export function createController(opts: ControllerOptions): Controller {
 
   /** Finds the CLI and gives its login shell PATH to the shell, so every CLI command gets it (D7). */
   async function findCli(): Promise<void> {
-    cli = await resolveCli({ cliPath: settings.cliPath, shellPath: opts.shellPath, shell, fs });
+    cli = await resolveCli({ cliPath: settings.cliPath, home: opts.home, shellPath: opts.shellPath, shell, fs });
     if (cli.kind === "found") shell.setPath?.(cli.envPath);
   }
 
   function render(): void {
-    const menu = menuState({ cli, supervisor, restartAfterUpdate: settings.restartAfterUpdate, update: update.status(), configExists });
+    const state = starting && supervisor.state() === "stopped" ? "starting" : supervisor.state();
+    const runner = state !== "stopped" ? state : !configExists ? "missing-config" : cli.kind !== "found" ? "missing-cli" : failed ? "failed" : "stopped";
+    opts.onJobs?.(serverUrl(address), floorState === "live" ? jobs : [], floorState, runner);
+    const menu = menuState({ cli, supervisor: state, restartAfterUpdate: settings.restartAfterUpdate, update: update.status(), configExists });
     tray.render({
       title: waiting > 0 ? String(waiting) : "",
       tooltip: waiting > 0 ? `${menu.label} · ${waiting} waiting` : menu.label,
@@ -89,8 +98,8 @@ export function createController(opts: ControllerOptions): Controller {
     });
   }
 
-  function openDashboard(): void {
-    windows.open("dashboard", serverUrl(address));
+  function openDashboard(jobId?: string): void {
+    windows.open("dashboard", serverUrl(address), jobId);
   }
 
   const controller: Controller = {
@@ -103,15 +112,20 @@ export function createController(opts: ControllerOptions): Controller {
       await findCli();
       await readConfig();
       if (!configExists) windows.open("firstrun");
-      await onAppOpen({ settings, configExists, cli, supervisor });
+      const attempted = await onAppOpen({ settings, configExists, cli, supervisor });
+      failed = attempted && supervisor.state() === "stopped";
       await controller.poll();
     },
 
     async poll() {
       const state = await supervisor.poll();
+      let status: FloorState = "offline";
       if (state === "running-owned" || state === "running-external") {
+        failed = false;
+        status = "unavailable";
         try {
           jobs = await fetchJobs(http, address);
+          status = "live";
           // The rule sees only lists that GET /api/jobs returned, so a stop or a start never
           // makes jobs that already wait look new (D4, AC-9).
           const result = rule.process(jobs);
@@ -124,6 +138,7 @@ export function createController(opts: ControllerOptions): Controller {
         jobs = [];
         waiting = 0;
       }
+      floorState = status;
       if (cli.kind === "found") {
         if (update.due()) await update.check(cli);
         await update.tick(cli, jobs);
@@ -134,10 +149,15 @@ export function createController(opts: ControllerOptions): Controller {
     async action(action) {
       switch (action) {
         case "start":
-          if (cli.kind === "found" && configExists) {
-            const starting = supervisor.start(cli);
-            render();
-            await starting;
+          if (starting || supervisor.state() !== "stopped" || cli.kind !== "found" || !configExists) return;
+          starting = true;
+          render();
+          try {
+            failed = (await supervisor.start(cli)) === "stopped";
+          } catch {
+            failed = true;
+          } finally {
+            starting = false;
           }
           break;
         case "stop":
@@ -149,6 +169,9 @@ export function createController(opts: ControllerOptions): Controller {
         case "openDashboard":
           openDashboard();
           return;
+        case "openClassic":
+          windows.openExternal?.(serverUrl(address));
+          return;
         case "settings":
           windows.open("settings");
           return;
@@ -159,8 +182,8 @@ export function createController(opts: ControllerOptions): Controller {
       await controller.poll();
     },
 
-    notificationClicked() {
-      openDashboard();
+    notificationClicked(jobId) {
+      openDashboard(jobId);
     },
 
     async acceptFirstRun() {

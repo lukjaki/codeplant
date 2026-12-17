@@ -1,12 +1,14 @@
 /** The hidden main page: it starts the controller and runs the poll loop. */
 import { emit, listen } from "@tauri-apps/api/event";
 import { Menu, MenuItem } from "@tauri-apps/api/menu";
+import { homeDir } from "@tauri-apps/api/path";
 import { TrayIcon } from "@tauri-apps/api/tray";
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
 import { isPermissionGranted, onAction, requestPermission } from "@tauri-apps/plugin-notification";
 import { type Controller, createController, type MenuAction } from "../src/controller.js";
 import { browserClock, tauriFs, tauriHttp, tauriNotifier, tauriShell, tauriSpawner, tauriTray, tauriWindows } from "./adapters.js";
 import { appPaths } from "./paths.js";
+import { floorBridge } from "./floor-bridge.js";
 
 async function quitApp(): Promise<void> {
   const windows = await getAllWebviewWindows();
@@ -37,12 +39,23 @@ async function main(): Promise<void> {
     configFile,
     settingsFile,
     shellPath: loginShell,
+    home: await homeDir(),
+    onJobs: await floorBridge(fs, tauriHttp, configFile),
   });
   const c = controller;
 
-  if (!(await isPermissionGranted())) await requestPermission();
-  await onAction(() => c.notificationClicked());
+  try {
+    await onAction(({ notification }) => {
+      const id = notification?.extra?.jobId;
+      c.notificationClicked(typeof id === "string" ? id : undefined);
+    });
+    if (!(await isPermissionGranted())) await requestPermission();
+  } catch (error) {
+    console.warn("Desktop notifications unavailable", error);
+  }
   await listen("settings-saved", () => void c.reloadSettings());
+  await listen("floor-start", () => onMenu("start"));
+  await listen("floor-settings", () => onMenu("settings"));
   await listen("firstrun-accept", async () => {
     try {
       await emit("firstrun-result", await c.acceptFirstRun());
@@ -52,6 +65,7 @@ async function main(): Promise<void> {
   });
 
   await c.init();
+  if (await fs.exists(configFile)) await c.action("openDashboard");
   const loop = async () => {
     try {
       await c.poll();

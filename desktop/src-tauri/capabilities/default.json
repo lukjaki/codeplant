@@ -1,13 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Only the app's own local pages. The dashboard window loads the server URL and gets no permissions.",
+  "description": "Local controller and setup pages only. The floor has a separate capability.",
   "windows": ["main", "settings", "firstrun"],
   "permissions": [
     "core:default",
     "core:tray:default",
     "core:menu:default",
     "core:window:allow-show",
+    "core:window:allow-unminimize",
+    "shell:allow-open",
     "core:window:allow-set-focus",
     "core:window:allow-close",
     "core:window:allow-destroy",

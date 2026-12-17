@@ -16,11 +16,16 @@
     "@tauri-apps/plugin-http": "^2.10.0",
     "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-shell": "^2.6.0",
+    "pixi.js": "^8.23.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^24",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19",
     "typescript": "^7.0.2",
     "vite": "^8.4.3"
   }

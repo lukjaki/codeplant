@@ -66,8 +66,9 @@ export interface TrayView {
 export type WindowName = "dashboard" | "settings" | "firstrun";
 
 export interface Windows {
-  /** Opens the window, or brings it to the front. The dashboard window loads `url`. */
-  open(name: WindowName, url?: string): void;
+  /** Opens the local window, or brings it to the front. */
+  open(name: WindowName, server?: string, jobId?: string): void;
+  openExternal?(url: string): void;
 }
 
 export interface Notifier {

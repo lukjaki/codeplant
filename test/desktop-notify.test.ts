@@ -16,6 +16,15 @@ function setup(overrides: Partial<Settings> = {}) {
 }
 
 describe("desktop notification rule", () => {
+  it("matches the floor for reviews and escalations and distinguishes consecutive decisions", () => {
+    const { rule } = setup();
+    rule.process([]);
+    const jobs = [job("a", "in_review"), job("b", "escalated"), job("c", "queued_for_merge")];
+    expect(rule.process(jobs).waiting).toBe(2);
+    expect(rule.process(jobs).notifications).toEqual([]);
+    expect(rule.process([job("a", "awaiting_release")]).notifications.map((n) => n.jobId)).toEqual(["a"]);
+  });
+
   it("AC-8 emits exactly one notification when a job moves into awaiting_*, with sound when sound is on", () => {
     const { rule } = setup({ notify: true, sound: true });
     expect(rule.process([job("j1", "planning"), job("j2", "implementing")]).notifications).toEqual([]);

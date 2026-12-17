@@ -4,10 +4,31 @@ A menu-bar app that runs codeplant on your Mac without a terminal.
 The app is a Tauri shell around the `codeplant` CLI that you installed.
 It does not bundle Node or codeplant.
 
+## Using the floor
+
+Open the app to see your configured repositories. **Start runner** on the floor or in
+the menu bar launches one `codeplant start` process across those repositories.
+The floor connects automatically to an existing server. Stop and Restart apply
+only to the process the app launched. Closing the floor leaves the menu bar running.
+Quit stops an app-owned runner.
+
+Pan and zoom to inspect factories, agent lines and ticket crates. The floor uses
+the menu bar's five-second job poll. Lines reflect the configured station drivers
+and models. A stage indicates the job state and does not guarantee a live process.
+Use **Find** or `/` to search, `0` for the whole map and Escape to go back.
+**Eco** lowers rendering resolution and skips camera transitions.
+
+Amber tickets need a decision, review or intervention. Click one and choose
+**Inspect ticket** for details and links. GitHub, GitLab and the classic dashboard
+open in the default browser. Post comments and approvals on the forge.
+Notifications start after the initial job snapshot. Click a notification to
+open the work order. Settings controls sound, reminders and startup.
+
 ## Layout
 
 - `src/`: all logic, in TypeScript. The root vitest suite tests it with fakes (`test/desktop-*.test.ts`).
-- `ui/`: the Tauri adapters for the ports in `src/ports.ts`, and the pages. They contain no decisions.
+- `ui/` contains the Tauri adapters, setup pages and job event bridge.
+- `floor/` contains the React UI, job mapping and on-demand PixiJS renderer.
 - `src-tauri/`: the generated Tauri entry point and the plugin registration only. It has no commands.
 
 ## Prerequisites
@@ -22,9 +43,10 @@ It does not bundle Node or codeplant.
 
 1. Run `pnpm install` in the repository root.
 2. Run `pnpm tauri build` in `desktop/`.
-3. Find the unsigned app in `desktop/src-tauri/target/release/bundle/macos/codeplant.app`.
+3. Find the app in `desktop/src-tauri/target/release/bundle/macos/codeplant.app`.
 
-The build is not signed. The first time, right-click the app in Finder and select Open.
+For local development without a signing identity, run
+`codesign --force --sign - src-tauri/target/release/bundle/macos/codeplant.app` from `desktop/`.
 
 For development, run `pnpm tauri dev` in `desktop/`.
 
@@ -42,19 +64,19 @@ Do these checks on a Mac after a build.
 ### AC-19: the running state, the waiting count and notifications
 
 1. Open the app and allow notifications when macOS asks.
-2. Select Start in the menu. Make sure that the menu shows "Factory running".
+2. Select Start runner on the floor. Make sure that the menu shows "Factory running".
 3. Let a job start to wait on a human, for example at plan approval.
 4. Make sure that the menu bar shows the waiting count next to the icon.
 5. Make sure that a macOS notification appears for the job.
-6. Select Stop. Make sure that the menu shows "Factory stopped".
+6. Select Stop runner. Make sure that the menu shows "Factory stopped".
 
 ### AC-18: the dashboard window
 
 1. Start the factory on the host and port in `~/.codeplant/config.yml`.
-2. Select Open dashboard in the menu.
-3. Make sure that a window opens and shows the dashboard.
+2. Select Open factory floor in the menu.
+3. Check that the floor shows live jobs and Classic dashboard opens in the default browser.
 4. Close the window. Then click a codeplant notification.
-5. Make sure that the dashboard window opens again.
+5. Make sure that the floor opens the selected work order.
 
 ### First run
 

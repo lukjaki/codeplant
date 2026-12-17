@@ -6,11 +6,18 @@ const LOGIN_PATH = "/usr/bin:/opt/homebrew/bin:/Users/me/Library/pnpm";
 
 function loginShell(path = LOGIN_PATH) {
   return new FakeShell((command, args) =>
-    command === "/bin/zsh" && args.join(" ") === "-l -c echo $PATH" ? { code: 0, stdout: `${path}\n`, stderr: "" } : undefined,
+    command === "/bin/zsh" && args.join(" ") === "-il -c echo $PATH" ? { code: 0, stdout: `${path}\n`, stderr: "" } : undefined,
   );
 }
 
 describe("desktop CLI discovery", () => {
+  it("expands the saved home-relative runner path without shell evaluation", async () => {
+    const fs = new FakeFs();
+    fs.executables.add("/Users/me/.codeplant/runner/dist/cli.js");
+    const cli = await resolveCli({ cliPath: "~/.codeplant/runner/dist/cli.js", home: "/Users/me/", shellPath: "/bin/zsh", shell: loginShell(), fs });
+    expect(cli).toMatchObject({ kind: "found", path: "/Users/me/.codeplant/runner/dist/cli.js" });
+  });
+
   it("AC-1 finds codeplant on the login shell PATH", async () => {
     const fs = new FakeFs();
     fs.executables.add("/opt/homebrew/bin/codeplant");

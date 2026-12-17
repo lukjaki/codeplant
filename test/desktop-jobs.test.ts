@@ -46,8 +46,8 @@ describe("desktop jobs", () => {
 
   it("fetchJobs reads /api/jobs and drops malformed items", async () => {
     const http = new FakeHttp();
-    http.jobs = { status: 200, body: [{ ...JOBS[0], work_type: "feature" }, { id: "x" }, null, JOBS[1]] };
-    expect(await fetchJobs(http, ADDRESS)).toEqual([JOBS[0], JOBS[1]]);
+    http.jobs = { status: 200, body: [{ ...JOBS[0], work_type: "feature", unrelated: true }, { id: "x" }, null, JOBS[1]] };
+    expect(await fetchJobs(http, ADDRESS)).toEqual([{ ...JOBS[0], work_type: "feature" }, JOBS[1]]);
     expect(http.urls).toEqual(["http://127.0.0.1:7420/api/jobs"]);
     http.jobs = { status: 200, body: { error: "nope" } };
     expect(await fetchJobs(http, ADDRESS)).toEqual([]);

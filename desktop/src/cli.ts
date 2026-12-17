@@ -23,6 +23,7 @@ export const INSTALL_INSTRUCTIONS =
 export interface ResolveCliOptions {
   /** The CLI path setting; empty means search the login shell PATH. */
   cliPath: string;
+  home?: string;
   /** The user's login shell, usually $SHELL. */
   shellPath: string;
   shell: Shell;
@@ -35,7 +36,8 @@ export interface ResolveCliOptions {
  */
 export async function resolveCli(opts: ResolveCliOptions): Promise<CliResult> {
   const envPath = await loginShellPath(opts.shell, opts.shellPath);
-  if (opts.cliPath && (await opts.fs.isExecutable(opts.cliPath))) return { kind: "found", path: opts.cliPath, envPath };
+  const path = opts.home && opts.cliPath.startsWith("~/") ? opts.home.replace(/\/+$/, "") + opts.cliPath.slice(1) : opts.cliPath;
+  if (path && (await opts.fs.isExecutable(path))) return { kind: "found", path, envPath };
   for (const dir of envPath.split(":")) {
     if (!dir) continue;
     const candidate = `${dir.replace(/\/+$/, "")}/codeplant`;
@@ -46,7 +48,8 @@ export async function resolveCli(opts: ResolveCliOptions): Promise<CliResult> {
 
 async function loginShellPath(shell: Shell, shellPath: string): Promise<string> {
   try {
-    const r = await shell.run(shellPath, ["-l", "-c", "echo $PATH"]);
+    // macOS users often initialize nvm and their coding agents in .zshrc.
+    const r = await shell.run(shellPath, [shellPath.endsWith("/zsh") ? "-il" : "-l", "-c", "echo $PATH"]);
     if (r.code !== 0) return "";
     const lines = r.stdout.trim().split("\n");
     // Login scripts may print banners; PATH is the last line.

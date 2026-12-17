@@ -3,13 +3,16 @@
  * in desktop/src, which vitest tests with fakes.
  */
 import { defaultWindowIcon } from "@tauri-apps/api/app";
+import { emitTo } from "@tauri-apps/api/event";
+import { Image } from "@tauri-apps/api/image";
 import { Menu, MenuItem, PredefinedMenuItem } from "@tauri-apps/api/menu";
 import { TrayIcon } from "@tauri-apps/api/tray";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { exists, mkdir, readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { fetch } from "@tauri-apps/plugin-http";
 import { sendNotification } from "@tauri-apps/plugin-notification";
-import { Command } from "@tauri-apps/plugin-shell";
+import { Command, open } from "@tauri-apps/plugin-shell";
+import { webUrl } from "../src/floor.js";
 import type { MenuAction } from "../src/controller.js";
 import type { MenuState } from "../src/menu.js";
 import type { ChildHandle, Clock, Fs, Http, Notifier, Shell, Spawner, TrayView, WindowName, Windows } from "../src/ports.js";
@@ -71,7 +74,7 @@ export const tauriSpawner: Spawner = {
 /** The http plugin's fetch runs in Rust, so the server needs no CORS headers. */
 export const tauriHttp: Http = {
   async getJson(url) {
-    const r = await fetch(url, { method: "GET", connectTimeout: 2000 });
+    const r = await fetch(url, { method: "GET", connectTimeout: 2000, signal: AbortSignal.timeout(4500) });
     const text = await r.text();
     let body: unknown = undefined;
     try {
@@ -100,13 +103,24 @@ export const browserClock: Clock = {
 };
 
 const ITEMS: { action: MenuAction; text: string; key: keyof MenuState }[] = [
-  { action: "start", text: "Start", key: "start" },
-  { action: "stop", text: "Stop", key: "stop" },
+  { action: "start", text: "Start runner", key: "start" },
+  { action: "stop", text: "Stop runner", key: "stop" },
   { action: "restart", text: "Restart", key: "restart" },
-  { action: "openDashboard", text: "Open dashboard", key: "openDashboard" },
+  { action: "openDashboard", text: "Open factory floor", key: "openDashboard" },
+  { action: "openClassic", text: "Classic dashboard ↗", key: "openDashboard" },
   { action: "settings", text: "Settings…", key: "settings" },
   { action: "quit", text: "Quit", key: "quit" },
 ];
+
+async function trayMark() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 42;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.translate(0, 7);
+  ctx.fill(new Path2D("M1 26V13L14 2v11L27 2v11L41 2v24z"));
+  return Image.new(new Uint8Array(ctx.getImageData(0, 0, 42, 42).data), 42, 42);
+}
 
 /** The menu-bar icon. The title next to the icon shows the waiting count. */
 export async function tauriTray(onAction: (action: MenuAction) => void): Promise<TrayView> {
@@ -116,17 +130,22 @@ export async function tauriTray(onAction: (action: MenuAction) => void): Promise
   );
   const separator = await PredefinedMenuItem.new({ item: "Separator" });
   const menu = await Menu.new({ items: [label, separator, ...items] });
-  const icon = await defaultWindowIcon();
-  const tray = await TrayIcon.new({ id: "codeplant", menu, tooltip: "codeplant", ...(icon ? { icon } : {}) });
+  const mark = await trayMark().catch(() => null);
+  const icon = mark ?? await defaultWindowIcon();
+  const tray = await TrayIcon.new({ id: "codeplant", menu, tooltip: "codeplant", iconIsTemplate: !!mark, ...(icon ? { icon } : {}) });
+  let previous = "";
   return {
     render(view) {
+      const state = JSON.stringify(view);
+      if (state === previous) return;
+      previous = state;
       void tray.setTitle(view.title || null);
       void tray.setTooltip(view.tooltip);
       void label.setText(view.menu.label);
       ITEMS.forEach((i, k) => {
         const item = items[k];
         if (!item) return;
-        void item.setEnabled(view.menu[i.key] === true);
+        void item.setEnabled(i.action === "openDashboard" || view.menu[i.key] === true);
         if (i.action === "restart") void item.setText(view.menu.restart ? "Restart" : "Restart (not available)");
       });
     },
@@ -134,28 +153,41 @@ export async function tauriTray(onAction: (action: MenuAction) => void): Promise
 }
 
 const PAGES: Record<WindowName, { title: string; width: number; height: number; page?: string }> = {
-  dashboard: { title: "codeplant dashboard", width: 1200, height: 800 },
+  dashboard: { title: "Codeplant · Factory floor", width: 1200, height: 800, page: "floor.html" },
   settings: { title: "codeplant settings", width: 460, height: 520, page: "settings.html" },
   firstrun: { title: "Welcome to codeplant", width: 560, height: 520, page: "firstrun.html" },
 };
 
 export const tauriWindows: Windows = {
-  open(name, url) {
+  openExternal(url) {
+    const target = webUrl(url);
+    if (target) void open(target);
+  },
+  open(name, _server, jobId) {
     void (async () => {
       const existing = await WebviewWindow.getByLabel(name);
       if (existing) {
+        await existing.unminimize();
         await existing.show();
         await existing.setFocus();
+        if (jobId) await emitTo("dashboard", "floor-focus", jobId);
         return;
       }
       const p = PAGES[name];
-      new WebviewWindow(name, { url: url ?? p.page ?? "index.html", title: p.title, width: p.width, height: p.height });
+      const url = (p.page ?? "index.html") + (jobId ? "?job=" + encodeURIComponent(jobId) : "");
+      const view = new WebviewWindow(name, {
+        url, title: p.title, width: p.width, height: p.height,
+        ...(name === "dashboard" ? { minWidth: 720, minHeight: 520 } : {}),
+      });
+      if (name === "dashboard") {
+        await view.once("tauri://destroyed", () => void emitTo("main", "floor-closed"));
+      }
     })();
   },
 };
 
 export const tauriNotifier: Notifier = {
   show(notice) {
-    sendNotification({ title: notice.title, body: notice.body, ...(notice.sound ? { sound: "default" } : {}) });
+    sendNotification({ title: notice.title, body: notice.body, extra: { jobId: notice.jobId }, ...(notice.sound ? { sound: "default" } : {}) });
   },
 };

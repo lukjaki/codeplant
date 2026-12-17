@@ -12,6 +12,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(import.meta.dirname, "index.html"),
+        floor: resolve(import.meta.dirname, "floor.html"),
         settings: resolve(import.meta.dirname, "settings.html"),
         firstrun: resolve(import.meta.dirname, "firstrun.html"),
       },
