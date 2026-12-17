@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { setFlag } from "../src/flags.js";
-import { effectivePriority, labelPriority } from "../src/priority.js";
-import { newJob } from "../src/store/types.js";
+import { effectivePriority, labelPriority, priorityRank, skipsReviewQueue } from "../src/priority.js";
+import { newJob, type Priority } from "../src/store/types.js";
 
 const NOW = "2026-12-17T12:00:00.000Z";
 const minutesAgo = (m: number) => new Date(Date.parse(NOW) - m * 60_000).toISOString();
@@ -75,5 +75,19 @@ describe("limits.priority_aging_minutes", () => {
   it("with ticket_priority off the limits have no priority_aging_minutes", () => {
     expect("priority_aging_minutes" in config().projects[0]!.limits).toBe(false);
     expect("priority_aging_minutes" in config({ priority_aging_minutes: 0 }).projects[0]!.limits).toBe(false);
+  });
+});
+
+describe("scheduler helpers", () => {
+  it("AC-15 priorityRank orders p0 before p3", () => {
+    expect(["p0", "p1", "p2", "p3"].map((p) => priorityRank(p as Priority))).toEqual([0, 1, 2, 3]);
+  });
+
+  it("AC-16 skipsReviewQueue is true for label p0 and false for an aged p1", () => {
+    expect(skipsReviewQueue({ priority: "p0" })).toBe(true);
+    const aged = { priority: "p1" as const, runnable_since: minutesAgo(600) };
+    expect(effectivePriority(aged, NOW, 240)).toBe("p0");
+    expect(skipsReviewQueue(aged)).toBe(false);
+    expect(skipsReviewQueue({})).toBe(false);
   });
 });

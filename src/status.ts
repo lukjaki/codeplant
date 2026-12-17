@@ -122,6 +122,7 @@ const REASON_TEXT: Record<Exclude<QueuedReason, "dependency" | PlanReason>, stri
   review_queue: "review queue full",
   usage_limit: "the agent's usage limit is reached",
   file_overlap: "another started job plans to change the same files",
+  priority: "waiting behind a job of higher priority",
 };
 
 /** The activity of one in-progress job (D4, D5). `byId` finds the jobs a dependency names. */

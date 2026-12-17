@@ -1,7 +1,7 @@
 import type { Project } from "../config.js";
 import { isOn } from "../flags.js";
 import type { TriggeredTicket } from "../forge/types.js";
-import { labelPriority, priorityFromLabels } from "../priority.js";
+import { effectivePriority, labelPriority, priorityFromLabels, priorityRank, skipsReviewQueue } from "../priority.js";
 import { renderNotice } from "../render.js";
 import { isFirstImplement, outsideWindowText, pinnedText, plannedAfterText, appendToOrder, windowLimited } from "../plan/order.js";
 import { formatHm, windowState } from "../plan/window.js";
@@ -12,6 +12,7 @@ import {
   PLAN_REASONS,
   type PlanReason,
   planIsSet,
+  type Priority,
   type ProductionPlan,
   type QueuedReason,
   TERMINAL_STATES,
@@ -50,6 +51,7 @@ const REASON_TEXT: Record<Exclude<QueuedReason, "dependency" | PlanReason>, stri
   review_queue: "review queue full",
   usage_limit: "the agent's usage limit is reached",
   file_overlap: "another started job plans to change the same files",
+  priority: "waiting behind a job of higher priority",
 };
 
 /** The sweep of orphan files runs on the first tick and then once an hour (ticket #25). */
@@ -203,11 +205,14 @@ export class Engine {
     // With `factory_activity` on, dependency-blocked jobs stay candidates so they get a reason.
     const reasons = isOn("factory_activity");
     const nowIso = new Date().toISOString();
+    // Flag `ticket_priority`: the effective priority of each job, computed once per tick.
+    const effective = isOn("ticket_priority") ? this.effectivePriorities(all) : null;
+    const rank = (j: Job) => (effective ? priorityRank(effective.get(j.id)!) : 0);
     let candidates = all
       .filter((j) => STATIONS[j.state] && !this.running.has(j.id))
       .filter((j) => !j.retry_at || j.retry_at <= nowIso)
       .filter((j) => reasons || plansEarly(j) || j.depends_on.every((d) => byId.get(d)?.state === "merged"))
-      .sort((a, b) => priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
+      .sort((a, b) => rank(a) - rank(b) || priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
     const plans = isOn("production_plan") ? await this.loadPlans() : new Map<string, ProductionPlan>();
     if (plans.size) candidates = await this.applyPlans(candidates, plans);
     const perProject = new Map<string, number>();
@@ -235,7 +240,7 @@ export class Engine {
     }
     // Overlap holds (flag `overlap_hold`): jobs past their first Implement run, with their planned files.
     const overlap = isOn("overlap_hold") ? this.overlapHolders(all) : null;
-    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds, plans, overlap);
+    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds, plans, overlap, effective);
     for (let job of candidates) {
       if (global >= config.max_concurrent_jobs) break;
       const project = this.ctx.project(job);
@@ -264,7 +269,7 @@ export class Engine {
       }
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
-        if (busy >= project.limits.review_queue_cap) {
+        if (busy >= project.limits.review_queue_cap && !(effective && skipsReviewQueue(job))) {
           if (job.note !== HELD_QUEUE) {
             await store.updateJob(job.id, { note: HELD_QUEUE });
             await this.ctx.event(job, "held", { reason: "review queue full", in_flight: busy });
@@ -280,6 +285,12 @@ export class Engine {
       global++;
     }
     return picked;
+  }
+
+  /** The effective priority of each job by id (flag `ticket_priority`), with the project's aging limit. */
+  private effectivePriorities(jobs: readonly Job[]): Map<string, Priority> {
+    const now = this.now();
+    return new Map(jobs.map((j) => [j.id, effectivePriority(j, now, this.ctx.project(j).limits.priority_aging_minutes ?? null)]));
   }
 
   /** The name of the driver for the job's next station run, or null when it runs no agent. */
@@ -378,6 +389,7 @@ export class Engine {
     holds: ReadonlyMap<string, string>,
     plans: ReadonlyMap<string, ProductionPlan> = new Map(),
     overlap: readonly Holder[] | null = null,
+    effective: ReadonlyMap<string, Priority> | null = null,
   ): Promise<Job[]> {
     const { config, store } = this.deps;
     const picked: Job[] = [];
@@ -389,6 +401,15 @@ export class Engine {
       if (before) return this.setPlanHold(job, "plan_order", plannedAfterText(before));
       return this.setQueuedReason(job, reason, details);
     };
+    /** Flag `ticket_priority` (D8): a limit that blocks a job behind a job of higher effective priority picked in this tick gives `priority`. */
+    const limitHold = async (job: Job, reason: "global_limit" | "project_limit", details: Record<string, unknown>) => {
+      const mine = effective?.get(job.id);
+      if (!effective || !mine) return hold(job, reason, details);
+      const higher = (p: Job) => priorityRank(effective.get(p.id)!) < priorityRank(mine);
+      const ahead = picked.find((p) => (reason === "global_limit" || p.project_id === job.project_id) && higher(p));
+      if (!ahead) return hold(job, reason, details);
+      return hold(job, "priority", { text: `waiting behind ${ahead.id} (${effective.get(ahead.id)})`, behind: ahead.id });
+    };
     for (let job of candidates) {
       const dep = plansEarly(job) ? undefined : job.depends_on.find((d) => byId.get(d)?.state !== "merged");
       if (dep !== undefined) {
@@ -396,13 +417,13 @@ export class Engine {
         continue;
       }
       if (global >= config.max_concurrent_jobs) {
-        await hold(job, "global_limit", { max_concurrent_jobs: config.max_concurrent_jobs });
+        await limitHold(job, "global_limit", { max_concurrent_jobs: config.max_concurrent_jobs });
         continue;
       }
       const project = this.ctx.project(job);
       const n = perProject.get(project.id) ?? 0;
       if (n >= project.limits.max_concurrent) {
-        await hold(job, "project_limit", { max_concurrent: project.limits.max_concurrent });
+        await limitHold(job, "project_limit", { max_concurrent: project.limits.max_concurrent });
         continue;
       }
       const over = await this.budgetReached(project, job);
@@ -428,7 +449,7 @@ export class Engine {
       }
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
-        if (busy >= project.limits.review_queue_cap) {
+        if (busy >= project.limits.review_queue_cap && !(effective && skipsReviewQueue(job))) {
           await hold(job, "review_queue", { in_flight: busy });
           continue;
         }
@@ -517,6 +538,8 @@ export class Engine {
     this.running.set(job.id, Date.now());
     if (isOn("factory_activity")) this.activity.set(job.id, { job_id: job.id, station: job.state, started_at: new Date().toISOString() });
     try {
+      // Flag `ticket_priority` (D5): the aging clock restarts when a station run starts.
+      if (isOn("ticket_priority")) job = await this.deps.store.updateJob(job.id, { runnable_since: this.now().toISOString() });
       const moved = await this.guard(job, () => station(this.ctx, job));
       const after = await this.ctx.reload(job);
       if (WAITING_STATES.includes(after.state) || TERMINAL_STATES.includes(after.state)) {
