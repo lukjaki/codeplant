@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { Octokit } from "@octokit/rest";
 import { isOn } from "../flags.js";
 import type {
+  BacklogTicket,
   ChangeRequest,
   ChangeRequestInfo,
   Comment,
@@ -98,6 +99,18 @@ export class GitHubForge implements Forge {
       });
     }
     return out;
+  }
+
+  async listBacklog(label: string): Promise<BacklogTicket[]> {
+    requireProductionPlanFlag("listBacklog");
+    const issues = await this.octokit.paginate(this.octokit.rest.issues.listForRepo, {
+      ...this.repoParams,
+      state: "open",
+      per_page: 100,
+    });
+    return issues
+      .filter((issue) => !issue.pull_request && !labelNames(issue.labels).includes(label))
+      .map((issue) => ({ number: issue.number, title: issue.title, url: issue.html_url }));
   }
 
   async getTicket(number: number): Promise<Ticket> {
@@ -298,6 +311,10 @@ export class GitHubForge implements Forge {
   async createLabel(name: string, opts: { color: string; description: string }): Promise<void> {
     await this.octokit.rest.issues.createLabel({ ...this.repoParams, name, color: opts.color, description: opts.description });
   }
+}
+
+function requireProductionPlanFlag(method: string): void {
+  if (!isOn("production_plan")) throw new Error(`GitHubForge.${method} needs the production_plan feature flag`);
 }
 
 function requireSubIssuesFlag(method: string): void {

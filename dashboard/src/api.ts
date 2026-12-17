@@ -1,5 +1,5 @@
 import { probeStatus } from "./activity.ts";
-import type { ActivityStatus, JobDetail, JobEvent, JobSummary, Ledger, Me, PlanChangeResponse, PlanLayout, PlanOrderResult, PlanResponse, Project, ReplayFrom, StationStats, Status } from "./types.ts";
+import type { ActivityStatus, BacklogIssue, JobDetail, JobEvent, JobSummary, Ledger, Me, PlanChangeResponse, PlanLayout, PlanOrderResult, PlanResponse, Project, ReplayFrom, StationStats, Status } from "./types.ts";
 
 /** Thrown for any 401 so the app can show the forge sign-in button. */
 export class UnauthorizedError extends Error {
@@ -77,6 +77,13 @@ export const api = {
   /** Set the production window as HH:MM in the project timezone, or remove it with null. */
   planWindow: (projectId: string, window: { start: string; end: string } | null) => planPost(projectId, "window", { window }),
   planStartNow: (projectId: string) => planPost(projectId, "start-now", {}),
+  /** With `production_plan` on: open issues without the trigger label. The server reads them with its own forge access. */
+  planBacklog: async (projectId: string): Promise<BacklogIssue[]> =>
+    (await json<{ issues: BacklogIssue[] }>(`/api/projects/${enc(projectId)}/plan/backlog`)).issues,
+  /** With `production_plan` on: add a backlog issue to the chart before `before` (null: at the end). The server adds the label. */
+  planBacklogAdd: (projectId: string, ticket: number, before: string | null) => planPost(projectId, "backlog-add", { ticket, before }),
+  /** With `production_plan` on: take a job off the chart. The server removes the label and abandons the job. */
+  planBacklogRemove: (projectId: string, jobId: string) => planPost(projectId, "backlog-remove", { job_id: jobId }),
   /** Extend today's window to `end` (HH:MM or an ISO time). */
   planExtend: (projectId: string, end: string) => planPost(projectId, "extend", { end }),
   cancel: (id: string) => json<{ ok: boolean }>(`/api/jobs/${enc(id)}/cancel`, { method: "POST" }),

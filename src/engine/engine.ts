@@ -3,7 +3,7 @@ import { isOn } from "../flags.js";
 import type { TriggeredTicket } from "../forge/types.js";
 import { effectivePriority, labelPriority, priorityFromLabels, priorityRank, skipsReviewQueue } from "../priority.js";
 import { renderNotice } from "../render.js";
-import { isFirstImplement, outsideWindowText, pinnedText, plannedAfterText, appendToOrder, windowLimited } from "../plan/order.js";
+import { backlogPlacement, isFirstImplement, outsideWindowText, pinnedText, placeFromBacklog, plannedAfterText, appendToOrder, windowLimited } from "../plan/order.js";
 import { formatHm, windowState } from "../plan/window.js";
 import {
   type HeartbeatJob,
@@ -362,11 +362,11 @@ export class Engine {
     return kept;
   }
 
-  /** New tickets land at the end of a non-empty order (D1). */
+  /** New tickets land at the end of a non-empty order (D1), or where an operator placed the backlog issue. */
   private async addToPlan(job: Job): Promise<void> {
     if (!isOn("production_plan")) return;
     const plan = await this.deps.store.getPlan(job.project_id);
-    const next = appendToOrder(plan, job.id);
+    const next = backlogPlacement(plan, job.ticket_number) ? placeFromBacklog(plan, job) : appendToOrder(plan, job.id);
     if (next !== plan) await this.deps.store.savePlan(next);
   }
 
@@ -748,7 +748,11 @@ export class Engine {
       if (triggeredAt !== undefined && (!triggeredAt || triggeredAt <= endedAt)) return null;
     }
     const key = `${project.id}#${ticketNumber}`;
-    if (!triggeredBy || !project.trigger_allowlist.includes(triggeredBy)) {
+    // An operator who added the backlog issue to the chart is the trigger, whoever applied the label.
+    const placement = isOn("production_plan") ? backlogPlacement(await store.getPlan(project.id), ticketNumber) : null;
+    if (placement) {
+      triggeredBy = placement.by;
+    } else if (!triggeredBy || !project.trigger_allowlist.includes(triggeredBy)) {
       if (!this.ignoredTriggers.has(key)) {
         this.ignoredTriggers.add(key);
         this.log(`[${project.id}] ignoring #${ticketNumber}: triggered by ${triggeredBy ?? "unknown"}, who is not on the trigger allowlist`);

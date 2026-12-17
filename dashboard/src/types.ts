@@ -221,4 +221,11 @@ export interface PlanChangeResponse {
 }
 
 /** POST /plan/order: the new plan, or a 409 refusal with the connected items to move together. */
+/** An open issue without the trigger label, from GET plan/backlog (flag `production_plan`). */
+export interface BacklogIssue {
+  number: number;
+  title: string;
+  url: string;
+}
+
 export type PlanOrderResult = ({ ok: true } & PlanChangeResponse) | { ok: false; error: string; connected: string[] };

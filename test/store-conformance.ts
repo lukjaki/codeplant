@@ -346,6 +346,16 @@ export function storeConformance(name: string, make: () => Promise<JobStore>): v
         await store.savePlan("p1", { order: ["p1-1"], pins: undefined });
         expect(await store.getPlan("p1")).toEqual({ ...emptyPlan("p1"), order: ["p1-1"] });
       });
+
+      it("AC-31 a saved plan with backlog placements reads back the same", async () => {
+        setFlag("production_plan", true);
+        const backlog = [
+          { ticket: 9, before: "p1-1", by: "alice", at: "2026-03-01T14:00:00.000Z" },
+          { ticket: 10, before: null, by: "bob", at: "2026-03-01T15:00:00.000Z" },
+        ];
+        await store.savePlan({ ...emptyPlan("p1"), order: ["p1-1"], backlog });
+        expect((await store.getPlan("p1")).backlog).toEqual(backlog);
+      });
     });
   });
 }

@@ -1,4 +1,4 @@
-import type { Job, JobState, ProductionPlan } from "../store/types.js";
+import type { BacklogPlacement, Job, JobState, ProductionPlan } from "../store/types.js";
 
 /** Order rules and reason texts of the production plan (flag `production_plan`, D8, D15). */
 
@@ -23,6 +23,24 @@ export function windowLimited(job: Job): boolean {
 export function appendToOrder(plan: ProductionPlan, jobId: string): ProductionPlan {
   if (!plan.order.length || plan.order.includes(jobId)) return plan;
   return { ...plan, order: [...plan.order, jobId] };
+}
+
+/** The pending backlog placement for a ticket, if an operator added the ticket to the chart. */
+export function backlogPlacement(plan: ProductionPlan, ticket: number): BacklogPlacement | null {
+  return (plan.backlog ?? []).find((p) => p.ticket === ticket) ?? null;
+}
+
+/**
+ * Put a new job where the operator placed its backlog issue: before `before` while that job is
+ * still in the order, else at the end. The placement is used up.
+ */
+export function placeFromBacklog(plan: ProductionPlan, job: Pick<Job, "id" | "ticket_number">): ProductionPlan {
+  const placement = backlogPlacement(plan, job.ticket_number);
+  if (!placement) return plan;
+  const order = plan.order.filter((id) => id !== job.id);
+  const at = placement.before === null ? -1 : order.indexOf(placement.before);
+  order.splice(at < 0 ? order.length : at, 0, job.id);
+  return { ...plan, order, backlog: (plan.backlog ?? []).filter((p) => p !== placement) };
 }
 
 /** A split puts the child ids, in dependency order, where the parent's id was. */

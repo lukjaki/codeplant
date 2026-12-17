@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentDriver, AgentRunRequest, AgentRunResult, StationName } from "../src/drivers/types.js";
 import type {
+  BacklogTicket,
   RepoAccess,
   ChangeRequest,
   ChangeRequestInfo,
@@ -182,6 +183,18 @@ export class FakeForge implements Forge {
       triggeredAt: t.labeledAt,
       ...(isOn("ticket_priority") ? { labels: [...t.labels] } : {}),
     }));
+  }
+
+  /** Open tickets without `label` (the production plan backlog). */
+  async listBacklog(label: string): Promise<BacklogTicket[]> {
+    return [...this.tickets.values()]
+      .filter((t) => t.state === "open" && !t.labels.includes(label))
+      .map((t) => ({ number: t.number, title: t.title, url: t.url }));
+  }
+
+  /** Adds an open ticket without the trigger label (a backlog issue). */
+  addBacklogTicket(number: number, title: string, labels: string[] = []): void {
+    this.tickets.set(number, { number, title, body: "", author: "reporter", url: `https://example.test/${number}`, labels: [...labels], labeledBy: null, labeledAt: null, state: "open" });
   }
 
   async getTicket(number: number): Promise<Ticket> {
