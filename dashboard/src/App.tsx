@@ -13,9 +13,11 @@ import { currentFloor, enterReplay, exitReplay, start, useApp } from "./store.ts
 import { Meter, typing, useAcked, useNow } from "./ui.tsx";
 import { Operations } from "./views/Operations.tsx";
 import { LedgerView } from "./views/LedgerView.tsx";
+import { PlanView } from "./views/PlanView.tsx";
+import { planProjects } from "./plan.ts";
 import type { Ledger, Station } from "./types.ts";
 
-type Tab = "floor" | "ledger";
+type Tab = "floor" | "ledger" | "plan";
 
 export function App() {
   const auth = useApp((s) => s.auth);
@@ -30,6 +32,8 @@ export function App() {
   const floor = useApp(currentFloor);
   const [tab, setTab] = useState<Tab>("floor");
   const [ops, setOps] = useState(false);
+  // The plan tab shows only for projects whose plan endpoint answers 200 (flag `production_plan`).
+  const [plannable, setPlannable] = useState<string[]>([]);
   const [job, setJob] = useState<string | null>(null);
   const [station, setStation] = useState<Station | null>(null);
   const [acked, ack] = useAcked();
@@ -53,6 +57,14 @@ export function App() {
     const m0 = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
     return jobs.filter((j) => Date.parse(j.updated_at) >= m0).reduce((a, j) => a + j.cost_usd, 0);
   }, [jobs, now]);
+  const projectIds = projects.map((p) => p.id).join(",");
+  useEffect(() => {
+    let alive = true;
+    void planProjects(projectIds ? projectIds.split(",") : [], api.plan).then((ids) => alive && setPlannable(ids));
+    return () => {
+      alive = false;
+    };
+  }, [projectIds]);
   const defects = useDefects(projects.map((p) => p.id).join(","));
 
   const openJob = (id: string) => {
@@ -120,6 +132,11 @@ export function App() {
           <button className={tab === "ledger" && !ops ? "active" : ""} aria-current={tab === "ledger" && !ops ? "page" : undefined} onClick={() => (setTab("ledger"), setOps(false))}>
             Ledger
           </button>
+          {plannable.length > 0 && (
+            <button className={tab === "plan" && !ops ? "active" : ""} aria-current={tab === "plan" && !ops ? "page" : undefined} onClick={() => (setTab("plan"), setOps(false))}>
+              Plan
+            </button>
+          )}
         </nav>
         <div className="right">
           <Meter label="Spend · month" value={usd(monthSpend)} title="Agent cost of jobs active this month" />
@@ -183,6 +200,7 @@ export function App() {
             />
           )}
           {tab === "ledger" && <LedgerView projects={projects} />}
+          {tab === "plan" && plannable.length > 0 && <PlanView projectIds={plannable} jobs={jobs} />}
           {ops && (
             <>
               <div className="scrim" onClick={() => setOps(false)} />

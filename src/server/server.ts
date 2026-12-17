@@ -13,9 +13,12 @@ import { isOn } from "../flags.js";
 import { buildLedger } from "../ledger.js";
 import { movedStartedJobs, startedImplement } from "../plan/order.js";
 import { extendTonight, parseHm, startNow, windowState } from "../plan/window.js";
+import { estimateFor } from "../plan/estimate.js";
+import { implementStart, readHistory, stepCount } from "../plan/history.js";
+import { layoutPlan } from "../plan/layout.js";
 import type { SecretProvider } from "../secrets.js";
 import { collectFactoryStatus } from "../status.js";
-import { type Job, type JobEvent, type JobState, type JobStore, type PlanWindow, type ProductionPlan, TERMINAL_STATES } from "../store/types.js";
+import { type Job, type JobEvent, type JobState, type JobStore, type PlanWindow, type ProductionPlan, TERMINAL_STATES, WAITING_STATES } from "../store/types.js";
 import { type ProcessStatus, readRunStatus, type UpdateChecker } from "../update.js";
 import { localAdmin, type Me, newState, oauthProvider, roleOf, Sessions } from "./auth.js";
 
@@ -460,6 +463,28 @@ export class CodeplantServer {
     if (req.method === "GET" && action === null) {
       return this.json(res, 200, { plan, timezone: project.timezone ?? null, window_state: windowState(plan, project.timezone, now) });
     }
+    if (req.method === "GET" && action === "layout") {
+      const { layout, jobs } = await this.planLayout(projectId, plan, now);
+      const moved = [...layout.moved].sort();
+      if (moved.join() !== [...(plan.moved ?? [])].sort().join() || JSON.stringify(layout.baseline) !== JSON.stringify(plan.baseline ?? {})) {
+        await store.savePlan({ ...plan, moved, baseline: layout.baseline });
+      }
+      const inUse = (list: readonly Job[]) => list.filter((j) => !WAITING_STATES.includes(j.state) && !TERMINAL_STATES.includes(j.state)).length;
+      return this.json(res, 200, {
+        // The summaries of /api/jobs have no depends_on; the chart needs it to order split parts.
+        bars: layout.bars.map((b) => ({ ...b, depends_on: jobs.find((j) => j.id === b.job_id)?.depends_on ?? [] })),
+        windows: layout.windows,
+        window_state: windowState(plan, project.timezone, now),
+        timezone: project.timezone ?? null,
+        now: now.toISOString(),
+        concurrency: {
+          project_in_use: inUse(jobs),
+          project_limit: project.limits.max_concurrent,
+          global_in_use: inUse(await store.listJobs({ activeOnly: true })),
+          global_limit: this.config.max_concurrent_jobs,
+        },
+      });
+    }
     if (req.method !== "POST" || action === null) throw new HttpError(404, "not found");
     requireOperator(me, projectId);
     const body = JSON.parse((await readBody(req, 100_000)) || "{}") as Record<string, unknown>;
@@ -502,7 +527,9 @@ export class CodeplantServer {
     } else {
       throw new HttpError(404, "not found");
     }
-    next = { ...next, moved: [], updated_at: now.toISOString() };
+    next = { ...next, moved: [], baseline: {}, updated_at: now.toISOString() };
+    // The new baseline is the layout right after the operator change (D16).
+    next = { ...next, baseline: (await this.planLayout(projectId, next, now)).layout.baseline };
     await store.savePlan(next);
     for (const id of affected) {
       const j = jobs.get(id);
@@ -511,6 +538,23 @@ export class CodeplantServer {
     await this.publish();
     this.wake();
     return this.json(res, 200, { plan: next, window_state: windowState(next, project.timezone, now) });
+  }
+
+  /** The chart layout of a project's plan, with estimates from the project's finished jobs. */
+  private async planLayout(projectId: string, plan: ProductionPlan, now: Date) {
+    const { store, engine } = this.opts;
+    const project = this.config.projects.find((p) => p.id === projectId)!;
+    const jobs = await store.listJobs({ projectId });
+    const history = await readHistory(store, engine.ctx, projectId);
+    const estimates: Record<string, ReturnType<typeof estimateFor>> = {};
+    const started: Record<string, string> = {};
+    for (const job of jobs.filter((j) => plan.order.includes(j.id))) {
+      estimates[job.id] = estimateFor(stepCount(engine.ctx, job), history);
+      const at = implementStart(await store.listEvents(job.id));
+      if (at) started[job.id] = at;
+    }
+    const layout = layoutPlan({ plan, timezone: project.timezone, now, jobs, estimates, slots: project.limits.max_concurrent, started });
+    return { layout, jobs };
   }
 
   private json(res: ServerResponse, status: number, body: unknown): void {

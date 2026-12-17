@@ -45,6 +45,20 @@ The production plan is behind the `production_plan` flag. Each project can have 
 
 The window uses the project's `timezone` setting, an IANA name such as `Europe/Warsaw`. Without it, codeplant uses the server's time zone. Change the plan with the plan endpoints in [api.md](api.md).
 
+### Plan view
+
+With `production_plan` on, the dashboard has a **Plan** tab. Select a project to see its plan as a Gantt chart.
+
+- Each ticket has one row. The parts of a split ticket are sub-rows in dependency order.
+- The colour of a bar shows the stage: plan, implement, verify, review or waiting for a human.
+- Each bar shows an estimate range, for example "est. 1h–3h". With fewer than 3 finished jobs, the estimate is 1 to 3 hours, or 20 to 60 minutes for each plan step.
+- Bars pack to the left inside the production window. A pinned bar does not start before its pin.
+- When a running job takes longer than its estimate, later bars move right. A bar that moves to a later window is a moved bar and has a mark.
+- An operator change to the order, a pin or the window clears the moved marks.
+- A band under the chart shows the concurrency slots in use against the project limit and the global limit.
+
+The chart is read-only.
+
 ## Commands
 
 - `start [--port <n>] [--host <host>] [--poll-interval <seconds>]`: run the factory and the dashboard in one process. `--poll-interval` overrides `poll_interval_seconds` for this process only.
