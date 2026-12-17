@@ -114,6 +114,27 @@ describe("overlap hold", () => {
     expect(await held("app-2")).toHaveLength(0);
   });
 
+  it("AC-20 without the removed flag, plans with no shared file hold no job and write no overlap event, and overlapping plans hold job B", async () => {
+    setFlag("factory_activity", true);
+    const e = engine(["app", "other"]);
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 1 }, ["src/a.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/b.ts"]);
+    expect((await picked(e)).sort()).toEqual(["app-1", "app-2"]);
+    const b = await job("app-2");
+    expect(b.queued_reason ?? null).toBeNull();
+    expect(b.note ?? null).toBeNull();
+    const types = (await store.listEvents("app-2")).map((ev) => ev.type);
+    expect(types).not.toContain("held");
+    expect(types).not.toContain("overlap_held");
+    expect(types).not.toContain("overlap_override");
+
+    // The hold is always on now: no setFlag call is needed for an overlap to hold job B.
+    await makeJob(e, "other", 1, { state: "implementing", implement_runs: 1 }, ["src/cli.ts"]);
+    await makeJob(e, "other", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    expect(await picked(e)).not.toContain("other-2");
+    expect((await job("other-2")).queued_reason).toBe("file_overlap");
+  });
+
   for (const end of ["merged", "done", "abandoned", "declined"] as const) {
     it(`AC-4 job B starts in the tick after job A becomes ${end}`, async () => {
       const e = engine();
