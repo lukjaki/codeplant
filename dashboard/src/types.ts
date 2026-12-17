@@ -129,7 +129,7 @@ export interface Status {
   run: (ProcessStatus & { updated_at: string }) | null;
 }
 
-/** GET /api/status with the `factory_activity` flag on: the factory line and the activity of each job. */
+/** GET /api/status: the factory line and the activity of each job. */
 export interface FactoryStatus {
   running: boolean;
   last_tick_at: string | null;

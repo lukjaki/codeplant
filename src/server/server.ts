@@ -32,7 +32,7 @@ export interface ServeOptions {
   log?: (m: string) => void;
   /** Log the `codeplant serve: <url>` line on start (default true; `codeplant start` prints its own line). */
   banner?: boolean;
-  /** Write this process's heartbeat while the loop runs (flag `factory_activity`; default false). */
+  /** Write this process's heartbeat while the loop runs (default false). */
   heartbeat?: boolean;
   /** Watches this process's own code; `GET /api/status` reports it. */
   updateChecker?: UpdateChecker;
@@ -310,13 +310,12 @@ export class CodeplantServer {
 
     if (req.method === "GET") {
       if (path === "/api/me") return this.json(res, 200, { login: me.login, role: me.role, operatorOf: me.operatorOf });
-      if (path === "/api/status" && isOn("factory_activity")) {
+      if (path === "/api/status") {
         const visible = this.config.projects.filter((p) => canSee(p.id));
         const { view, projects } = await collectFactoryStatus(store, visible, new Date());
         return this.json(res, 200, { factory: view.factory, projects });
       }
-      // With `factory_activity` on, the restart status moves from /api/status to /api/processes.
-      if (path === "/api/status" || (path === "/api/processes" && isOn("factory_activity"))) {
+      if (path === "/api/processes") {
         const own: ProcessStatus = this.opts.updateChecker?.status() ?? { restart_needed: false, start: null, current: null };
         return this.json(res, 200, { server: own, run: readRunStatus(this.config.data_dir) });
       }

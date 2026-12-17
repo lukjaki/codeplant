@@ -915,8 +915,7 @@ async function verifyAt(ctx: Ctx, job: Job, sha: string, implementReport?: Imple
     scratch: ctx.scratch(job, "verify"),
     run: await ctx.shellRun(job),
   };
-  if (isOn("factory_activity")) return ctx.trackVerify(job, (onCheck) => runFullVerify({ ...input, onCheck }));
-  return runFullVerify(input);
+  return ctx.trackVerify(job, (onCheck) => runFullVerify({ ...input, onCheck }));
 }
 
 /** Shared repair-loop decision for Verify and Review failures. */

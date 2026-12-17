@@ -8,7 +8,6 @@ import { describeAcpUpdate, describeClaudeLine, describeCodexLine } from "../src
 import { ClaudeCodeDriver } from "../src/drivers/claude-code.js";
 import { CodexDriver } from "../src/drivers/codex.js";
 import type { AgentActivity, AgentRunRequest } from "../src/drivers/types.js";
-import { setFlag } from "../src/flags.js";
 import type { CommandRunner, RunOptions } from "../src/sandbox/types.js";
 import type { ExecResult } from "../src/util/exec.js";
 
@@ -102,18 +101,10 @@ describe("driver activity: describers", () => {
 });
 
 describe("driver activity: claude-code", () => {
-  it("AC-1 with factory_activity on the claude command line has --output-format stream-json and --verbose", () => {
-    setFlag("factory_activity", true);
+  it("AC-1 the claude command line has --output-format stream-json and --verbose", () => {
     const args = new ClaudeCodeDriver().buildArgs(request("/tmp/ws"));
     expect(args.join(" ")).toContain("--output-format stream-json");
     expect(args).toContain("--verbose");
-  });
-
-  it("AC-2 with factory_activity off the claude command line has --output-format json and no stream-json", () => {
-    const args = new ClaudeCodeDriver().buildArgs(request("/tmp/ws"));
-    expect(args.join(" ")).toContain("--output-format json");
-    expect(args.join(" ")).not.toContain("stream-json");
-    expect(args).not.toContain("--verbose");
   });
 
   it("AC-3 a stream-json run gives the same cost, error and usage limit as the same result in JSON output", async () => {
@@ -125,17 +116,14 @@ describe("driver activity: claude-code", () => {
     ];
     for (const result of cases) {
       const jsonRun = await new ClaudeCodeDriver({ now }).run(request(workspace(), { runner: new LineRunner(JSON.stringify(result)) }));
-      setFlag("factory_activity", true);
       const stream = [JSON.stringify({ type: "system", subtype: "init" }), EDIT_LINE, JSON.stringify(result)].join("\n") + "\n";
       const streamRun = await new ClaudeCodeDriver({ now }).run(request(workspace(), { runner: new LineRunner(stream), onActivity: () => {} }));
-      setFlag("factory_activity", false);
       expect(streamRun).toEqual(jsonRun);
     }
     expect((await new ClaudeCodeDriver({ now }).run(request(workspace(), { runner: new LineRunner(JSON.stringify(cases[0])) }))).costUsd).toBe(0.42);
   });
 
   it("AC-3 a stream-json run with no result message falls back to stderr", async () => {
-    setFlag("factory_activity", true);
     const runner = new LineRunner('{"type":"system","subtype":"init"}\n', 1, "error: unknown option --bogus");
     const res = await new ClaudeCodeDriver().run(request(workspace(), { runner }));
     expect(res.error).toBe("error: unknown option --bogus");
@@ -143,7 +131,6 @@ describe("driver activity: claude-code", () => {
   });
 
   it('AC-4 the claude-code driver reports "editing src/verify.ts" at the time of the line', async () => {
-    setFlag("factory_activity", true);
     const seen: AgentActivity[] = [];
     const now = () => new Date("2026-05-01T10:00:20Z");
     await new ClaudeCodeDriver({ now }).run(request(workspace(), { runner: new LineRunner(EDIT_LINE + "\n"), onActivity: (u) => seen.push(u) }));
@@ -151,32 +138,21 @@ describe("driver activity: claude-code", () => {
   });
 
   it('AC-5 the claude-code driver reports "running pnpm test"', async () => {
-    setFlag("factory_activity", true);
     const seen: AgentActivity[] = [];
     await new ClaudeCodeDriver().run(request(workspace(), { runner: new LineRunner(BASH_LINE + "\n"), onActivity: (u) => seen.push(u) }));
     expect(seen.map((u) => u.action)).toEqual(["running pnpm test"]);
   });
 
   it('AC-8 the claude-code driver counts an unparsable line as "running"', async () => {
-    setFlag("factory_activity", true);
     const seen: AgentActivity[] = [];
     await new ClaudeCodeDriver().run(request(workspace(), { runner: new LineRunner("garbage\n" + EDIT_LINE + "\n"), onActivity: (u) => seen.push(u) }));
     expect(seen.map((u) => u.action)).toEqual(["running", "editing src/verify.ts"]);
     expect(Number.isNaN(Date.parse(seen[0]!.at))).toBe(false);
   });
-
-  it("AC-2 with factory_activity off the claude-code driver passes no onLine and reports nothing", async () => {
-    const seen: AgentActivity[] = [];
-    const runner = new LineRunner(EDIT_LINE + "\n");
-    await new ClaudeCodeDriver().run(request(workspace(), { runner, onActivity: (u) => seen.push(u) }));
-    expect(runner.calls[0]!.opts.onLine).toBeUndefined();
-    expect(seen).toEqual([]);
-  });
 });
 
 describe("driver activity: codex", () => {
   it('AC-7 the codex driver reports a command_execution event as "running pnpm test"', async () => {
-    setFlag("factory_activity", true);
     const seen: AgentActivity[] = [];
     await new CodexDriver().run(request(workspace(), { runner: new LineRunner(CODEX_COMMAND + "\n"), onActivity: (u) => seen.push(u) }));
     expect(seen.map((u) => u.action)).toEqual(["running pnpm test"]);
@@ -184,18 +160,9 @@ describe("driver activity: codex", () => {
   });
 
   it('AC-8 the codex driver counts a line that is not JSON as "running"', async () => {
-    setFlag("factory_activity", true);
     const seen: AgentActivity[] = [];
     await new CodexDriver().run(request(workspace(), { runner: new LineRunner("warning: something\n"), onActivity: (u) => seen.push(u) }));
     expect(seen.map((u) => u.action)).toEqual(["running"]);
-  });
-
-  it("AC-7 with factory_activity off the codex driver passes no onLine", async () => {
-    const runner = new LineRunner(CODEX_COMMAND + "\n");
-    const seen: AgentActivity[] = [];
-    await new CodexDriver().run(request(workspace(), { runner, onActivity: (u) => seen.push(u) }));
-    expect(runner.calls[0]!.opts.onLine).toBeUndefined();
-    expect(seen).toEqual([]);
   });
 });
 
@@ -203,7 +170,6 @@ describe("driver activity: ACP", () => {
   const driver = new AcpDriver({ command: process.execPath, args: [FAKE_AGENT] });
 
   it("AC-7 the ACP driver reports the tool_call title from the fake agent", async () => {
-    setFlag("factory_activity", true);
     const ws = workspace();
     const seen: AgentActivity[] = [];
     const res = await driver.run(request(ws, { onActivity: (u) => seen.push(u) }));
@@ -212,12 +178,5 @@ describe("driver activity: ACP", () => {
     // AC-8: lines it cannot describe still count, as "running".
     expect(seen.filter((u) => u.action === "running").length).toBeGreaterThan(0);
     for (const u of seen) expect(Number.isNaN(Date.parse(u.at))).toBe(false);
-  });
-
-  it("AC-7 with factory_activity off the ACP driver reports nothing", async () => {
-    const seen: AgentActivity[] = [];
-    const res = await driver.run(request(workspace(), { onActivity: (u) => seen.push(u) }));
-    expect(res.exitCode).toBe(0);
-    expect(seen).toEqual([]);
   });
 });

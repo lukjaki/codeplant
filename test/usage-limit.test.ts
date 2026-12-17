@@ -5,7 +5,6 @@ import { parseConfig } from "../src/config.js";
 import { ClaudeCodeDriver } from "../src/drivers/claude-code.js";
 import type { AgentDriver, AgentRunRequest, AgentRunResult } from "../src/drivers/types.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { newJob } from "../src/store/types.js";
 import { FakeForge, makeRepo, SAMPLE_REPO, tempDir } from "./helpers.js";
@@ -63,7 +62,7 @@ describe("usage-limit holds", () => {
   it("AC-4 a job whose agent reports Invalid API key escalates with \"The grill agent could not run, so nothing was attempted. Fix the agent's setup, then comment /retry.\"", async () => {
     const { store, forges, engine } = await setup(["app"]);
     const claude = join(tempDir(), "claude");
-    writeFileSync(claude, `#!/bin/sh\necho '{"is_error":true,"total_cost_usd":0,"result":"Invalid API key · Please run /login"}'\n`);
+    writeFileSync(claude, `#!/bin/sh\necho '{"type":"result","is_error":true,"total_cost_usd":0,"result":"Invalid API key · Please run /login"}'\n`);
     chmodSync(claude, 0o755);
     await engine(() => new ClaudeCodeDriver({ command: claude })).tick();
     const job = (await store.getJob("app-1"))!;
@@ -140,7 +139,6 @@ describe("usage-limit holds", () => {
   });
 
   it("AC-9 the held job and another job for the same driver have the note \"held: usage limit, resumes at 14:10\" and queued_reason usage_limit", async () => {
-    setFlag("factory_activity", true);
     const { store, engine } = await setup(["app", "web"]);
     const until = new Date();
     until.setDate(until.getDate() + 1);
@@ -184,7 +182,7 @@ describe("usage-limit holds", () => {
   it("AC-11 a far-future epoch reset time holds the job for 15 minutes only", async () => {
     const { store, engine } = await setup(["app"]);
     const claude = join(tempDir(), "claude");
-    writeFileSync(claude, `#!/bin/sh\necho '{"is_error":true,"total_cost_usd":0,"result":"Claude AI usage limit reached|9999999999"}'\n`);
+    writeFileSync(claude, `#!/bin/sh\necho '{"type":"result","is_error":true,"total_cost_usd":0,"result":"Claude AI usage limit reached|9999999999"}'\n`);
     chmodSync(claude, 0o755);
     const before = Date.now();
     await engine(() => new ClaudeCodeDriver({ command: claude })).tick();

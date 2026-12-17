@@ -1,6 +1,5 @@
 import { hostname } from "node:os";
 import type { Engine } from "./engine/engine.js";
-import { isOn } from "./flags.js";
 import type { Heartbeat, JobStore } from "./store/types.js";
 
 export interface HeartbeatWriterOptions {
@@ -14,7 +13,7 @@ export interface HeartbeatWriterOptions {
 }
 
 /**
- * Writes the liveness record of this factory process (flag `factory_activity`): once at start,
+ * Writes the liveness record of this factory process: once at start,
  * every poll interval, and after each engine tick. Only the loop modes (`run`, `start`, `serve`) start one.
  */
 export class HeartbeatWriter {
@@ -52,7 +51,7 @@ export class HeartbeatWriter {
   }
 
   start(): void {
-    if (!isOn("factory_activity") || this.timer) return;
+    if (this.timer) return;
     void this.beat();
     this.timer = setInterval(() => void this.beat(), this.opts.pollIntervalSeconds * 1000);
     this.timer.unref();

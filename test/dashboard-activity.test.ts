@@ -8,13 +8,11 @@ import {
   floorBadges,
   jobActivityText,
   jobRunText,
-  probeStatus,
   startActivityPolling,
 } from "../dashboard/src/activity.js";
 import type { ActivityStatus, FactoryStatus } from "../dashboard/src/types.js";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { CodeplantServer } from "../src/server/server.js";
 import { SqliteStore } from "../src/store/sqlite.js";
@@ -31,7 +29,6 @@ const factory = (patch: Partial<FactoryStatus> = {}): FactoryStatus => ({
 
 describe("dashboard factory activity", () => {
   it("AC-25 header factory line texts", () => {
-    setFlag("factory_activity", true);
     const now = new Date(2026, 11, 16, 15, 0, 0);
     const tick = new Date(now.getTime() - 12_000).toISOString();
     expect(factoryLineText(factory({ last_tick_at: tick }), now)).toBe("factory running (last tick 12 s ago)");
@@ -44,7 +41,6 @@ describe("dashboard factory activity", () => {
   });
 
   it("AC-25 activity and reason per job", () => {
-    setFlag("factory_activity", true);
     const status: ActivityStatus = {
       factory: factory(),
       projects: [
@@ -67,7 +63,6 @@ describe("dashboard factory activity", () => {
   });
 
   it("AC-22 no run activity text for a job without activity", () => {
-    setFlag("factory_activity", true);
     const status: ActivityStatus = {
       factory: factory(),
       projects: [{ project_id: "app", in_progress: [{ id: "app-1", station: "plan", activity: "working", working_seconds: 30 }] }],
@@ -111,7 +106,6 @@ describe("dashboard factory activity", () => {
     });
 
     it("AC-25 dashboard refreshes the activity every 10 seconds without a reload", async () => {
-      setFlag("factory_activity", true);
       await start();
       const now = new Date().toISOString();
       await store.writeHeartbeat({ host: hostname(), pid: 4242, written_at: now, last_tick_at: null, poll_interval_seconds: 3600, jobs: [] });
@@ -158,13 +152,11 @@ describe("dashboard factory activity", () => {
     };
 
     it("AC-22 job panel and operations list show station, time in station, last activity and latest action", async () => {
-      setFlag("factory_activity", true);
       await start();
       const job = await store.createJob("app", 7);
       await store.updateJob(job.id, { state: "implementing", activity: runActivity(20, 240, "editing src/verify.ts") });
 
-      const { status, activityOn } = await probeStatus(get);
-      expect(activityOn).toBe(true);
+      const status = await get("/api/processes");
       expect(status).toBeTruthy();
       const byJob = activityByJob((await get("/api/status")) as ActivityStatus);
       const a = byJob.get(job.id)!;
@@ -175,7 +167,6 @@ describe("dashboard factory activity", () => {
     });
 
     it("AC-23 floor view shows a quiet badge and a stalled badge", async () => {
-      setFlag("factory_activity", true);
       await start();
       const quiet = await store.createJob("app", 7);
       await store.updateJob(quiet.id, { state: "implementing", activity: runActivity(11 * 60, 30 * 60, "running") });
@@ -189,19 +180,6 @@ describe("dashboard factory activity", () => {
       expect(badges.get(stalled.id)).toBe("stalled");
       expect(badges.has(active.id)).toBe(false);
       expect(badges.size).toBe(2);
-    });
-
-    it("AC-23 no badges with factory_activity off", async () => {
-      await start();
-      const { activityOn } = await probeStatus(get);
-      expect(activityOn).toBe(false);
-    });
-
-    it("AC-25 no activity polling with factory_activity off", async () => {
-      await start();
-      const { status, activityOn } = await probeStatus(get);
-      expect(activityOn).toBe(false);
-      expect(status).toEqual({ server: { restart_needed: false, start: null, current: null }, run: null });
     });
   });
 });

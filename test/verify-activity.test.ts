@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Ctx } from "../src/engine/ctx.js";
-import { setFlag } from "../src/flags.js";
 import { loadRecipe } from "../src/recipe.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { JobActivity } from "../src/store/types.js";
@@ -41,7 +40,6 @@ describe("Verify progress", () => {
   });
 
   it("AC-9 with the flag on, while basics.test runs the stored job activity has verify_check basics.test, at equal to the check start, and an action that names basics.test", async () => {
-    setFlag("factory_activity", true);
     const { dir, recipe: r } = await recipe();
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));

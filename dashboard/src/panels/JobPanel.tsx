@@ -13,7 +13,7 @@ interface Props {
   me: Me | null;
   projects: Project[];
   onClose(): void;
-  /** The job's activity; only while the server has `factory_activity` on. */
+  /** The job's activity. */
   activity?: JobActivity;
 }
 

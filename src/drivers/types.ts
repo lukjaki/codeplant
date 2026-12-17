@@ -20,7 +20,7 @@ export interface AgentRunRequest {
   env?: Record<string, string>;
   /**
    * Called for each agent output message with its time and a short description of the action
-   * ("running" when the driver cannot parse it). Set only with the flag `factory_activity` on.
+   * ("running" when the driver cannot parse it).
    */
   onActivity?: (update: AgentActivity) => void;
 }

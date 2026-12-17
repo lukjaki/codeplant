@@ -1,6 +1,5 @@
 import pg from "pg";
 import type { Notification, Pool as PgPool, PoolClient } from "pg";
-import { isOn } from "../flags.js";
 import {
   TERMINAL_STATES,
   newJob,
@@ -69,10 +68,10 @@ CREATE TABLE IF NOT EXISTS attributions (
 );
 `;
 
-/** Created on the first heartbeat call while `factory_activity` is on, so a flag-off store stays as before. */
 /** Created on first use (flag `production_plan`), so a flag-off store stays as before. */
 const PLANS_SCHEMA = `CREATE TABLE IF NOT EXISTS plans (project_id TEXT PRIMARY KEY, doc JSONB NOT NULL);`;
 
+/** Created on the first heartbeat call. */
 const HEARTBEATS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS heartbeats (
   host TEXT NOT NULL,
@@ -383,7 +382,6 @@ export class PostgresStore implements JobStore {
   }
 
   async writeHeartbeat(hb: Heartbeat): Promise<void> {
-    if (!isOn("factory_activity")) return;
     await this.ensureHeartbeats();
     await this.pool.query(
       `INSERT INTO heartbeats (host, pid, doc) VALUES ($1, $2, $3::jsonb)
@@ -393,7 +391,6 @@ export class PostgresStore implements JobStore {
   }
 
   async listHeartbeats(): Promise<Heartbeat[]> {
-    if (!isOn("factory_activity")) return [];
     await this.ensureHeartbeats();
     const r = await this.pool.query(`SELECT doc FROM heartbeats ORDER BY host, pid`);
     return r.rows.map((row: Row) => row.doc as Heartbeat);

@@ -79,7 +79,7 @@ export function missingRecipeKeys(recipe: Recipe, needs: { testSelect: boolean; 
   return missing;
 }
 
-/** Called before each Verify check that runs a command, with the check id (flag `factory_activity`). */
+/** Called before each Verify check that runs a command, with the check id. */
 export type OnCheck = (id: string) => Promise<void>;
 
 /** Basic checks, cheapest first; stops at the first failure. */
@@ -163,7 +163,7 @@ export interface FullVerifyInput {
   /** Where clean worktrees are created. */
   scratch: string;
   run?: ShellRun;
-  /** Called before each check that runs a command (flag `factory_activity`). */
+  /** Called before each check that runs a command. */
   onCheck?: OnCheck;
 }
 

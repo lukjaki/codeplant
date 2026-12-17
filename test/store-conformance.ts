@@ -278,7 +278,6 @@ export function storeConformance(name: string, make: () => Promise<JobStore>): v
       });
 
       it("AC-1 heartbeats are keyed by host and pid, and a rewrite replaces only its own record", async () => {
-        setFlag("factory_activity", true);
         const other = hb({ host: "host-b", pid: 100 });
         await store.writeHeartbeat(hb());
         await store.writeHeartbeat(other);
@@ -291,18 +290,10 @@ export function storeConformance(name: string, make: () => Promise<JobStore>): v
         await store.writeHeartbeat(rewritten);
         expect(await store.listHeartbeats()).toEqual([rewritten, hb({ pid: 200 }), other]);
       });
-
-      it("heartbeat methods do nothing while factory_activity is off", async () => {
-        await store.writeHeartbeat(hb());
-        expect(await store.listHeartbeats()).toEqual([]);
-        setFlag("factory_activity", true);
-        expect(await store.listHeartbeats()).toEqual([]);
-      });
     });
 
     describe("queued_reason", () => {
       it("AC-11 createJob stores queued_reason as null", async () => {
-        setFlag("factory_activity", true);
         const job = await store.createJob("p1", 7);
         expect(job.queued_reason).toBeNull();
         expect((await store.getJob("p1-7"))?.queued_reason).toBeNull();

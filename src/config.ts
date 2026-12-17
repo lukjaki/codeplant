@@ -22,12 +22,10 @@ export const AgentSpecSchema = z.object({
 });
 export type AgentSpec = z.infer<typeof AgentSpecSchema>;
 
-/** With `factory_activity` on: the default minutes of silence before a job shows quiet. */
+/** The default minutes of silence before a job shows quiet. */
 export const QUIET_MINUTES_DEFAULT = 10;
-/** With `factory_activity` on: the default minutes of silence before a job is stalled. */
-export const STALL_MINUTES_DEFAULT_ACTIVITY = 20;
-/** With `factory_activity` off: the default stall_minutes, as before. */
-const STALL_MINUTES_DEFAULT = 120;
+/** The default minutes of silence before a job is stalled. */
+export const STALL_MINUTES_DEFAULT = 20;
 
 export const STATION_AGENT_KEYS = ["grill", "reproduce", "plan", "holdout", "implement", "review", "init"] as const;
 
@@ -93,7 +91,7 @@ export const ProjectSchema = z.object({
       max_concurrent: z.number().int().positive().default(2),
       monthly_budget_usd: z.number().positive().optional(),
       stall_minutes: z.number().positive().optional(),
-      /** Minutes of silence before `status` shows a job as quiet (flag `factory_activity`). */
+      /** Minutes of silence before `status` shows a job as quiet */
       quiet_minutes: z.number().positive().optional(),
       /** The longest time a job waits for an overlapping job before it starts anyway (flag `overlap_hold`). */
       max_overlap_wait_minutes: z.number().positive().default(120),
@@ -105,11 +103,10 @@ export const ProjectSchema = z.object({
       priority_aging_minutes: z.unknown().optional(),
     })
     .transform(({ stall_minutes, quiet_minutes, priority_aging_minutes, ...rest }, ctx) => {
-      const activity = isOn("factory_activity");
       return {
         ...rest,
-        stall_minutes: stall_minutes ?? (activity ? STALL_MINUTES_DEFAULT_ACTIVITY : STALL_MINUTES_DEFAULT),
-        quiet_minutes: quiet_minutes ?? (activity ? QUIET_MINUTES_DEFAULT : undefined),
+        stall_minutes: stall_minutes ?? STALL_MINUTES_DEFAULT,
+        quiet_minutes: quiet_minutes ?? QUIET_MINUTES_DEFAULT,
         ...(isOn("ticket_priority") ? { priority_aging_minutes: agingMinutes(priority_aging_minutes, ctx) } : {}),
       };
     })

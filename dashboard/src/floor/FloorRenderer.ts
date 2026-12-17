@@ -31,7 +31,7 @@ interface CrateView {
   node: Container;
   body: Graphics;
   label: Text;
-  /** The "QUIET" or "STALLED" tag above the label (flag `factory_activity`). */
+  /** The "QUIET" or "STALLED" tag above the label. */
   badge: Text;
   callout: Container;
   calloutText: Text;
@@ -145,7 +145,7 @@ export class FloorRenderer {
     }
   }
 
-  /** Job id → quiet or stalled tag on its crate. Empty while the server has `factory_activity` off. */
+  /** Job id → quiet or stalled tag on its crate. */
   setBadges(badges: ReadonlyMap<string, "quiet" | "stalled">): void {
     this.badges = badges;
     if (this.state && this.ready) {

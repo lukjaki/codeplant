@@ -23,7 +23,7 @@ export type WaitingItem = JobSummary & { link: string; commands: string[] };
 export type Activity = "working" | "queued" | "factory_not_running";
 /** How long the running station has been silent: quiet past quiet_minutes, stalled past stall_minutes. */
 export type ActivityLabel = "active" | "quiet" | "stalled";
-/** Set only while `factory_activity` is on (buildStatus gets a FactoryView). */
+/** Set only when buildStatus gets a FactoryView. */
 export interface ActivityFields {
   activity?: Activity;
   queued_reason?: QueuedReason | null;
@@ -210,7 +210,7 @@ export function buildStatus(
 }
 
 /**
- * The data of `status --json` with `factory_activity` on, for the given projects only.
+ * The data of `status --json`, for the given projects only.
  * The CLI and `GET /api/status` both call it, so both return the same shape.
  */
 export async function collectFactoryStatus(
@@ -266,7 +266,7 @@ export function formatStatusJson(status: ProjectStatus[]): string {
   return `${JSON.stringify(status, null, 2)}\n`;
 }
 
-/** `status --json` with `factory_activity` on: one indented `{ factory, projects }` object (D6). */
+/** `status --json`: one indented `{ factory, projects }` object (D6). */
 export function formatFactoryStatusJson(factory: FactoryStatus, projects: ProjectStatus[]): string {
   return `${JSON.stringify({ factory, projects }, null, 2)}\n`;
 }
@@ -305,7 +305,7 @@ function activityText(j: InProgressItem): string {
   return "factory not running";
 }
 
-/** `status` text with `factory_activity` on: the factory line, then the three groups with the activity per job. */
+/** `status` text: the factory line, then the three groups with the activity per job. */
 export function formatFactoryStatusText(view: FactoryView, status: ProjectStatus[], mode: "local" | "serve", now: Date): string {
   const groups = formatGroups(status, (j) => {
     if (j.label === undefined) return `    ${j.id}  ${j.station}  ${activityText(j)}`;

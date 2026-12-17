@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { activityLabel } from "../src/status.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { JobStore } from "../src/store/types.js";
@@ -91,7 +90,6 @@ describe("stall watchdog", () => {
   const at = (ms: number) => vi.setSystemTime(T0 + ms);
 
   it("AC-16 with the flag on and stall_minutes 20, 21 minutes of silence posts one stall comment and records one stalled event, and the run is not killed", async () => {
-    setFlag("factory_activity", true);
     const e = engine({ stall_minutes: 20 });
     const { tick } = await startRun(e);
     e.ctx.activity.get("app-1")!.record({ at: new Date().toISOString(), action: "editing src/verify.ts" });
@@ -121,7 +119,6 @@ describe("stall watchdog", () => {
   });
 
   it("AC-16 with the flag on, tick() runs the stall check every minute while a station run is in progress", async () => {
-    setFlag("factory_activity", true);
     const e = engine({ stall_minutes: 20 });
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(T0);
@@ -136,7 +133,6 @@ describe("stall watchdog", () => {
   });
 
   it("AC-16 with the flag on, tick() posts the stall comment within seconds of the limit, without a direct stall check", async () => {
-    setFlag("factory_activity", true);
     const e = engine({ stall_minutes: 20 });
     const { tick } = await startRun(e);
     at(21 * MIN);
@@ -150,7 +146,6 @@ describe("stall watchdog", () => {
   });
 
   it("AC-17 a second watchdog run, or new activity followed by silence again, posts no second stall comment in the same station run", async () => {
-    setFlag("factory_activity", true);
     const e = engine({ stall_minutes: 20 });
     const { tick } = await startRun(e);
     at(21 * MIN);
@@ -169,7 +164,6 @@ describe("stall watchdog", () => {
   });
 
   it("AC-18 a 60-minute run with activity every 5 minutes gets no stall comment, no stalled event and never the stalled label in status", async () => {
-    setFlag("factory_activity", true);
     const e = engine({ stall_minutes: 20 });
     const limits = e.ctx.project("app").limits;
     const { tick } = await startRun(e);
@@ -183,22 +177,6 @@ describe("stall watchdog", () => {
     }
     expect(stallComments()).toHaveLength(0);
     expect(await stalledEvents()).toHaveLength(0);
-    release();
-    await tick;
-  });
-
-  it("AC-19 with the flag off and no stall_minutes, a station silent for 30 minutes gets no stalled event and no comment", async () => {
-    const e = engine();
-    const { tick } = await startRun(e);
-    at(30 * MIN);
-    await e.checkStalls();
-    expect(await stalledEvents()).toHaveLength(0);
-    expect(stallComments()).toHaveLength(0);
-    // The wall-time rule with the default of 120 minutes still applies.
-    at(121 * MIN);
-    await e.checkStalls();
-    expect(await stalledEvents()).toHaveLength(1);
-    expect(stallComments()).toHaveLength(0);
     release();
     await tick;
   });

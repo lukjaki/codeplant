@@ -15,7 +15,7 @@ interface Props {
   onClose(): void;
   /** Open the full job panel (artifacts, events, operator actions). */
   onDetails(id: string): void;
-  /** Job id → activity; only while the server has `factory_activity` on. */
+  /** Job id → activity. */
   activity?: ReadonlyMap<string, JobActivity>;
 }
 

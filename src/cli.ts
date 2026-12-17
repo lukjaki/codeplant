@@ -8,7 +8,7 @@ import { runClean } from "./clean.js";
 import { type Config, DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, loadConfig, type Project } from "./config.js";
 import { Engine } from "./engine/engine.js";
 import { runDoctor } from "./doctor.js";
-import { applyFlags, isOn } from "./flags.js";
+import { applyFlags } from "./flags.js";
 import { runInit } from "./init.js";
 import { runSetup } from "./setup.js";
 import { formatJobsJson, selectJobs } from "./jobs.js";
@@ -16,14 +16,7 @@ import { buildLedger } from "./ledger.js";
 import { runFactory, startDashboard, startLocal } from "./local.js";
 import { driverFactory, forgeFactory, makeSandbox, openStore, secretProvider } from "./runtime.js";
 import { CodeplantServer } from "./server/server.js";
-import {
-  buildStatus,
-  collectFactoryStatus,
-  formatFactoryStatusJson,
-  formatFactoryStatusText,
-  formatStatusJson,
-  formatStatusText,
-} from "./status.js";
+import { collectFactoryStatus, formatFactoryStatusJson, formatFactoryStatusText } from "./status.js";
 import { shouldSupervise, supervise } from "./supervise.js";
 import { startUpdateCheck, wantsChecker } from "./update.js";
 
@@ -169,27 +162,15 @@ program
 program
   .command("status")
   .description("show what waits on you, what is in progress and what finished in the last 24 hours")
-  .option("--json", "print the status as a JSON array")
+  .option("--json", "print the status as a JSON object")
   .action(async (opts: { json?: boolean }) => {
     const cfg = config();
     const store = await openStore(cfg);
-    if (isOn("factory_activity")) {
-      const now = new Date();
-      const { view, projects } = await collectFactoryStatus(store, cfg.projects, now);
-      await store.close();
-      const mode = cfg.database_url ? "serve" : "local";
-      process.stdout.write(opts.json ? formatFactoryStatusJson(view.factory, projects) : formatFactoryStatusText(view, projects, mode, now));
-      return;
-    }
-    const jobs = await store.listJobs({ activeOnly: false });
-    const latestStateTs = new Map<string, string>();
-    for (const job of jobs) {
-      const last = (await store.listEvents(job.id)).filter((e) => e.type === "state").at(-1);
-      if (last) latestStateTs.set(job.id, last.ts);
-    }
+    const now = new Date();
+    const { view, projects } = await collectFactoryStatus(store, cfg.projects, now);
     await store.close();
-    const status = buildStatus(cfg.projects, jobs, latestStateTs, new Date());
-    process.stdout.write(opts.json ? formatStatusJson(status) : formatStatusText(status));
+    const mode = cfg.database_url ? "serve" : "local";
+    process.stdout.write(opts.json ? formatFactoryStatusJson(view.factory, projects) : formatFactoryStatusText(view, projects, mode, now));
   });
 
 program

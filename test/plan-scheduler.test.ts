@@ -194,7 +194,6 @@ describe("production plan scheduler", () => {
 
   it("AC-15 status and /api/jobs report A's reason as 'planned after <B's job id>'", async () => {
     setFlag("production_plan", true);
-    setFlag("factory_activity", true);
     await make(1, ready);
     await make(2, ready);
     await make(3, { state: "verifying", implement_runs: 1 });

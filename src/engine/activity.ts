@@ -14,7 +14,7 @@ export interface ActivityTrackerOptions {
 }
 
 /**
- * The live activity of one station run (flag `factory_activity`). It keeps the latest activity in
+ * The live activity of one station run. It keeps the latest activity in
  * memory on every message, and writes it at the station start, at most once every interval on new
  * messages, and once at the end. Writes run one after another, never in parallel.
  */

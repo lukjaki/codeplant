@@ -812,7 +812,7 @@ describe("factory pipeline", () => {
     await e.runUntilIdle();
     const states = [(await job("app-1")).state, (await job("app-2")).state].sort();
     expect(states).toEqual(["implementing", "in_review"]);
-    expect((await store.listJobs()).find((j) => j.state === "implementing")?.note).toBe("held: review queue full");
+    expect((await store.listJobs()).find((j) => j.state === "implementing")?.queued_reason).toBe("review_queue");
   });
 
   describe("large features: split behind a feature flag", () => {

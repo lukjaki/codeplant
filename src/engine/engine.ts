@@ -42,7 +42,7 @@ const STAGE_PRIORITY: Partial<Record<JobState, number>> = {
 const HELD_QUEUE = "held: review queue full";
 const HELD_USAGE_LIMIT = "held: usage limit";
 
-/** Readable texts for the `held` event (flag `factory_activity`); `dependency` names the job. */
+/** Readable texts for the `held` event; `dependency` names the job. */
 const REASON_TEXT: Record<Exclude<QueuedReason, "dependency" | PlanReason>, string> = {
   global_limit: "concurrency limit (max_concurrent_jobs)",
   project_limit: "project concurrency limit",
@@ -56,7 +56,7 @@ const REASON_TEXT: Record<Exclude<QueuedReason, "dependency" | PlanReason>, stri
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
- * How often tick() runs the stall check while station runs are in progress (flag `factory_activity`).
+ * How often tick() runs the stall check while station runs are in progress.
  * The check reads one job per running station, so a short interval is cheap, and the alarm comes
  * within seconds of the stall limit.
  */
@@ -78,11 +78,11 @@ export class Engine {
   private readonly running = new Map<string, number>();
   private readonly stalled = new Set<string>();
   private lastSweep: number | undefined;
-  /** Station runs in progress, for the heartbeat (flag `factory_activity`). */
+  /** Station runs in progress, for the heartbeat. */
   private readonly activity = new Map<string, HeartbeatJob>();
-  /** When the last tick of this process ended (flag `factory_activity`). */
+  /** When the last tick of this process ended. */
   lastTickAt: string | null = null;
-  /** Awaited at the end of each tick (flag `factory_activity`); the heartbeat writer sets it. */
+  /** Awaited at the end of each tick; the heartbeat writer sets it. */
   afterTick?: () => Promise<void>;
   private draining = false;
   private onDrained: (() => void) | null = null;
@@ -115,11 +115,11 @@ export class Engine {
 
     // Station runs, scheduled within caps.
     const runnable = await this.runnable();
-    const timer = isOn("factory_activity") ? this.stallTimer() : undefined;
+    const timer = this.stallTimer();
     try {
       progress += (await Promise.all(runnable.map((job) => this.runStation(job)))).filter(Boolean).length;
     } finally {
-      if (timer) clearInterval(timer);
+      clearInterval(timer);
     }
 
     for (const project of config.projects) {
@@ -132,10 +132,8 @@ export class Engine {
     await this.watchdog();
     await this.cleanup();
     await this.maybeSweep();
-    if (isOn("factory_activity")) {
-      this.lastTickAt = new Date().toISOString();
-      await this.afterTick?.();
-    }
+    this.lastTickAt = new Date().toISOString();
+    await this.afterTick?.();
     return progress;
   }
 
@@ -151,7 +149,7 @@ export class Engine {
     }
   }
 
-  /** The station runs in progress in this process (flag `factory_activity`). */
+  /** The station runs in progress in this process. */
   activeRuns(): HeartbeatJob[] {
     return [...this.activity.values()].map((r) => ({ ...r }));
   }
@@ -197,16 +195,14 @@ export class Engine {
 
   async runnable(): Promise<Job[]> {
     if (this.draining) return [];
-    const { config, store } = this.deps;
+    const { store } = this.deps;
     const all = await store.listJobs({ activeOnly: true });
     const byId = new Map((await store.listJobs()).map((j) => [j.id, j]));
-    // With `factory_activity` on, dependency-blocked jobs stay candidates so they get a reason.
-    const reasons = isOn("factory_activity");
     const nowIso = new Date().toISOString();
+    // Dependency-blocked jobs stay candidates so they get a reason.
     let candidates = all
       .filter((j) => STATIONS[j.state] && !this.running.has(j.id))
       .filter((j) => !j.retry_at || j.retry_at <= nowIso)
-      .filter((j) => reasons || plansEarly(j) || j.depends_on.every((d) => byId.get(d)?.state === "merged"))
       .sort((a, b) => priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
     const plans = isOn("production_plan") ? await this.loadPlans() : new Map<string, ProductionPlan>();
     if (plans.size) candidates = await this.applyPlans(candidates, plans);
@@ -215,8 +211,7 @@ export class Engine {
       const p = byId.get(id)?.project_id;
       if (p) perProject.set(p, (perProject.get(p) ?? 0) + 1);
     }
-    let global = this.running.size;
-    const picked: Job[] = [];
+    const global = this.running.size;
     // Usage-limit holds, by driver name, from the stored jobs: they pause every run with that driver.
     const now = new Date().toISOString();
     const holds = new Map<string, string>();
@@ -235,51 +230,7 @@ export class Engine {
     }
     // Overlap holds (flag `overlap_hold`): jobs past their first Implement run, with their planned files.
     const overlap = isOn("overlap_hold") ? this.overlapHolders(all) : null;
-    if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds, plans, overlap);
-    for (let job of candidates) {
-      if (global >= config.max_concurrent_jobs) break;
-      const project = this.ctx.project(job);
-      const n = perProject.get(project.id) ?? 0;
-      if (n >= project.limits.max_concurrent) continue;
-      if (!(await this.withinBudget(project, job))) continue;
-      if (holds.size) {
-        const driver = this.driverName(job);
-        const until = driver ? holds.get(driver) : undefined;
-        if (until) {
-          const note = usageLimitNote(until);
-          if (job.note !== note) {
-            await store.updateJob(job.id, { note, ...(isOn("factory_activity") ? { queued_reason: "usage_limit" as const } : {}) });
-          }
-          continue;
-        }
-      }
-      if (job.note?.startsWith(HELD_USAGE_LIMIT) || job.usage_limit_until) {
-        const clear = job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null, ...(isOn("factory_activity") ? { queued_reason: null } : {}) } : {};
-        job = await store.updateJob(job.id, { usage_limit_until: null, ...clear });
-      }
-      if (overlap) {
-        const free = await this.overlapCheck(job, overlap, false);
-        if (!free) continue;
-        job = free;
-      }
-      if (job.state === "implementing" && job.implement_runs === 0) {
-        const busy = inFlight.get(project.id) ?? 0;
-        if (busy >= project.limits.review_queue_cap) {
-          if (job.note !== HELD_QUEUE) {
-            await store.updateJob(job.id, { note: HELD_QUEUE });
-            await this.ctx.event(job, "held", { reason: "review queue full", in_flight: busy });
-          }
-          continue;
-        }
-        inFlight.set(project.id, busy + 1);
-        if (job.note === HELD_QUEUE) await store.updateJob(job.id, { note: null });
-      }
-      if (plans.size) await this.setPlanHold(job, null);
-      picked.push(job);
-      perProject.set(project.id, n + 1);
-      global++;
-    }
-    return picked;
+    return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds, plans, overlap);
   }
 
   /** The name of the driver for the job's next station run, or null when it runs no agent. */
@@ -364,7 +315,7 @@ export class Engine {
   }
 
   /**
-   * The scheduler pass with `factory_activity` on (D4). Each skipped candidate gets the first
+   * The scheduler pass (D4). Each skipped candidate gets the first
    * reason that blocks it, in this order: dependency, global_limit, project_limit, budget,
    * usage_limit, review_queue. After the global limit is hit, no more jobs start, but every remaining
    * candidate still gets a reason. Only a usage-limit hold writes `note`, which names the reset time.
@@ -422,7 +373,7 @@ export class Engine {
         job = await store.updateJob(job.id, { usage_limit_until: null, ...(job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null } : {}) });
       }
       if (overlap) {
-        const free = await this.overlapCheck(job, overlap, true);
+        const free = await this.overlapCheck(job, overlap);
         if (!free) continue;
         job = free;
       }
@@ -457,10 +408,10 @@ export class Engine {
   /**
    * The overlap check (flag `overlap_hold`) for a job before its first Implement run. Returns null
    * when a started job of the same project plans to change the same files: the job gets the note
-   * "waits for <id>: both change <file>" and, with `reasons`, the queued reason file_overlap.
+   * "waits for <id>: both change <file>" and the queued reason file_overlap.
    * Otherwise returns the job, with an old overlap note cleared.
    */
-  private async overlapCheck(job: Job, holders: readonly Holder[], reasons: boolean): Promise<Job | null> {
+  private async overlapCheck(job: Job, holders: readonly Holder[]): Promise<Job | null> {
     if (job.state !== "implementing" || job.implement_runs !== 0) return job;
     const { store } = this.deps;
     const files = plannedFiles(this.ctx, job);
@@ -468,7 +419,7 @@ export class Engine {
     if (hit) {
       const text = overlapNote(hit.holder.id, hit.files[0]!);
       if (job.note !== text) job = await store.updateJob(job.id, { note: text });
-      if (reasons) await this.setQueuedReason(job, "file_overlap", { text, holder: hit.holder.id, files: hit.files });
+      await this.setQueuedReason(job, "file_overlap", { text, holder: hit.holder.id, files: hit.files });
       return null;
     }
     if (isOverlapNote(job.note)) return await store.updateJob(job.id, { note: null });
@@ -500,22 +451,10 @@ export class Engine {
     return spent < budget ? null : { spent, budget };
   }
 
-  /** Budget-aware admission: past the monthly budget, no new work starts; started work finishes. */
-  private async withinBudget(project: Project, job: Job): Promise<boolean> {
-    const over = await this.budgetReached(project, job);
-    if (!over) return true;
-    const { spent, budget } = over;
-    if (job.note !== "held: monthly budget reached") {
-      await this.deps.store.updateJob(job.id, { note: "held: monthly budget reached" });
-      await this.ctx.event(job, "held", { reason: "monthly budget reached", spent, budget });
-    }
-    return false;
-  }
-
   private async runStation(job: Job): Promise<boolean> {
     const station = STATIONS[job.state]!;
     this.running.set(job.id, Date.now());
-    if (isOn("factory_activity")) this.activity.set(job.id, { job_id: job.id, station: job.state, started_at: new Date().toISOString() });
+    this.activity.set(job.id, { job_id: job.id, station: job.state, started_at: new Date().toISOString() });
     try {
       const moved = await this.guard(job, () => station(this.ctx, job));
       const after = await this.ctx.reload(job);
@@ -595,7 +534,7 @@ export class Engine {
   }
 
   /**
-   * With `factory_activity` on, tick() awaits its station runs, so it runs the stall check every
+   * tick() awaits its station runs, so it runs the stall check every
    * second while they are in progress. The timer does not keep the process alive.
    */
   private stallTimer(): ReturnType<typeof setInterval> {
@@ -623,25 +562,14 @@ export class Engine {
   }
 
   /**
-   * Flag station runs past the project's stall limit, at most once per station run. With
-   * `factory_activity` off, the limit measures wall time. With it on, it measures silence, and
-   * codeplant also posts one comment on the ticket. It never stops the run.
+   * Flag station runs past the project's stall limit, at most once per station run. The
+   * limit measures silence, and codeplant also posts one comment on the ticket. It never stops the run.
    */
   async checkStalls(): Promise<void> {
-    if (isOn("factory_activity")) return this.checkSilence();
-    const now = Date.now();
-    for (const [id, started] of this.running) {
-      const job = await this.deps.store.getJob(id);
-      if (!job || this.stalled.has(id)) continue;
-      if (now - started > this.ctx.project(job).limits.stall_minutes * 60_000) {
-        this.stalled.add(id);
-        await this.ctx.event(job, "stalled", { state: job.state, minutes: Math.round((now - started) / 60_000) });
-        this.log(`[${id}] stalled in ${job.state}`);
-      }
-    }
+    return this.checkSilence();
   }
 
-  /** The flag-on stall rule: silence since the latest of the run start and the last activity. */
+  /** The stall rule: silence since the latest of the run start and the last activity. */
   private async checkSilence(): Promise<void> {
     const now = Date.now();
     for (const [id, started] of [...this.running]) {

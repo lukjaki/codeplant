@@ -109,7 +109,7 @@ export interface Job {
   auto_replanned?: boolean;
   /** The forge ticket a split part owns (its sub-issue); null or absent: it uses `ticket_number`. */
   sub_issue?: number | null;
-  /** The latest agent activity of the running station (flag `factory_activity`); null before the first run. */
+  /** The latest agent activity of the running station; null before the first run. */
   activity?: JobActivity | null;
   /** Readable text for the plan reasons window, pin and plan_order (flag `production_plan`). */
   queued_text?: string | null;
@@ -272,9 +272,9 @@ export interface JobStore {
   upsertAttribution(a: Attribution): Promise<void>;
   listAttributions(projectId: string): Promise<Attribution[]>;
 
-  /** Insert the heartbeat, or replace the one with the same (host, pid). No-op while `factory_activity` is off. */
+  /** Insert the heartbeat, or replace the one with the same (host, pid). */
   writeHeartbeat(hb: Heartbeat): Promise<void>;
-  /** Every heartbeat, ordered by host and pid. Empty while `factory_activity` is off. */
+  /** Every heartbeat, ordered by host and pid. */
   listHeartbeats(): Promise<Heartbeat[]>;
 
   /** The project's production plan, or an empty plan (flag `production_plan`). */
@@ -289,8 +289,9 @@ export interface JobStore {
 export function newJob(projectId: string, ticketNumber: number, now: string, init: JobPatch & { id?: string } = {}): Job {
   const { id, ...rest } = init;
   const activity = {
-    ...(isOn("factory_activity") ? { queued_reason: null, activity: null } : {}),
-    ...(isOn("production_plan") ? { queued_reason: null, queued_text: null } : {}),
+    queued_reason: null,
+    activity: null,
+    ...(isOn("production_plan") ? { queued_text: null } : {}),
   };
   const subIssue = isOn("sub_issues") ? { sub_issue: null, plan_triggers: [], plan_approved: false } : {};
   const priority = isOn("ticket_priority") ? { priority: "p2" as Priority, runnable_since: now } : {};

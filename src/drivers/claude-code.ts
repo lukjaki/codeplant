@@ -1,6 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { isOn } from "../flags.js";
 import { HostRunner } from "../sandbox/host.js";
 import { activityOnLine, describeClaudeLine } from "./activity.js";
 import { stationPrompt, type AgentDriver, type AgentRunRequest, type AgentRunResult } from "./types.js";
@@ -28,16 +27,13 @@ export class ClaudeCodeDriver implements AgentDriver {
     const args = [
       "-p",
       stationPrompt(req.station),
+      // stream-json prints one message per line, so codeplant sees the agent work as it happens.
       "--output-format",
-      "json",
+      "stream-json",
       "--permission-mode",
       req.readOnly ? "default" : "acceptEdits",
+      "--verbose",
     ];
-    if (isOn("factory_activity")) {
-      // stream-json prints one message per line, so codeplant sees the agent work as it happens.
-      args[3] = "stream-json";
-      args.push("--verbose");
-    }
     const model = req.model ?? this.opts.model;
     if (model) args.push("--model", model);
     if (req.budgetUsd) args.push("--max-budget-usd", String(req.budgetUsd));
@@ -47,8 +43,7 @@ export class ClaudeCodeDriver implements AgentDriver {
 
   async run(req: AgentRunRequest): Promise<AgentRunResult> {
     const runner = req.runner ?? new HostRunner();
-    const stream = isOn("factory_activity");
-    const onActivity = stream ? req.onActivity : undefined;
+    const onActivity = req.onActivity;
     const now = this.opts.now ?? (() => new Date());
     const r = await runner.run(this.opts.command ?? "claude", this.buildArgs(req), {
       cwd: req.workspace,
@@ -61,7 +56,7 @@ export class ClaudeCodeDriver implements AgentDriver {
     let costUsd: number | undefined;
     let error: string | undefined;
     try {
-      const parsed = (stream ? lastResultMessage(r.stdout) : JSON.parse(r.stdout)) as { total_cost_usd?: number; is_error?: boolean; result?: string; num_turns?: number };
+      const parsed = lastResultMessage(r.stdout) as { total_cost_usd?: number; is_error?: boolean; result?: string; num_turns?: number };
       if (typeof parsed.total_cost_usd === "number") costUsd = parsed.total_cost_usd;
       if (parsed.is_error && typeof parsed.result === "string") error = parsed.result;
     } catch {

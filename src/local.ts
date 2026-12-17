@@ -109,7 +109,7 @@ export interface RunFactoryOptions {
 
 /**
  * `codeplant run`: tick until idle, sleep for the poll interval, repeat. The loop writes this
- * process's heartbeat (flag `factory_activity`); `--once` does not. The caller closes the store.
+ * process's heartbeat; `--once` does not. The caller closes the store.
  */
 export async function runFactory(opts: RunFactoryOptions): Promise<void> {
   const { config, engine } = opts;

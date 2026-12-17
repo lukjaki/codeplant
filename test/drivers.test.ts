@@ -64,7 +64,7 @@ describe("drivers: host runner", () => {
 describe("drivers: claude-code", () => {
   it("runs through the injected runner with env and the request model", async () => {
     const ws = workspace();
-    const runner = new FakeRunner(JSON.stringify({ total_cost_usd: 0.42 }));
+    const runner = new FakeRunner(JSON.stringify({ type: "result", total_cost_usd: 0.42 }));
     const driver = new ClaudeCodeDriver({ command: "my-claude", model: "default-model" });
     const res = await driver.run({
       station: "plan",
@@ -91,7 +91,7 @@ describe("drivers: claude-code", () => {
 describe("drivers: claude-code errors", () => {
   it("reports the agent's own message when it could not work", async () => {
     const ws = workspace();
-    const stdout = JSON.stringify({ is_error: true, total_cost_usd: 0, result: "Failed to authenticate: run claude auth login" });
+    const stdout = JSON.stringify({ type: "result", is_error: true, total_cost_usd: 0, result: "Failed to authenticate: run claude auth login" });
     const res = await new ClaudeCodeDriver().run({ station: "grill", workspace: ws, readOnly: true, timeoutMs: 1000, logPath: join(ws, "l.log"), runner: new FakeRunner(stdout) });
     expect(res.error).toBe("Failed to authenticate: run claude auth login");
     const ok = await new ClaudeCodeDriver().run({ station: "grill", workspace: ws, readOnly: true, timeoutMs: 1000, logPath: join(ws, "l.log"), runner: new FakeRunner("{}") });
@@ -104,7 +104,7 @@ describe("drivers: usage limit", () => {
   const at = (iso: string) => new Date(iso);
   const run = async (result: string, now: string) => {
     const ws = workspace();
-    const stdout = JSON.stringify({ is_error: true, total_cost_usd: 0, result });
+    const stdout = JSON.stringify({ type: "result", is_error: true, total_cost_usd: 0, result });
     return new ClaudeCodeDriver({ now: () => at(now) }).run({ station: "grill", workspace: ws, readOnly: true, timeoutMs: 1000, logPath: join(ws, "l.log"), runner: new FakeRunner(stdout) });
   };
 

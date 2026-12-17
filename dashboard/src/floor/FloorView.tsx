@@ -13,7 +13,7 @@ interface Props {
   sourceKey: string;
   /** HUD drawn over the canvas; gets a function that resets pan and zoom. */
   overlay?(fit: () => void): ReactNode;
-  /** Job id → quiet or stalled crate tag; only while the server has `factory_activity` on. */
+  /** Job id → quiet or stalled crate tag. */
   badges?: ReadonlyMap<string, "quiet" | "stalled">;
 }
 
