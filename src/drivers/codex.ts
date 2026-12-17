@@ -1,6 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isOn } from "../flags.js";
 import { HostRunner } from "../sandbox/host.js";
+import { activityOnLine, describeCodexLine } from "./activity.js";
 import { stationPrompt, type AgentDriver, type AgentRunRequest, type AgentRunResult } from "./types.js";
 
 export interface CodexOptions {
@@ -88,10 +90,12 @@ export class CodexDriver implements AgentDriver {
 
   async run(req: AgentRunRequest): Promise<AgentRunResult> {
     const runner = req.runner ?? new HostRunner();
+    const onActivity = isOn("factory_activity") ? req.onActivity : undefined;
     const r = await runner.run(this.opts.command ?? "codex", this.buildArgs(req), {
       cwd: req.workspace,
       timeoutMs: req.timeoutMs,
       env: req.env,
+      ...(onActivity ? { onLine: activityOnLine(onActivity, describeCodexLine) } : {}),
     });
     const { usage, costUsd } = parseEvents(r.stdout);
     mkdirSync(dirname(req.logPath), { recursive: true });

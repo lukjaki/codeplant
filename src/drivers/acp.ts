@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isOn } from "../flags.js";
+import { activityOnLine, describeAcpUpdate } from "./activity.js";
 import { stationPrompt, type AgentDriver, type AgentRunRequest, type AgentRunResult } from "./types.js";
 
 export interface AcpOptions {
@@ -77,6 +79,8 @@ class AcpSession {
   private readonly workspace: string;
   private readonly outDir: string;
   private exited: Promise<number | null> | undefined;
+  /** Reports each stdout line as agent activity (flag `factory_activity`). */
+  private readonly reportLine: ((line: string) => void) | undefined;
 
   constructor(
     private readonly opts: AcpOptions,
@@ -84,6 +88,8 @@ class AcpSession {
   ) {
     this.workspace = realpathOrSelf(resolve(req.workspace));
     this.outDir = join(this.workspace, ".codeplant", "out");
+    const onActivity = isOn("factory_activity") ? req.onActivity : undefined;
+    this.reportLine = onActivity ? activityOnLine(onActivity, describeAcpUpdate) : undefined;
   }
 
   async run(): Promise<AgentRunResult> {
@@ -215,6 +221,7 @@ class AcpSession {
 
   private onLine(line: string): void {
     this.log(`< ${line}`);
+    this.reportLine?.(line);
     let msg: RpcMessage;
     try {
       msg = JSON.parse(line) as RpcMessage;
