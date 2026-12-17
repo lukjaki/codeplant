@@ -187,6 +187,11 @@ export interface PlanBar {
   end_low: string;
   end_high: string;
   moved: boolean;
+  /** plan, implement, verify, review or human (waiting for a human). */
+  stage?: "plan" | "implement" | "verify" | "review" | "human";
+  ticket_number?: number | null;
+  /** The job a split part was split from. */
+  parent_job_id?: string | null;
   /** The split parts this job depends on. */
   depends_on?: string[];
 }

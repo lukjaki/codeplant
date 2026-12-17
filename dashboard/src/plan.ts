@@ -102,18 +102,43 @@ function dependencyOrder(parts: ChartBar[], deps: Map<string, string[]>): ChartB
   return out;
 }
 
+/** The job a bar belongs to: the bar's own fields first, then the jobs list. */
+interface BarJob {
+  ticket: number | null;
+  parent: string | null;
+}
+
 /** The chart: one row per ticket with split parts as sub-rows, the windows and the concurrency band. */
 export function chartModel(layout: PlanLayout, jobs: readonly PlanJob[]): ChartModel {
   const byId = new Map(jobs.map((j) => [j.id, j]));
+  const barIds = new Set(layout.bars.map((b) => b.job_id));
+  const info = (id: string): BarJob => {
+    const bar = layout.bars.find((b) => b.job_id === id);
+    const job = byId.get(id);
+    let parent = bar?.parent_job_id ?? job?.parent_job_id ?? null;
+    // A split part is named after its parent: <parent id>-<letter>.
+    const named = /^(.+)-[a-z]$/.exec(id)?.[1];
+    if (!parent && !job && named && (byId.has(named) || barIds.has(named))) parent = named;
+    return { ticket: bar?.ticket_number ?? job?.ticket_number ?? null, parent };
+  };
+  /** The ticket of the job at the root of the split, so every part shares its parent's row. */
+  const rootTicket = (id: string): number => {
+    let cur = id;
+    const seen = new Set<string>();
+    for (let p = info(cur).parent; p && !seen.has(p); p = info(cur).parent) {
+      seen.add(cur);
+      cur = p;
+    }
+    return info(cur).ticket ?? info(id).ticket ?? 0;
+  };
   const now = Date.parse(layout.now);
   const rows = new Map<number, ChartRow>();
   for (const b of layout.bars) {
-    const job = byId.get(b.job_id);
-    const ticket = job?.ticket_number ?? 0;
+    const ticket = rootTicket(b.job_id);
     const bar: ChartBar = {
       job_id: b.job_id,
       label: b.job_id,
-      stage: stageOf(b.state),
+      stage: b.stage ?? stageOf(b.state),
       start: Date.parse(b.start),
       end_low: Date.parse(b.end_low),
       end_high: Date.parse(b.end_high),
@@ -121,7 +146,7 @@ export function chartModel(layout: PlanLayout, jobs: readonly PlanJob[]): ChartM
       moved: b.moved,
     };
     const row = rows.get(ticket) ?? { ticket, label: `#${ticket}`, bar: null, parts: [] };
-    if (job?.parent_job_id) row.parts.push(bar);
+    if (info(b.job_id).parent) row.parts.push(bar);
     else row.bar = bar;
     rows.set(ticket, row);
   }

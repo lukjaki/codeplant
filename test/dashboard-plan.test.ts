@@ -49,6 +49,20 @@ describe("dashboard plan chart (flag production_plan)", () => {
     expect(m.rows[1]!.parts[1]!.moved).toBe(true);
   });
 
+  it("AC-28 split parts stay sub-rows of the parent ticket when they have their own ticket number or are missing from the jobs", () => {
+    setFlag("production_plan", true);
+    const own = [job("app-1", 1, "implementing"), job("app-2", 2, "awaiting_release"), job("app-2-c", 12, "awaiting_plan_approval", "app-2", ["app-2-b"]), job("app-2-b", 11, "verifying", "app-2")];
+    const m = chartModel(layout, own);
+    expect(m.rows.map((r) => r.label)).toEqual(["#1", "#2"]);
+    expect(m.rows[1]!.parts.map((p) => p.job_id)).toEqual(["app-2-b", "app-2-c"]);
+    // the bars carry their ticket and parent, so the jobs list is optional
+    const carried: PlanLayout = {
+      ...layout,
+      bars: layout.bars.map((b) => ({ ...b, ticket_number: b.job_id === "app-1" ? 1 : 2, parent_job_id: b.job_id === "app-1" ? null : "app-2" })),
+    };
+    expect(chartModel(carried, []).rows.map((r) => [r.label, r.parts.length])).toEqual([["#1", 0], ["#2", 2]]);
+  });
+
   it("AC-28 bars are coloured by stage: plan, implement, verify, review, waiting for a human", () => {
     setFlag("production_plan", true);
     expect(STAGES).toEqual(["plan", "implement", "verify", "review", "human"]);

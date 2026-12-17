@@ -471,8 +471,11 @@ export class CodeplantServer {
       }
       const inUse = (list: readonly Job[]) => list.filter((j) => !WAITING_STATES.includes(j.state) && !TERMINAL_STATES.includes(j.state)).length;
       return this.json(res, 200, {
-        // The summaries of /api/jobs have no depends_on; the chart needs it to order split parts.
-        bars: layout.bars.map((b) => ({ ...b, depends_on: jobs.find((j) => j.id === b.job_id)?.depends_on ?? [] })),
+        // The chart groups split parts under their ticket and orders them by depends_on (not in /api/jobs).
+        bars: layout.bars.map((b) => {
+          const job = jobs.find((j) => j.id === b.job_id);
+          return { ...b, ticket_number: job?.ticket_number ?? null, parent_job_id: job?.parent_job_id ?? null, depends_on: job?.depends_on ?? [] };
+        }),
         windows: layout.windows,
         window_state: windowState(plan, project.timezone, now),
         timezone: project.timezone ?? null,
