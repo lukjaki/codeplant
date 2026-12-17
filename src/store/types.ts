@@ -135,7 +135,7 @@ export interface JobActivity {
 }
 
 /** Reasons the scheduler holds a runnable job, in the order it checks them. */
-export type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue" | "usage_limit" | PlanReason;
+export type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue" | "usage_limit" | "file_overlap" | PlanReason;
 
 /** Reasons the production plan holds a job (flag `production_plan`); the text is in `queued_text`. */
 export type PlanReason = "window" | "pin" | "plan_order";

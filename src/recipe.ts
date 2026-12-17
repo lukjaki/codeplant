@@ -52,6 +52,8 @@ export const RecipeSchema = z.object({
     .strict()
     .optional(),
   timeouts: z.object({ command_seconds: z.number().positive().default(900) }).default({}),
+  /** Scheduler settings (flag `overlap_hold`). `shared_files`: glob patterns, as in protected_paths, that many jobs may change at once. */
+  scheduling: z.object({ shared_files: z.array(z.string()).default([]) }).strict().default({}),
 });
 export type Recipe = z.infer<typeof RecipeSchema>;
 

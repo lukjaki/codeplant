@@ -95,6 +95,8 @@ export const ProjectSchema = z.object({
       stall_minutes: z.number().positive().optional(),
       /** Minutes of silence before `status` shows a job as quiet (flag `factory_activity`). */
       quiet_minutes: z.number().positive().optional(),
+      /** The longest time a job waits for an overlapping job before it starts anyway (flag `overlap_hold`). */
+      max_overlap_wait_minutes: z.number().positive().default(120),
       attribution_window_days: z.number().int().positive().default(90),
       /**
        * Minutes a job waits as runnable before it moves up one priority (flag `ticket_priority`).
