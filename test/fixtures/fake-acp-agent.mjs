@@ -44,6 +44,7 @@ async function prompt(id, params) {
   const forbidden = await call("fs/write_text_file", { sessionId, path: join(cwd, "src/evil.ts"), content: "evil" });
   const escape = await call("fs/read_text_file", { sessionId, path: "/etc/hosts" });
   const unknown = await call("terminal/create", { sessionId, command: "ls" });
+  send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: "t3", title: "Write plan.md", kind: "edit", status: "completed" } } });
   await call("fs/write_text_file", {
     sessionId,
     path: join(cwd, ".codeplant/out/fake-agent.json"),
