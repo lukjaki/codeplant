@@ -119,7 +119,6 @@ describe("GitLabForge", () => {
   });
 
   it("AC-20 GitLab createTicket creates a normal issue and links it to the parent as a related issue without editing the parent", async () => {
-    setFlag("sub_issues", true);
     const { forge, calls } = gitlab({
       [`POST ${GL}/issues`]: {
         status: 201,
@@ -161,14 +160,6 @@ describe("GitLabForge", () => {
 
     expect(calls).toHaveLength(3);
     expect(calls.filter((c) => c.url.pathname === `${GL}/issues/38` && c.method !== "GET")).toHaveLength(0);
-  });
-
-  it("createTicket, linkSubIssue and closeTicketNotPlanned refuse to run while sub_issues is off (GitLab)", async () => {
-    const { forge, calls } = gitlab({});
-    await expect(forge.createTicket({ title: "t", body: "b", labels: [] })).rejects.toThrow(/sub_issues/);
-    await expect(forge.linkSubIssue(38, 41)).rejects.toThrow(/sub_issues/);
-    await expect(forge.closeTicketNotPlanned(41)).rejects.toThrow(/sub_issues/);
-    expect(calls).toHaveLength(0);
   });
 
   it("builds refs, sends PRIVATE-TOKEN and URL-encodes the project path", async () => {
@@ -470,7 +461,6 @@ describe("GitHubForge", () => {
   });
 
   it("AC-19 GitHub createTicket, linkSubIssue and closeTicketNotPlanned call the issues and sub-issues APIs", async () => {
-    setFlag("sub_issues", true);
     const { forge, calls } = github({
       [`POST ${GH}/issues`]: {
         status: 201,
@@ -513,14 +503,6 @@ describe("GitHubForge", () => {
     expect(calls[3]!.url.pathname).toBe(`${GH}/issues/41`);
     expect(calls[3]!.body).toEqual({ state: "closed", state_reason: "not_planned" });
     expect(calls).toHaveLength(4);
-  });
-
-  it("createTicket, linkSubIssue and closeTicketNotPlanned refuse to run while sub_issues is off (GitHub)", async () => {
-    const { forge, calls } = github({});
-    await expect(forge.createTicket({ title: "t", body: "b", labels: [] })).rejects.toThrow(/sub_issues/);
-    await expect(forge.linkSubIssue(38, 41)).rejects.toThrow(/sub_issues/);
-    await expect(forge.closeTicketNotPlanned(41)).rejects.toThrow(/sub_issues/);
-    expect(calls).toHaveLength(0);
   });
 
   it("exposes kind and ticket labels", async () => {

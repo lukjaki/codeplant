@@ -117,9 +117,9 @@ export interface Job {
   priority?: Priority;
   /** When the job last became runnable; the clock for priority aging (flag `ticket_priority`). */
   runnable_since?: string | null;
-  /** The plan triggers of the job's last valid plan (`sub_issues` on); shown on a split's parent gate. */
+  /** The plan triggers of the job's last valid plan; shown on a split's parent gate. */
   plan_triggers?: string[];
-  /** A split part whose plan an approver approved (`sub_issues` on); it may wait for its dependencies. */
+  /** A split part whose plan an approver approved; it may wait for its dependencies. */
   plan_approved?: boolean;
   created_at: string;
   updated_at: string;
@@ -303,7 +303,7 @@ export function newJob(projectId: string, ticketNumber: number, now: string, ini
     ...(isOn("factory_activity") ? { queued_reason: null, activity: null } : {}),
     ...(isOn("production_plan") ? { queued_reason: null, queued_text: null } : {}),
   };
-  const subIssue = isOn("sub_issues") ? { sub_issue: null, plan_triggers: [], plan_approved: false } : {};
+  const subIssue = { sub_issue: null, plan_triggers: [], plan_approved: false };
   const priority = isOn("ticket_priority") ? { priority: "p2" as Priority, runnable_since: now } : {};
   return {
     id: id ?? `${projectId}-${ticketNumber}`,

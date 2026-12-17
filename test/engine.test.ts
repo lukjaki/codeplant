@@ -1,10 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { loadSkill } from "../src/brief.js";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { JobStore } from "../src/store/types.js";
 import { git } from "../src/util/exec.js";
@@ -910,54 +909,6 @@ size: { files: 3, est_lines: 10 }
 
     const crFor = (head: string) => forge.changeRequests.find((c) => c.head === head)!;
 
-    it("ships each part behind the flag, then removes the flag on /release", async () => {
-      await useFlagRecipe();
-      forge.addTicket(1, "Add multiply and square", "Two helpers.", "alice");
-      const e = engine(featureScript());
-      await e.runUntilIdle();
-      forge.comment(1, "alice", "/approve-spec");
-      await e.runUntilIdle();
-      // Over budget as a whole (20 files) but each group is within it, so no plan approval is needed.
-      expect((await job("app-1")).state).toBe("done");
-      expect((await job("app-1")).feature_flag).toBe("square");
-      expect(forge.commentsOn(1).some((c) => c.body.includes("merges behind the feature flag `square`"))).toBe(true);
-      expect((await job("app-1-a")).state).toBe("in_review");
-      expect((await job("app-1-b")).state).toBe("planning");
-      expect(crFor("codeplant/1-a").body).toContain("Behind the feature flag `square`");
-
-      forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
-      await e.runUntilIdle();
-      expect((await job("app-1-b")).state).toBe("in_review");
-      expect(briefs.square).toContain("behind the feature flag `square`");
-      expect(briefs.square).toContain(".codeplant/in/feature-flags.md");
-      const report = JSON.parse(readFileSync(join(root, "data", "jobs", "app-1-b", "verify-report.json"), "utf8"));
-      expect(report.checks.find((c: { id: string }) => c.id === "flag.default-off")).toMatchObject({ result: "pass" });
-
-      forge.crComment(crFor("codeplant/1-b").number, "alice", "/merge");
-      await e.runUntilIdle();
-      expect((await job("app-1-b")).state).toBe("merged");
-      // Every part merged, but the flag is still there: the ticket waits for /release.
-      expect((await job("app-1-flag")).state).toBe("awaiting_release");
-      expect(forge.closedTickets).toEqual([]);
-      expect(forge.tickets.get(1)!.labels).toContain("codeplant:awaiting-approval");
-      expect(forge.commentsOn(1).at(-1)?.body).toContain("ready to release");
-
-      forge.comment(1, "alice", "/release");
-      await e.runUntilIdle();
-      expect((await job("app-1-flag")).state).toBe("in_review");
-      expect(briefs.removal).toContain("remove the flag");
-      const removal = crFor("codeplant/1-flag");
-      expect(removal.title).toContain("[remove flag square]");
-      expect(removal.body).toContain("Removes the released feature flag `square`");
-      expect(removal.body).toContain("n/a (flag removal)");
-
-      forge.crComment(removal.number, "alice", "/merge");
-      await e.runUntilIdle();
-      expect((await job("app-1-flag")).state).toBe("merged");
-      expect(forge.closedTickets).toEqual([1]);
-      expect(forge.commentsOn(1).at(-1)?.body).toContain("`square` is removed");
-    });
-
     describe("sub-issues for split parts", () => {
       const threeAcs = twoAcs + ac("AC-3", "cube returns the cube");
       const threePlan = `---
@@ -1014,7 +965,6 @@ size: { files: 2, est_lines: 8 }
       }
 
       it("AC-1 a plan that splits into three groups creates three linked sub-issues with the trigger label and the part criteria", async () => {
-        setFlag("sub_issues", true);
         const base = featureHandlers(threePlan);
         const e = await startSplit(
           standardScript({
@@ -1048,7 +998,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-6 a part job with a sub-issue posts its plan on the sub-issue and not on the parent ticket", async () => {
-        setFlag("sub_issues", true);
         await startSplit(featureScript());
         expect((await job("app-1-a")).sub_issue).toBe(2);
         expect(forge.commentsOn(2).some((c) => c.body.includes("### codeplant · plan"))).toBe(true);
@@ -1056,7 +1005,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-7 a part job with a sub-issue carries its status label on the sub-issue and the parent labels do not change", async () => {
-        setFlag("sub_issues", true);
         const script = featureHandlers();
         let parentLabels: string[] | null = null;
         const e = await startSplit(
@@ -1080,7 +1028,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-8 /retry on the first sub-issue moves only the first escalated part job out of escalated", async () => {
-        setFlag("sub_issues", true);
         const script = featureHandlers(parallelPlan);
         let fixed = false;
         const e = await startSplit(
@@ -1104,7 +1051,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-16 intake does not start a job for a sub-issue that a part job owns", async () => {
-        setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
         expect((await job("app-1-b")).sub_issue).toBe(3);
         forge.relabel(3, "alice");
@@ -1117,7 +1063,9 @@ size: { files: 2, est_lines: 8 }
       it("AC-18 part jobs with no sub-issue keep the parent ticket for commands, labels and closing", async () => {
         const script = featureHandlers();
         let badSquare = true;
-        const e = await startSplit(
+        await useFlagRecipe();
+        forge.addTicket(1, "Add multiply and square", "Two helpers.", "alice");
+        const e = engine(
           standardScript({
             ...script,
             plan: (ctx) => {
@@ -1126,10 +1074,31 @@ size: { files: 2, est_lines: 8 }
             },
           }),
         );
-        // Split the old way, with the flag off: no sub-issues.
+        await e.runUntilIdle();
+        // Seed a split made the old way: the parent is done, and its parts are stored with no sub-issue.
+        const parent = await job("app-1");
+        writeFileSync(join(root, "data", "jobs", "app-1", "plan.md"), splitPlan());
+        await store.updateJob("app-1", { state: "done", approved_spec_hash: parent.spec_hash, feature_flag: "square" });
+        for (const [letter, acIds, deps] of [["a", ["AC-1"], []], ["b", ["AC-2"], ["app-1-a"]]] as const) {
+          await store.createJob("app", 1, {
+            id: `app-1-${letter}`,
+            state: "planning",
+            work_type: "feature",
+            parent_job_id: "app-1",
+            ac_ids: [...acIds],
+            feature_flag: "square",
+            depends_on: [...deps],
+            spec_hash: parent.spec_hash,
+            approved_spec_hash: parent.spec_hash,
+            last_comment_id: parent.last_comment_id,
+            branch: `codeplant/1-${letter}`,
+            sub_issue: undefined,
+          });
+        }
+        await e.runUntilIdle();
+        expect((await job("app-1-a")).state).toBe("in_review");
         expect(forge.subIssueLinks).toEqual([]);
         expect((await job("app-1-a")).sub_issue).toBeUndefined();
-        setFlag("sub_issues", true);
 
         forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
         await e.runUntilIdle();
@@ -1167,7 +1136,6 @@ size: { files: 2, est_lines: 8 }
       };
 
       it("AC-2 every part of a split with a dependent group plans at once and no part implements before /approve-plan on the parent", async () => {
-        setFlag("sub_issues", true);
         const script = featureHandlers();
         const implemented: string[] = [];
         const e = await startSplit(
@@ -1190,7 +1158,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-3 a split feature with no triggers gets one parent gate comment with size, files, order and sub-issue link for each part", async () => {
-        setFlag("sub_issues", true);
         await startSplit(featureScript());
         expect((await job("app-1")).state).toBe("awaiting_plan_approval");
         expect(summaries()).toHaveLength(1);
@@ -1204,7 +1171,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-4 a parent plan that trips a trigger splits at once and the parent gate lists that trigger", async () => {
-        setFlag("sub_issues", true);
         await startSplit(featureScript(splitPlan(30)));
         expect(forge.subIssueLinks).toHaveLength(2);
         expect(forge.commentsOn(1).some((c) => c.body.includes("This plan needs a human check"))).toBe(false);
@@ -1215,7 +1181,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-5 /approve-plan on the parent starts the independent part and starts the dependent part only after the first part merges", async () => {
-        setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
         await approveParent(e);
         expect((await job("app-1")).state).toBe("done");
@@ -1229,7 +1194,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-9 /replan on a sub-issue at the parent gate posts a new parent summary as the gate and an earlier /approve-plan does not approve the set", async () => {
-        setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
         const firstGate = (await job("app-1")).gate_comment_id!;
         forge.comment(3, "alice", "/replan keep square small");
@@ -1246,7 +1210,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-10 after set approval a /replan on an escalated part stops at a gate on its sub-issue and /approve-plan there starts only that part", async () => {
-        setFlag("sub_issues", true);
         const script = featureHandlers(parallelPlan);
         let badSquare = true;
         let squareRuns = 0;
@@ -1282,7 +1245,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-11 a part that escalates in up-front planning escalates on its sub-issue, the parent gets a notice naming it, and no parent gate is posted", async () => {
-        setFlag("sub_issues", true);
         const script = featureHandlers();
         await startSplit(
           standardScript({
@@ -1302,7 +1264,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-17 a bug plan that splits into two groups creates sub-issues, stops at the parent gate and gives no part a flag", async () => {
-        setFlag("sub_issues", true);
         const script = featureHandlers(splitPlan().replace("flag: square\n", "").replace('"+test/multiply.test.mjs"', '"test/multiply.test.mjs"'));
         const bugSpec = spec(1, twoAcs)
           .replace("work_type: feature", "work_type: bug")
@@ -1331,7 +1292,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-21 the Plan brief of a part job lists every group's criteria, the group order and the flag", async () => {
-        setFlag("sub_issues", true);
         const script = featureHandlers();
         let partBrief = "";
         await startSplit(
@@ -1352,7 +1312,6 @@ size: { files: 2, est_lines: 8 }
       const notices = (ticket = 1) => forge.commentsOn(ticket).map((c) => c.body);
 
       it("AC-12 /abandon on the sub-issue of one part in review abandons only that part and leaves the other part in review", async () => {
-        setFlag("sub_issues", true);
         const script = featureHandlers(parallelPlan);
         const e = await startSplit(
           standardScript({
@@ -1380,7 +1339,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-12 /abandon on one sub-issue abandons only that part, closes its sub-issue as not planned and posts a parent notice naming the part", async () => {
-        setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
         await approveParent(e);
         expect((await job("app-1-a")).state).toBe("in_review");
@@ -1396,7 +1354,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-12 /abandon on a sub-issue at the parent gate abandons only that part", async () => {
-        setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
         forge.comment(3, "alice", "/abandon");
         await e.runUntilIdle();
@@ -1408,7 +1365,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-13 /abandon on the parent ticket abandons every open part job and the parent job (at the parent gate and after set approval)", async () => {
-        setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
         expect((await job("app-1")).state).toBe("awaiting_plan_approval");
         forge.comment(1, "alice", "/abandon");
@@ -1421,7 +1377,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-13 /abandon on the parent ticket after set approval abandons every open part job and the parent job", async () => {
-        setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
         await approveParent(e);
         expect((await job("app-1")).state).toBe("done");
@@ -1437,7 +1392,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-14 a merged part closes its sub-issue and the parent ticket stays open until the flag-removal change request merges", async () => {
-        setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
         await approveParent(e);
         forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
@@ -1459,7 +1413,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-15 a split with no flag closes every sub-issue and the parent ticket when every part has merged", async () => {
-        setFlag("sub_issues", true);
         const script = featureHandlers(splitPlan().replace("flag: square\n", "").replace('"+test/multiply.test.mjs"', '"test/multiply.test.mjs"'));
         const bugSpec = spec(1, twoAcs)
           .replace("work_type: feature", "work_type: bug")
@@ -1490,7 +1443,6 @@ size: { files: 2, est_lines: 8 }
       });
 
       it("AC-22 /release on the parent after every part with a sub-issue merged creates the flag-removal job on the parent ticket", async () => {
-        setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
         await approveParent(e);
         forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
@@ -1507,25 +1459,6 @@ size: { files: 2, est_lines: 8 }
         expect((await job("app-1-flag")).state).toBe("in_review");
         expect(crFor("codeplant/1-flag").title).toContain("[remove flag square]");
       });
-    });
-
-    it("splits after /approve-plan when a group needs a human check", async () => {
-      await useFlagRecipe();
-      forge.addTicket(1, "Add multiply and square", "Two helpers.", "alice");
-      const e = engine(featureScript(splitPlan(30)));
-      await e.runUntilIdle();
-      forge.comment(1, "alice", "/approve-spec");
-      await e.runUntilIdle();
-      expect((await job("app-1")).state).toBe("awaiting_plan_approval");
-      const gate = forge.commentsOn(1).at(-1)!.body;
-      expect(gate).toContain("split group 1: size 30 files");
-      expect(gate).toContain("Split into 2 change requests");
-      forge.comment(1, "alice", "/approve-plan");
-      await e.runUntilIdle();
-      expect((await job("app-1")).state).toBe("done");
-      expect((await job("app-1-a")).state).toBe("in_review");
-      expect((await job("app-1-a")).feature_flag).toBe("square");
-      expect((await job("app-1-b")).ac_ids).toEqual(["AC-2"]);
     });
 
     it("asks for the recipe's flag guide before splitting a feature", async () => {

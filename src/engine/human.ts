@@ -2,7 +2,6 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Command, isCodeplantComment, parseCommands } from "../commands.js";
 import { mergersOf } from "../config.js";
-import { isOn } from "../flags.js";
 import type { Comment } from "../forge/types.js";
 import { inheritedPriority } from "../priority.js";
 import { renderNotice } from "../render.js";
@@ -62,7 +61,7 @@ export async function handleTicketComments(ctx: Ctx, job: Job): Promise<boolean>
         await reject(`not valid while ${job.state}`);
         continue;
       }
-      if (isOn("sub_issues") && job.state === "awaiting_plan_approval" && cmd.name === "approve-plan") {
+      if (job.state === "awaiting_plan_approval" && cmd.name === "approve-plan") {
         if (await isSplitParent(ctx, job)) {
           await ctx.event(job, "command", { comment: c.id, author: c.author, command: cmd.name, arg: cmd.arg });
           const err = await approveSplit(ctx, await ctx.store.updateJob(job.id, { last_comment_id: c.id }));

@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { isOn } from "../flags.js";
 import { renderNotice, renderSplitGate } from "../render.js";
 import { isCodeplantComment, parseCommands } from "../commands.js";
 import { type Job, TERMINAL_STATES } from "../store/types.js";
@@ -9,7 +8,7 @@ import { handleTicketComments } from "./human.js";
 import { syncTicketStatus } from "./ticket-status.js";
 
 /**
- * The parent gate of a split (`sub_issues` on): every part plans at once, the parent waits in
+ * The parent gate of a split: every part plans at once, the parent waits in
  * `awaiting_plan_approval`, and one `/approve-plan` on the parent approves every part together.
  */
 
@@ -26,13 +25,13 @@ const depsMerged = (job: Job, all: Job[]) => job.depends_on.every((d) => all.fin
 
 /** True when `parent` waits at its gate and its parts own sub-issues. */
 export async function isSplitParent(ctx: Ctx, parent: Job): Promise<boolean> {
-  if (!isOn("sub_issues") || parent.state !== "awaiting_plan_approval" || parent.parent_job_id) return false;
+  if (parent.state !== "awaiting_plan_approval" || parent.parent_job_id) return false;
   return (await partsOf(ctx, parent)).some((p) => p.sub_issue != null);
 }
 
 /** True for a part with a sub-issue whose parent still waits at the split gate. */
 export async function inSetPhase(ctx: Ctx, job: Job): Promise<boolean> {
-  if (!isOn("sub_issues") || job.sub_issue == null || !job.parent_job_id) return false;
+  if (job.sub_issue == null || !job.parent_job_id) return false;
   const parent = await ctx.store.getJob(job.parent_job_id);
   return parent?.state === "awaiting_plan_approval";
 }
@@ -86,7 +85,7 @@ export async function approveSplit(ctx: Ctx, parent: Job): Promise<string | null
 
 /** After `job` merged: start each approved sibling whose dependencies have all merged. */
 export async function releaseDependents(ctx: Ctx, job: Job): Promise<void> {
-  if (!isOn("sub_issues") || !job.parent_job_id) return;
+  if (!job.parent_job_id) return;
   const all = await ctx.store.listJobs({ projectId: job.project_id });
   for (const s of all) {
     if (s.parent_job_id !== job.parent_job_id || s.state !== "awaiting_plan_approval" || !s.plan_approved) continue;
@@ -122,7 +121,7 @@ export async function noticeBlockedPart(ctx: Ctx, job: Job, reason: string): Pro
  * parent which part stopped. No notice when the whole split was abandoned on the parent.
  */
 export async function partAbandoned(ctx: Ctx, job: Job): Promise<void> {
-  if (!isOn("sub_issues") || job.sub_issue == null || !job.parent_job_id) return;
+  if (job.sub_issue == null || !job.parent_job_id) return;
   await ctx.forge(job).closeTicketNotPlanned(job.sub_issue);
   const parent = await ctx.store.getJob(job.parent_job_id);
   if (!parent || parent.state === "abandoned") return;
@@ -132,12 +131,11 @@ export async function partAbandoned(ctx: Ctx, job: Job): Promise<void> {
 }
 
 /**
- * Watch split parents whose parts own sub-issues (`sub_issues` on). An approver `/abandon` on a
+ * Watch split parents whose parts own sub-issues. An approver `/abandon` on a
  * parent after set approval abandons the parent; every open part of an abandoned parent is then
  * abandoned too. Running parts wait for a later tick. Returns the number of changes.
  */
 export async function watchSplitParents(ctx: Ctx, running: { has(id: string): boolean }): Promise<number> {
-  if (!isOn("sub_issues")) return 0;
   const open = (await ctx.store.listJobs({ activeOnly: true })).filter((j) => j.parent_job_id && j.sub_issue != null && !j.flag_removal);
   let progress = 0;
   for (const parentId of new Set(open.map((j) => j.parent_job_id!))) {

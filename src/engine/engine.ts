@@ -124,12 +124,10 @@ export class Engine {
       if (!WAITING_STATES.includes(job.state) || job.state === "queued_for_merge" || this.running.has(job.id)) continue;
       if (await this.guard(job, () => (job.state === "in_review" ? handleChangeRequest(this.ctx, job) : handleTicketComments(this.ctx, job)))) progress++;
     }
-    if (isOn("sub_issues")) {
-      try {
-        progress += await watchSplitParents(this.ctx, this.running);
-      } catch (e) {
-        this.log(`split parent watch failed: ${(e as Error).message}`);
-      }
+    try {
+      progress += await watchSplitParents(this.ctx, this.running);
+    } catch (e) {
+      this.log(`split parent watch failed: ${(e as Error).message}`);
     }
 
     // Station runs, scheduled within caps.
@@ -782,7 +780,7 @@ export class Engine {
     const { store } = this.deps;
     const forge = this.deps.forge(project);
     const all = await store.listJobs({ projectId: project.id });
-    if (isOn("sub_issues") && all.some((j) => j.sub_issue === ticketNumber)) return null;
+    if (all.some((j) => j.sub_issue === ticketNumber)) return null;
     const jobs = all.filter((j) => j.ticket_number === ticketNumber);
     const topLevel = jobs.filter((j) => !j.parent_job_id).sort((a, b) => a.created_at.localeCompare(b.created_at) || runNumber(a) - runNumber(b));
     const latest = topLevel[topLevel.length - 1];
@@ -862,7 +860,7 @@ function restartableSince(latest: Job, jobs: Job[]): string | null {
   return children.map((c) => c.updated_at).reduce((a, b) => (a > b ? a : b));
 }
 
-/** A part with a sub-issue plans before its dependencies merge (`sub_issues` on); only Plan skips the hold. */
+/** A part with a sub-issue plans before its dependencies merge; only Plan skips the hold. */
 function plansEarly(job: Job): boolean {
-  return isOn("sub_issues") && job.sub_issue != null && job.state === "planning";
+  return job.sub_issue != null && job.state === "planning";
 }

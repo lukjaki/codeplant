@@ -213,7 +213,6 @@ export class GitLabForge implements Forge {
   }
 
   async createTicket(input: { title: string; body: string; labels: string[] }): Promise<Ticket> {
-    requireSubIssuesFlag("createTicket");
     const i = await this.json<GLIssue>(
       "POST",
       this.projectPath("/issues"),
@@ -232,7 +231,6 @@ export class GitLabForge implements Forge {
 
   /** A related-issue link; works on every GitLab tier and does not edit the parent. */
   async linkSubIssue(parent: number, child: number): Promise<void> {
-    requireSubIssuesFlag("linkSubIssue");
     await this.send(
       "POST",
       this.projectPath(`/issues/${parent}/links`),
@@ -243,7 +241,6 @@ export class GitLabForge implements Forge {
 
   /** GitLab has no "not planned" close reason, so this is a plain close. */
   async closeTicketNotPlanned(number: number): Promise<void> {
-    requireSubIssuesFlag("closeTicketNotPlanned");
     await this.send("PUT", this.projectPath(`/issues/${number}`), {}, { state_event: "close" });
   }
 
@@ -397,8 +394,4 @@ export class GitLabForge implements Forge {
 
 function requireProductionPlanFlag(method: string): void {
   if (!isOn("production_plan")) throw new Error(`GitLabForge.${method} needs the production_plan feature flag`);
-}
-
-function requireSubIssuesFlag(method: string): void {
-  if (!isOn("sub_issues")) throw new Error(`GitLabForge.${method} needs the sub_issues feature flag`);
 }
