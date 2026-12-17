@@ -300,17 +300,23 @@ describe("overlap hold", () => {
     setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const e = engine(["app"], { limits: { review_queue_cap: 1 } });
-    await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
+    // Both jobs start their first Implement run in this tick: job A fills the review queue and holds job B.
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
     expect(await picked(e)).toEqual(["app-1"]);
     expect((await job("app-2")).queued_reason).toBe("file_overlap");
+    expect((await held("app-2")).map((ev) => ev.data["reason"])).toEqual(["file_overlap"]);
   });
 
   it("AC-15 job C behind held job B starts, and job B stays before job C in priority order", async () => {
     setFlag("overlap_hold", true);
     const e = engine();
-    await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
+    // All three jobs start their first Implement run in the same tick.
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
     await makeJob(e, "app", 3, { state: "implementing", implement_runs: 0 }, ["src/other.ts"]);
     expect(await picked(e)).toEqual(["app-1", "app-3"]);
+    expect((await job("app-2")).note).toBe("waits for app-1: both change src/cli.ts");
     await store.updateJob("app-1", { state: "merged" });
     expect(await picked(e)).toEqual(["app-2", "app-3"]);
   });
