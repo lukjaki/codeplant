@@ -99,6 +99,14 @@ export interface Job {
   usage_limit_until: string | null;
   /** Total time this job was held for usage limits (ms). Past 24 hours, a new limit escalates. */
   usage_limit_held_ms: number;
+  /** After a passing failure (the agent could not start, the network failed): no station run starts before this time (ISO). */
+  retry_at?: string | null;
+  /** Passing failures in a row in the current state; the job escalates once they run out. */
+  transient_failures?: number;
+  /** Verify already had the holdout tests rewritten once after they failed the same way twice. */
+  holdout_rewritten?: boolean;
+  /** Implement already sent the job back to Plan once because it needed protected files the plan did not list. */
+  auto_replanned?: boolean;
   /** The forge ticket a split part owns (its sub-issue); null or absent: it uses `ticket_number`. */
   sub_issue?: number | null;
   /** The latest agent activity of the running station (flag `factory_activity`); null before the first run. */

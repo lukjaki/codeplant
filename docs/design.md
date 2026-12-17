@@ -111,7 +111,8 @@ Skill: `tdd`.
 
 **Repair loop:** the structured failure report goes as an input artifact to a fresh Implement run on the same workspace.
 - Retry limit per project (default 3).
-- **No-progress detection:** the same failure signature twice in a row stops the loop.
+- **No-progress detection:** the same failure signature twice in a row stops the loop. One exception, once per job: when only holdout tests fail the same way twice, the holdout tests may be wrong rather than the code. The holdout agent rewrites them from the spec, with the earlier tests and their failures as input, and keeps every check the spec supports. It still never sees the implementation. If the rewritten tests fail the same way twice, the job escalates.
+- **Unplanned protected files:** when Implement's only guardrail violation is a protected file the approved plan does not list, the job goes back to Plan once with that as guidance, instead of escalating. A plan that touches protected paths always waits for a human's `/approve-plan`. A second time, the job escalates.
 - When retries run out, codeplant escalates on the ticket with what was tried and a diagnosis, and offers `/retry <hint>`, `/replan` and `/abandon`.
 
 ### 2.7 Review
@@ -233,6 +234,7 @@ The core is stack-agnostic. Each repo declares `.codeplant/recipe.yml`: image, i
   - per-repo locks only for shared targets (previews, shared staging DB)
   - repair loops and `/fix` runs go ahead of new intakes
   - **budget-aware admission:** a job that would exceed its project's spend ceiling waits in the queue with the reason shown
+  - **passing failures:** when the agent cannot start for a reason other than a wrong credential (for example "Not logged in" while another run refreshes the login), or the network or the forge fails, codeplant does not escalate at once. It runs the same station again after 2, 5 and then 15 minutes, and escalates after the third retry. Each retry appends a `retry_scheduled` event and posts no comment. A rejected key or failed authentication still escalates at once. A new state starts with a fresh count.
   - **usage-limit holds:** when Claude Code stops at its account's usage limit, codeplant does not escalate the job. It holds the job until the reset time plus 2 minutes, or for 15 minutes when the message has no readable reset time. The job stores the hold end time, so the hold survives a restart. While the hold is active, the scheduler starts no station run that uses the same driver, in any project. Each held job gets the note "held: usage limit, resumes at HH:MM" and the queued reason `usage_limit`. A hold is not a station attempt. After a job is held for more than 24 hours in total, a new usage limit escalates it with the agent's last message.
 - A **stalled-job watchdog** handles jobs stuck past a timeout and orphaned containers.
 

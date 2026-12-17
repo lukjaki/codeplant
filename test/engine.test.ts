@@ -422,6 +422,72 @@ describe("factory pipeline", () => {
     expect((await job()).state).toBe("in_review");
   });
 
+  it("sends the job back to Plan once when Implement needs a protected file the plan does not list", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const withSeed = PLAN.replace('"+test/multiply.test.mjs"]', '"+test/multiply.test.mjs", "+db/seed.sql"]');
+    let planRuns = 0;
+    let replanBrief = "";
+    const driver = standardScript({
+      plan: (ctx) => {
+        planRuns++;
+        if (planRuns === 2) replanBrief = readFileSync(join(ctx.workspace, ".codeplant/in/brief.md"), "utf8");
+        ctx.write(".codeplant/out/plan.md", planRuns === 1 ? PLAN : withSeed);
+      },
+      implement: (ctx) => {
+        writeGood(ctx);
+        ctx.write("db/seed.sql", "insert into t values (1);\n");
+      },
+    });
+    const e = engine(driver);
+    await approveSpec(e);
+    expect(planRuns).toBe(2);
+    expect(replanBrief).toContain("db/seed.sql");
+    const waiting = await job();
+    expect(waiting.state).toBe("awaiting_plan_approval");
+    expect(waiting.auto_replanned).toBe(true);
+    expect((await events()).filter((ev) => ev.type === "auto_replan").map((ev) => ev.data.files)).toEqual([["db/seed.sql"]]);
+    expect((await events()).some((ev) => ev.type === "escalated")).toBe(false);
+    forge.comment(1, "alice", "/approve-plan");
+    await e.runUntilIdle();
+    expect((await job()).state).toBe("in_review");
+  });
+
+  it("escalates when Implement needs an unplanned protected file a second time", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const driver = standardScript({
+      implement: (ctx) => {
+        writeGood(ctx);
+        ctx.write("db/seed.sql", "insert into t values (1);\n");
+      },
+    });
+    await approveSpec(engine(driver));
+    const j = await job();
+    expect(j.state).toBe("escalated");
+    expect(j.escalation_reason).toContain("guardrails");
+    expect((await events()).filter((ev) => ev.type === "auto_replan")).toHaveLength(1);
+  });
+
+  it("sends a spec back when it marks a criterion e2e and the recipe has no e2e command", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    let specs = 0;
+    const driver = standardScript({
+      grill: (ctx) => {
+        if (!ctx.brief.includes("reply (comment")) return ctx.write(".codeplant/out/round.md", ROUND);
+        specs++;
+        const text = spec(1);
+        ctx.write(".codeplant/out/spec.md", specs === 1 ? text.replace("verification: automated-test", "verification: e2e") : text);
+      },
+    });
+    const e = engine(driver);
+    await e.runUntilIdle();
+    forge.comment(1, "alice", "Q1 yes");
+    await e.runUntilIdle();
+    expect(specs).toBe(2);
+    const rejected = (await events()).filter((ev) => ev.type === "output_rejected");
+    expect(JSON.stringify(rejected.map((r) => r.data))).toContain("AC-1 use `e2e`, but this repo's recipe has no `commands.e2e`");
+    expect((await job()).state).toBe("awaiting_approval");
+  });
+
   it("fails Verify when the new tests also pass without the change (base-fails/head-passes)", async () => {
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     const vacuous = "// AC-1 multiplies two numbers\nif (2 * 3 !== 6) throw new Error('AC-1 failed');\n";
@@ -552,6 +618,56 @@ describe("factory pipeline", () => {
     expect(implementSawHoldout).toBe(false);
     expect(driver.calls).toContain("holdout");
     expect(forge.changeRequests[0]!.body).toContain("| holdout.AC-1 | pass |");
+  });
+
+  it("rewrites holdout tests once when only they fail the same way twice, then verifies with the new ones", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const wrong = 'import { multiply } from "../../src/multiply.mjs";\n// AC-1 holdout\nif (multiply(-2, 3) !== 7) throw new Error("AC-1 holdout failed");\n';
+    const right = wrong.replace("!== 7", "!== -6");
+    let holdoutRuns = 0;
+    let sawPrevious = false;
+    let rewriteBrief = "";
+    const driver = standardScript({
+      holdout: (ctx) => {
+        holdoutRuns++;
+        if (holdoutRuns === 2) {
+          sawPrevious = existsSync(join(ctx.workspace, ".codeplant/in/previous-holdout/test/holdout/multiply.test.mjs"));
+          rewriteBrief = readFileSync(join(ctx.workspace, ".codeplant/in/brief.md"), "utf8");
+        }
+        ctx.write(".codeplant/out/holdout/test/holdout/multiply.test.mjs", holdoutRuns === 1 ? wrong : right);
+        ctx.write(".codeplant/out/holdout.json", JSON.stringify({ contract: "codeplant/0.1", tests: [{ ac: "AC-1", file: "test/holdout/multiply.test.mjs", name: "AC-1 holdout" }] }));
+      },
+      implement: writeGood,
+    });
+    await approveSpec(engine(driver, { holdout: { enabled: true } }));
+    expect(holdoutRuns).toBe(2);
+    expect(sawPrevious).toBe(true);
+    expect(rewriteBrief).toContain("This is a rewrite.");
+    expect(rewriteBrief).toContain("holdout-failures.md");
+    const j = await job();
+    expect(j.state).toBe("in_review");
+    expect(j.holdout_rewritten).toBe(true);
+    expect((await events()).filter((ev) => ev.type === "holdout_rewrite")).toHaveLength(1);
+    expect(forge.changeRequests[0]!.body).toContain("| holdout.AC-1 | pass |");
+  });
+
+  it("escalates when the rewritten holdout tests fail the same way twice again", async () => {
+    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
+    const wrong = 'import { multiply } from "../../src/multiply.mjs";\n// AC-1 holdout\nif (multiply(-2, 3) !== 7) throw new Error("AC-1 holdout failed");\n';
+    let holdoutRuns = 0;
+    const driver = standardScript({
+      holdout: (ctx) => {
+        holdoutRuns++;
+        ctx.write(".codeplant/out/holdout/test/holdout/multiply.test.mjs", wrong);
+        ctx.write(".codeplant/out/holdout.json", JSON.stringify({ contract: "codeplant/0.1", tests: [{ ac: "AC-1", file: "test/holdout/multiply.test.mjs", name: "AC-1 holdout" }] }));
+      },
+      implement: writeGood,
+    });
+    await approveSpec(engine(driver, { holdout: { enabled: true }, limits: { station_retries: 1, repair_retries: 5 } }));
+    expect(holdoutRuns).toBe(2);
+    const j = await job();
+    expect(j.state).toBe("escalated");
+    expect(j.escalation_reason).toContain("No progress");
   });
 
   /** Stores the brief each station receives, keyed by station, before the scripted handler runs. */

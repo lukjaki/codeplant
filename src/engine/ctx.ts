@@ -39,6 +39,21 @@ export class UsageLimitError extends Error {
   }
 }
 
+/** Waits before the automatic retries after a passing failure; once they are used up, the job escalates. */
+export const TRANSIENT_RETRY_MS = [2 * 60_000, 5 * 60_000, 15 * 60_000];
+
+/**
+ * A failure that usually goes away on its own: the agent could not start for a reason other than
+ * a wrong credential (for example a login that lapsed for a moment while another run refreshed
+ * it), or the network or the forge failed. These are retried after a wait instead of escalating
+ * at once. A rejected key or failed authentication needs a human, so it still escalates at once.
+ */
+export function isTransientFailure(e: unknown): boolean {
+  if (e instanceof AgentFailedError) return !/invalid api key|failed to authenticate|authentication_error|permission denied|forbidden/i.test(e.agentMessage);
+  const message = e instanceof Error ? e.message : String(e);
+  return /\b(ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT|UND_ERR_\w+)\b|socket hang up|fetch failed|No server is currently available|\b(502|503|504) /i.test(message);
+}
+
 /** Time added after the reset time, for small clock differences. */
 export const USAGE_LIMIT_MARGIN_MS = 2 * 60_000;
 /** How long a job waits when the agent message has no readable reset time. */
@@ -133,7 +148,9 @@ export class Ctx {
   }
 
   async transition(job: Job, to: JobState, patch: JobPatch = {}): Promise<Job> {
-    const updated = await this.store.updateJob(job.id, { ...patch, state: to });
+    // A new state starts with a fresh count of passing failures.
+    const reset = job.state !== to && (job.transient_failures || job.retry_at) ? { transient_failures: 0, retry_at: null } : {};
+    const updated = await this.store.updateJob(job.id, { ...reset, ...patch, state: to });
     if (job.state !== to) {
       await this.event(job, "state", { from: job.state, to });
       this.log(`[${job.id}] ${job.state} → ${to}`);

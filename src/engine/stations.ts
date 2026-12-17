@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { loadSkill, renderBrief, type UntrustedBlock } from "../brief.js";
 import { checkGuardrails, checkPlan, guardedConflicts } from "../checks.js";
@@ -154,6 +154,15 @@ export async function grill(ctx: Ctx, job: Job): Promise<boolean> {
   const v = validateFile(join(outDir, "spec.md"), SpecSchema, "markdown");
   if (!v.ok) return ctx.rejectOutput(job, "grill", v.errors);
   if (v.value.ticket !== ref) return ctx.rejectOutput(job, "grill", [`ticket must be "${ref}"`]);
+  // An e2e criterion the repo cannot run would fail Verify closed later; catch it while writing the spec.
+  const grillRecipe = loadRecipe(ws.path);
+  const noE2e = grillRecipe.ok && !grillRecipe.recipe.commands.e2e;
+  const e2e = noE2e ? v.value.acceptance_criteria.filter((a) => a.verification === "e2e").map((a) => a.id) : [];
+  if (e2e.length) {
+    return ctx.rejectOutput(job, "grill", [
+      `${e2e.join(", ")} use \`e2e\`, but this repo's recipe has no \`commands.e2e\`, so nothing can run them. Use \`automated-test\` when a test can check the behaviour, otherwise \`manual-check\`.`,
+    ]);
+  }
   const hash = sha256(v.raw);
   if (job.spec_hash && job.spec_hash !== hash) {
     // Holdout tests were written from the old spec; the next Implement must get fresh ones.
@@ -479,6 +488,9 @@ async function finishSplit(ctx: Ctx, job: Job, groups: Plan["split"], ids: strin
 
 // ── Holdout tests ──────────────────────────────────────────────────────────
 
+const HOLDOUT_REWRITE_ROLE =
+  "This is a rewrite. The earlier holdout tests failed the same way twice, and the cause may be in the tests themselves (a test that waits for something that never happens, a wrong setup, an assumption the spec does not make). Check each earlier test against the spec. Keep every check the spec supports, as strict as before, and fix only what is wrong in the test. Never weaken a check just because it failed.";
+
 async function writeHoldout(ctx: Ctx, job: Job): Promise<boolean> {
   const ws = await ctx.workspace(job);
   const dir = ctx.scratch(job, "holdout");
@@ -494,6 +506,12 @@ async function writeHoldout(ctx: Ctx, job: Job): Promise<boolean> {
     const acIds = ctx.acIds(job, spec).filter((id) => spec.acceptance_criteria.find((a) => a.id === id)?.verification !== "review-only");
     const recipe = loadRecipe(ws.path);
     const flags = recipe.ok ? flagBrief(job, recipe.recipe, inDir) : { role: [], inputs: [] };
+    const previous = join(ctx.jobDir(job), "holdout.prev");
+    const rewrite = existsSync(previous);
+    if (rewrite) {
+      cpSync(previous, join(inDir, "previous-holdout"), { recursive: true });
+      copyFileSync(join(ctx.jobDir(job), "holdout-failures.md"), join(inDir, "holdout-failures.md"));
+    }
     const brief = renderBrief({
       station: "holdout",
       jobId: job.id,
@@ -502,12 +520,19 @@ async function writeHoldout(ctx: Ctx, job: Job): Promise<boolean> {
         ...READ_ONLY_ROLE,
         "Write tests into .codeplant/out/holdout/ at the repo-relative path each test should have.",
         ...(flags.role.length ? [`The feature ships behind the flag \`${job.feature_flag}\`, off by default: every test must turn it on itself, following ${FLAG_INPUT}.`] : []),
+        ...(rewrite ? [HOLDOUT_REWRITE_ROLE] : []),
       ],
       skill: loadSkill("holdout"),
       inputs: [
         { file: ".codeplant/in/spec.md", description: "the approved spec" },
         { file: ".codeplant/in/plan.md", description: "the approved plan (for file and API names)" },
         ...flags.inputs,
+        ...(rewrite
+          ? [
+              { file: ".codeplant/in/previous-holdout/", description: "the earlier holdout tests, which failed the same way twice" },
+              { file: ".codeplant/in/holdout-failures.md", description: "how they failed" },
+            ]
+          : []),
       ],
       outputs: [
         { file: ".codeplant/out/holdout.json", description: `{"contract":"codeplant/0.1","tests":[{"ac":"AC-n","file":"<repo-relative path>","name":"AC-n …"}]} covering ${acIds.join(", ")}` },
@@ -631,9 +656,9 @@ async function rebaseWithResolution(ctx: Ctx, job: Job, dir: string): Promise<Re
     };
     if (!conflicts.length) return fail([step.output]);
     if (!recipe.ok) return fail(["The repo's codeplant recipe is MISCONFIGURED.", ...recipe.errors]);
-    const guarded = guardedConflicts(conflicts, recipe.recipe);
+    const guarded = guardedConflicts(conflicts, recipe.recipe, ctx.storedPlan(job));
     if (guarded.length) {
-      return fail([`An agent may not resolve conflicts under .codeplant/, in CI config or in protected paths: ${guarded.join(", ")}`]);
+      return fail([`An agent may not resolve conflicts under .codeplant/, in CI config or in protected paths the plan does not list: ${guarded.join(", ")}`]);
     }
     if (!counted) {
       const limit = project.limits.repair_retries;
@@ -692,6 +717,26 @@ async function resolveStop(ctx: Ctx, job: Job, dir: string, conflicts: string[],
   const left = await unmergedFiles(dir);
   if (left.length) return [`Git still reports unmerged paths: ${left.join(", ")}`];
   return [];
+}
+
+const UNPLANNED = /^modified protected path (.+) outside the approved plan$/;
+
+/** The protected files Implement changed outside the plan, when that is its only violation; else null. */
+function unplannedProtected(violations: string[]): string[] | null {
+  const files = violations.map((v) => UNPLANNED.exec(v)?.[1]);
+  return files.every((f): f is string => !!f) ? files : null;
+}
+
+/**
+ * Implement needed protected files the approved plan does not list. Instead of escalating, the job
+ * goes back to Plan once with that as guidance. A plan that touches protected paths always waits
+ * for a human's /approve-plan, so no protected file changes without a person agreeing to it.
+ */
+async function replanForFiles(ctx: Ctx, job: Job, files: string[]): Promise<boolean> {
+  const note = `Implement needed to change protected files that the approved plan does not list: ${files.join(", ")}. Its changes were discarded. Write a new plan that lists these files in the steps that need them, or a plan that does not need them, and say why in the approach.`;
+  await ctx.event(job, "auto_replan", { files });
+  await ctx.transition(job, "planning", { auto_replanned: true, station_attempt: 0, last_failure_signature: null, note });
+  return true;
 }
 
 type ImplementOutcome = { kind: "ok"; report: ImplementReport } | { kind: "rejected"; handled: boolean };
@@ -760,6 +805,8 @@ async function implementOnce(ctx: Ctx, job: Job, dir: string, label = ""): Promi
   const violations = checkGuardrails(own, plan, recipe.recipe, { allowDeletedTests: !!fresh.flag_removal });
   if (violations.length) {
     await discardUncommitted(dir);
+    const unplanned = unplannedProtected(violations);
+    if (unplanned && !fresh.auto_replanned) return { kind: "rejected", handled: await replanForFiles(ctx, fresh, unplanned) };
     return { kind: "rejected", handled: await ctx.escalate(fresh, "Implement broke codeplant's guardrails; its uncommitted changes were discarded.", violations, "implementing") };
   }
   writeFileSync(join(jobDir, `implement${label}.json`), report.raw);
@@ -854,6 +901,9 @@ async function repairOrEscalate(ctx: Ctx, job: Job, sig: string | undefined, det
 }
 
 export async function verify(ctx: Ctx, job: Job): Promise<boolean> {
+  const jobDir = ctx.jobDir(job);
+  // A holdout rewrite that has not finished yet: Verify never runs without the holdout tests.
+  if (job.holdout_rewritten && ctx.project(job).holdout.enabled && !existsSync(join(jobDir, "holdout.json"))) return writeHoldout(ctx, job);
   const ws = await ctx.workspace(job);
   const sha = await headSha(ws.path);
   const report = await verifyAt(ctx, job, sha);
@@ -868,7 +918,31 @@ export async function verify(ctx: Ctx, job: Job): Promise<boolean> {
   if (report.result === "misconfigured") {
     return ctx.escalate(job, "Verify is MISCONFIGURED: the recipe does not declare everything the gates need, so it fails closed.", details, "verifying");
   }
+  const failed = report.checks.filter((c) => c.result === "fail");
+  const holdoutOnly = failed.length > 0 && failed.every((c) => c.id.startsWith("holdout."));
+  if (report.signature && report.signature === job.last_failure_signature && holdoutOnly && !job.holdout_rewritten && existsSync(join(jobDir, "holdout.json"))) {
+    return rewriteHoldout(ctx, job, failed);
+  }
   return repairOrEscalate(ctx, job, report.signature, details, `Verify failed (${details.join("; ")}). See .codeplant/in/verify-report.json.`);
+}
+
+/**
+ * Only holdout tests failed, the same way twice. The tests may be wrong rather than the code (in
+ * the pilot, a holdout helper waited for a run that could not end), so the holdout agent rewrites
+ * them once from the spec, with the earlier tests and their failures as input. It still never sees
+ * the implementation. A second time, the job escalates as usual.
+ */
+async function rewriteHoldout(ctx: Ctx, job: Job, failed: { id: string; summary: string; log_excerpt?: string }[]): Promise<boolean> {
+  const jobDir = ctx.jobDir(job);
+  const previous = join(jobDir, "holdout.prev");
+  rmSync(previous, { recursive: true, force: true });
+  renameSync(join(jobDir, "holdout"), previous);
+  renameSync(join(jobDir, "holdout.json"), join(previous, "holdout.json"));
+  const failures = failed.map((c) => `## ${c.id}\n\n${c.summary}\n\n\`\`\`\n${(c.log_excerpt ?? "").slice(-4000)}\n\`\`\`\n`).join("\n");
+  writeFileSync(join(jobDir, "holdout-failures.md"), failures);
+  await ctx.event(job, "holdout_rewrite", { checks: failed.map((c) => c.id) });
+  const fresh = await ctx.store.updateJob(job.id, { holdout_rewritten: true, last_failure_signature: null, station_attempt: 0 });
+  return writeHoldout(ctx, fresh);
 }
 
 // ── Review ─────────────────────────────────────────────────────────────────

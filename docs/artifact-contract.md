@@ -121,6 +121,8 @@ repro:                     # bug only
 <free-form notes for humans>
 ```
 
+A spec may use `e2e` only when the recipe declares `commands.e2e`. Otherwise codeplant rejects the spec and asks for `automated-test` or `manual-check`, because Verify could never run the criterion.
+
 ### 5.2 Reproduce → `out/repro.json`
 ```json
 {
@@ -189,7 +191,7 @@ Codeplant aborts the rebase and escalates the job in these cases. The escalation
 - `resolved` is `false`. The escalation includes the notes.
 - `resolve.json` is missing or fails validation. Codeplant does not run the agent again, because the rebase cannot stay open between runs.
 - A conflict marker remains, or the agent changed a file outside the conflict list.
-- A conflicting file is under `.codeplant/`, in CI config or in `protected_paths`. The agent does not run in this case.
+- A conflicting file is under `.codeplant/` or in CI config, or it is in `protected_paths` and the job's approved plan does not list it. The agent does not run in this case. A protected file that the plan lists is the job's own work, so the agent resolves it like any other file, and Verify and review check the result.
 - The repair budget (`limits.repair_retries`) is used up. The whole rebase counts as one repair attempt.
 
 An approver can comment `/retry` with a hint. Codeplant then runs the resolution again with the hint in the brief.

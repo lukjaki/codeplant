@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { loadSkill } from "../src/brief.js";
 import { guardedConflicts } from "../src/checks.js";
+import type { Plan } from "../src/contract/schemas.js";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
 import { RecipeSchema } from "../src/recipe.js";
@@ -238,10 +239,10 @@ describe("rebase conflict resolution in implement()", () => {
     expect((await escalations()).at(-1)!.data.details).toContain("Conflicting files: README.md");
   });
 
-  it("AC-3 a conflict in a protected path escalates without an agent run, even when the plan lists the file", async () => {
+  it("AC-3 a conflict in a protected path the plan does not list escalates without an agent run", async () => {
     const h = harness(() => {
       throw new Error("no resolve run expected");
-    }, ["db/schema.sql"]);
+    });
     await conflict(
       engine(h.driver),
       [{ "db/schema.sql": "create table job;\n" }],
@@ -252,6 +253,22 @@ describe("rebase conflict resolution in implement()", () => {
     expect(j.state).toBe("escalated");
     expect(await rebaseInProgress(j.worktree!)).toBe(false);
     expect(JSON.stringify((await escalations()).at(-1)!.data.details)).toContain("db/schema.sql");
+  });
+
+  it("a conflict in a protected path the plan lists is resolved by the agent, as Implement may change it", async () => {
+    const h = harness((ctx) => {
+      ctx.write("db/schema.sql", "create table base;\ncreate table job;\n");
+      ctx.write(".codeplant/out/resolve.json", resolveJson(true, "kept both tables"));
+    }, ["db/schema.sql"]);
+    await conflict(
+      engine(h.driver),
+      [{ "db/schema.sql": "create table job;\n" }],
+      [{ message: "base: schema", files: { "db/schema.sql": "create table base;\n" } }],
+    );
+    expect(h.resolveBriefs).toHaveLength(1);
+    const j = await job();
+    expect(j.state).toBe("in_review");
+    expect(readFileSync(join(j.worktree!, "db/schema.sql"), "utf8")).toBe("create table base;\ncreate table job;\n");
   });
 
   for (const path of [".codeplant/knowledge/notes.md", ".github/workflows/ci.yml"]) {
@@ -416,5 +433,8 @@ describe("rebase helpers", () => {
       ".github/workflows/ci.yml",
       "Jenkinsfile",
     ]);
+    // A protected file the plan lists is the job's own work; .codeplant/ and CI config stay guarded.
+    const listed = { steps: [{ files: ["db/x.sql", ".github/workflows/ci.yml"] }] } as unknown as Plan;
+    expect(guardedConflicts(["db/x.sql", "db/y.sql", ".github/workflows/ci.yml"], recipe, listed)).toEqual(["db/y.sql", ".github/workflows/ci.yml"]);
   });
 });

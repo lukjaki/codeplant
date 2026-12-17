@@ -18,7 +18,7 @@ import {
   WAITING_STATES,
 } from "../store/types.js";
 import { cleanupJob } from "./cleanup.js";
-import { AgentFailedError, Ctx, type EngineDeps, USAGE_LIMIT_MAX_HELD_MS, UsageLimitError, usageLimitHoldUntil, usageLimitNote } from "./ctx.js";
+import { AgentFailedError, Ctx, type EngineDeps, isTransientFailure, TRANSIENT_RETRY_MS, USAGE_LIMIT_MAX_HELD_MS, UsageLimitError, usageLimitHoldUntil, usageLimitNote } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
 import { nextAgentKey, STATIONS } from "./stations.js";
@@ -188,8 +188,10 @@ export class Engine {
     const byId = new Map((await store.listJobs()).map((j) => [j.id, j]));
     // With `factory_activity` on, dependency-blocked jobs stay candidates so they get a reason.
     const reasons = isOn("factory_activity");
+    const nowIso = new Date().toISOString();
     let candidates = all
       .filter((j) => STATIONS[j.state] && !this.running.has(j.id))
+      .filter((j) => !j.retry_at || j.retry_at <= nowIso)
       .filter((j) => reasons || j.depends_on.every((d) => byId.get(d)?.state === "merged"))
       .sort((a, b) => priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
     const plans = isOn("production_plan") ? await this.loadPlans() : new Map<string, ProductionPlan>();
@@ -480,16 +482,40 @@ export class Engine {
       this.log(`[${job.id}] ${job.state} failed: ${message}`);
       await this.ctx.event(job, "error", { state: job.state, message });
       if (WAITING_STATES.includes(job.state)) return false;
+      const transient = isTransientFailure(e);
+      if (transient && (await this.retryLater(job, message))) return true;
+      const retried = transient ? ` codeplant retried ${TRANSIENT_RETRY_MS.length} times.` : "";
       const reason =
         e instanceof AgentFailedError
-          ? `The ${e.station} agent could not run, so nothing was attempted. Fix the agent's setup, then comment /retry.`
-          : `codeplant hit an error while ${job.state}.`;
+          ? `The ${e.station} agent could not run, so nothing was attempted.${retried} Fix the agent's setup, then comment /retry.`
+          : `codeplant hit an error while ${job.state}.${retried}`;
       try {
         return await this.ctx.escalate(await this.ctx.reload(job), reason, [e instanceof AgentFailedError ? e.agentMessage : message], job.state);
       } catch (e2) {
         this.log(`[${job.id}] could not escalate: ${(e2 as Error).message}`);
         return false;
       }
+    }
+  }
+
+  /**
+   * After a passing failure, run the same station again after a wait (2, 5, then 15 minutes).
+   * Returns false when the retries are used up, so the caller escalates.
+   */
+  private async retryLater(job: Job, message: string): Promise<boolean> {
+    try {
+      const fresh = await this.ctx.reload(job);
+      const n = fresh.transient_failures ?? 0;
+      const wait = TRANSIENT_RETRY_MS[n];
+      if (wait === undefined) return false;
+      const at = new Date(Date.now() + wait).toISOString();
+      await this.deps.store.updateJob(job.id, { transient_failures: n + 1, retry_at: at });
+      await this.ctx.event(job, "retry_scheduled", { state: fresh.state, attempt: n + 1, of: TRANSIENT_RETRY_MS.length, retry_at: at, message });
+      this.log(`[${job.id}] passing failure in ${fresh.state}; retry ${n + 1} of ${TRANSIENT_RETRY_MS.length} at ${at}`);
+      return true;
+    } catch (e2) {
+      this.log(`[${job.id}] could not schedule a retry: ${(e2 as Error).message}`);
+      return false;
     }
   }
 

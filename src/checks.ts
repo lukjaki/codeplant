@@ -57,11 +57,16 @@ export function checkPlan(spec: Spec, plan: Plan, workspace: string, recipe: Rec
 const CI_PATHS = [".github/workflows/**", ".gitlab-ci.yml", ".circleci/**", "Jenkinsfile", "azure-pipelines.yml"];
 
 /**
- * Conflicting files that no agent may resolve: under .codeplant/, CI config or protected_paths.
- * Strict: the approved plan does not make a protected file safe here.
+ * Conflicting files that no agent may resolve: under .codeplant/, CI config, or protected_paths
+ * that the job's approved plan does not list. A protected file the plan lists is the job's own
+ * work, so the agent may resolve it, as Implement may change it; Verify and review still check
+ * the result.
  */
-export function guardedConflicts(files: string[], recipe: Recipe): string[] {
-  return files.filter((f) => f.startsWith(".codeplant/") || matchesAny(f, CI_PATHS) || matchesAny(f, recipe.protected_paths));
+export function guardedConflicts(files: string[], recipe: Recipe, plan?: Plan): string[] {
+  const planned = new Set((plan?.steps ?? []).flatMap((s) => s.files).map((f) => planPath(f).path));
+  return files.filter(
+    (f) => f.startsWith(".codeplant/") || matchesAny(f, CI_PATHS) || (matchesAny(f, recipe.protected_paths) && !planned.has(f)),
+  );
 }
 
 /**
