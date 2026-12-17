@@ -45,7 +45,7 @@ const STAGE_PRIORITY: Partial<Record<JobState, number>> = {
 
 const HELD_QUEUE = "held: review queue full";
 
-/** A job that passed the overlap check (flag `overlap_hold`): its planned files, and an override after the maximum wait. */
+/** A job that passed the overlap check: its planned files, and an override after the maximum wait. */
 interface OverlapAdmit {
   job: Job;
   files: string[] | null;
@@ -253,8 +253,8 @@ export class Engine {
       const past = ["in_review", "shipping", "reviewing", "verifying"].includes(j.state) || (j.state === "implementing" && j.implement_runs > 0);
       if (past) inFlight.set(j.project_id, (inFlight.get(j.project_id) ?? 0) + 1);
     }
-    // Overlap holds (flag `overlap_hold`): jobs past their first Implement run, with their planned files.
-    const overlap = isOn("overlap_hold") ? this.overlapHolders(all) : null;
+    // Overlap holds: jobs past their first Implement run, with their planned files.
+    const overlap = this.overlapHolders(all);
     if (reasons) return this.pickWithReasons(candidates, byId, perProject, inFlight, global, holds, plans, overlap, effective);
     for (let job of candidates) {
       if (global >= config.max_concurrent_jobs) break;
@@ -277,12 +277,9 @@ export class Engine {
         const clear = job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null, ...(isOn("factory_activity") ? { queued_reason: null } : {}) } : {};
         job = await store.updateJob(job.id, { usage_limit_until: null, ...clear });
       }
-      let admit: OverlapAdmit | null = null;
-      if (overlap) {
-        admit = await this.overlapCheck(job, overlap, false);
-        if (!admit) continue;
-        job = admit.job;
-      }
+      const admit = await this.overlapCheck(job, overlap, false);
+      if (!admit) continue;
+      job = admit.job;
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
         if (busy >= project.limits.review_queue_cap && !(effective && skipsReviewQueue(job))) {
@@ -296,7 +293,7 @@ export class Engine {
         if (job.note === HELD_QUEUE) await store.updateJob(job.id, { note: null });
       }
       if (plans.size) await this.setPlanHold(job, null);
-      if (overlap && admit) job = await this.overlapAdmitted(admit, overlap);
+      job = await this.overlapAdmitted(admit, overlap);
       picked.push(job);
       perProject.set(project.id, n + 1);
       global++;
@@ -404,7 +401,7 @@ export class Engine {
     global: number,
     holds: ReadonlyMap<string, string>,
     plans: ReadonlyMap<string, ProductionPlan> = new Map(),
-    overlap: Holder[] | null = null,
+    overlap: Holder[],
     effective: ReadonlyMap<string, Priority> | null = null,
   ): Promise<Job[]> {
     const { config, store } = this.deps;
@@ -458,12 +455,9 @@ export class Engine {
       if (job.note?.startsWith(HELD_USAGE_LIMIT) || job.usage_limit_until) {
         job = await store.updateJob(job.id, { usage_limit_until: null, ...(job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null } : {}) });
       }
-      let admit: OverlapAdmit | null = null;
-      if (overlap) {
-        admit = await this.overlapCheck(job, overlap, true);
-        if (!admit) continue;
-        job = admit.job;
-      }
+      const admit = await this.overlapCheck(job, overlap, true);
+      if (!admit) continue;
+      job = admit.job;
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
         if (busy >= project.limits.review_queue_cap && !(effective && skipsReviewQueue(job))) {
@@ -474,7 +468,7 @@ export class Engine {
         if (job.note === HELD_QUEUE) await store.updateJob(job.id, { note: null });
       }
       await this.setQueuedReason(job, null);
-      if (overlap && admit) job = await this.overlapAdmitted(admit, overlap);
+      job = await this.overlapAdmitted(admit, overlap);
       picked.push(job);
       perProject.set(project.id, n + 1);
       global++;
@@ -482,7 +476,7 @@ export class Engine {
     return picked;
   }
 
-  /** The jobs that can hold others for an overlap at the start of a tick, with their planned files (flag `overlap_hold`). */
+  /** The jobs that can hold others for an overlap at the start of a tick, with their planned files. */
   private overlapHolders(active: readonly Job[]): Holder[] {
     const holders: Holder[] = [];
     for (const job of active) {
@@ -494,7 +488,7 @@ export class Engine {
   }
 
   /**
-   * The overlap check (flag `overlap_hold`) for a job before its first Implement run. Returns null
+   * The overlap check for a job before its first Implement run. Returns null
    * when another started job of the same project plans to change the same files, outside the
    * shared files of the job's worktree recipe: the job gets the note "waits for <id>: both change
    * <file>" and one hold event (`held` with `reasons`, `overlap_held` without). When the hold is

@@ -762,7 +762,15 @@ describe("factory pipeline", () => {
     ]);
   });
 
+  /** Both jobs below plan the same files. Shared files keep the overlap hold from holding the second job. */
+  async function shareMultiplyFiles() {
+    writeFiles(local, { ".codeplant/recipe.yml": `${RECIPE}scheduling:\n  shared_files: ["src/multiply.mjs", "test/multiply.test.mjs"]\n` });
+    await git(local, ...ID, "commit", "--quiet", "-am", "share the multiply files");
+    await git(local, "push", "--quiet", "origin", "HEAD:main");
+  }
+
   it("ejects a change request that conflicts with another in the same merge batch", async () => {
+    await shareMultiplyFiles();
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     forge.addTicket(2, "Add multiply too", "Also multiply.", "alice");
     const driver = standardScript({
@@ -799,6 +807,7 @@ describe("factory pipeline", () => {
   });
 
   it("holds new implementation work while the review queue is full", async () => {
+    await shareMultiplyFiles();
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     forge.addTicket(2, "Add multiply again", "Also multiply.", "alice");
     const e = engine(standardScript({ implement: writeGood }), { limits: { review_queue_cap: 1 } });

@@ -2,7 +2,7 @@ import { type Job, type JobEvent, TERMINAL_STATES } from "../store/types.js";
 import { matchesAny } from "../util/glob.js";
 import type { Ctx } from "./ctx.js";
 
-/** The start of an overlap note: "waits for <id>: both change <file>" (flag `overlap_hold`). */
+/** The start of an overlap note: "waits for <id>: both change <file>" */
 export const OVERLAP_NOTE_PREFIX = "waits for ";
 const OVERLAP_NOTE_MARK = ": both change ";
 

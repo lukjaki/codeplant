@@ -151,8 +151,8 @@ data: {"event": JobEvent, "job": JobSummary}
 | `attribution` | `{ change_request, status, cause }`. With `status: inconclusive`: `{ status, reason }`, where `reason` says why bisect found no commit |
 | `ticket_status` | `{ action: "read"\|"add"\|"remove"\|"close"\|"sync", label?, error }`. A ticket status update failed; the job carried on |
 | `held` | `{ reason: QueuedReason }`. The scheduler skipped a runnable job. Behind the `factory_activity` flag; see below |
-| `overlap_held` | `{ reason: "file_overlap", text, holder, files }`. The scheduler held a job for a file overlap. Behind the `overlap_hold` flag, and only while `factory_activity` is off; see below |
-| `overlap_override` | `{ holder, files: string[] }`. A job held for an overlap waited longer than `limits.max_overlap_wait_minutes` and started while the overlap still existed. `holder` is the other job. Behind the `overlap_hold` flag |
+| `overlap_held` | `{ reason: "file_overlap", text, holder, files }`. The scheduler held a job for a file overlap. Only while `factory_activity` is off; see below |
+| `overlap_override` | `{ holder, files: string[] }`. A job held for an overlap waited longer than `limits.max_overlap_wait_minutes` and started while the overlap still existed. `holder` is the other job |
 | `error` | `{ state, message }` |
 
 ### The `held` event
@@ -168,7 +168,7 @@ The scheduler sets the job field `queued_reason` on each tick on which it skips 
 | `project_limit` | The project reached its own concurrency limit |
 | `budget` | The monthly budget is reached |
 | `usage_limit` | The job's agent driver is held until its usage limit resets |
-| `file_overlap` | Another started job of the same project plans to change the same files. The text is `waits for <job id>: both change <file>`. Only with the `overlap_hold` flag on; see below |
+| `file_overlap` | Another started job of the same project plans to change the same files. The text is `waits for <job id>: both change <file>`. See below |
 | `review_queue` | The review queue of the project is full |
 
 The production plan adds three codes. The job field `queued_text` has the readable text, and the `held` event has it as `text`:
@@ -188,7 +188,7 @@ The production plan adds three codes. The job field `queued_text` has the readab
 
 ### Overlap holds
 
-This behaviour is behind the `overlap_hold` flag. It is off by default.
+The overlap hold is always on.
 
 Before a job's first Implement run, the scheduler compares the files in the job's plan with the planned files of the other started jobs of the same project. When the files overlap, the scheduler holds the job:
 

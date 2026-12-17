@@ -571,11 +571,9 @@ async function writeHoldout(ctx: Ctx, job: Job): Promise<boolean> {
 
 export async function implement(ctx: Ctx, job: Job): Promise<boolean> {
   const project = ctx.project(job);
-  if (isOn("overlap_hold")) {
-    const fresh = await freshBase(ctx, job);
-    if (!fresh.ok) return fresh.handled;
-    job = fresh.job;
-  }
+  const fresh = await freshBase(ctx, job);
+  if (!fresh.ok) return fresh.handled;
+  job = fresh.job;
   // Holdout tests are written first, in a separate worktree Implement never sees.
   // Removing a released flag changes no behaviour: the feature's own tests are the check.
   if (project.holdout.enabled && !job.flag_removal && !existsSync(join(ctx.jobDir(job), "holdout.json"))) return writeHoldout(ctx, job);
@@ -603,7 +601,7 @@ export async function implement(ctx: Ctx, job: Job): Promise<boolean> {
 }
 
 /**
- * Flag `overlap_hold`: a job held for an overlap may wait while the base branch moves on. Before
+ * A job held for an overlap may wait while the base branch moves on. Before
  * its first Implement run, move the branch onto the current base, so the holdout tests and
  * Implement both start from it. This runs once: before the holdout tests exist, or right before
  * Implement when there are no holdout tests. A conflict escalates as the rebase path does.
