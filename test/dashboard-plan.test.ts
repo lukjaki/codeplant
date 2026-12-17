@@ -5,7 +5,6 @@ import { chartModel, estimateLabel, planProjects, STAGES, stageOf } from "../das
 import type { JobSummary, PlanLayout } from "../dashboard/src/types.ts";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { CodeplantServer } from "../src/server/server.js";
 import { SqliteStore } from "../src/store/sqlite.js";
@@ -31,7 +30,7 @@ const layout: PlanLayout = {
 };
 const jobs = [job("app-1", 1, "implementing"), job("app-2", 2, "awaiting_release"), job("app-2-c", 2, "awaiting_plan_approval", "app-2", ["app-2-b"]), job("app-2-b", 2, "verifying", "app-2")];
 
-describe("dashboard plan chart (flag production_plan)", () => {
+describe("dashboard plan chart", () => {
   let server: CodeplantServer | undefined;
   afterEach(async () => {
     await server?.stop();
@@ -39,7 +38,6 @@ describe("dashboard plan chart (flag production_plan)", () => {
   });
 
   it("AC-28 one row per ticket with the split parts as sub-rows", () => {
-    setFlag("production_plan", true);
     const m = chartModel(layout, jobs);
     expect(m.rows.map((r) => r.label)).toEqual(["#1", "#2"]);
     expect(m.rows[0]!.bar?.job_id).toBe("app-1");
@@ -50,7 +48,6 @@ describe("dashboard plan chart (flag production_plan)", () => {
   });
 
   it("AC-28 split parts stay sub-rows of the parent ticket when they have their own ticket number or are missing from the jobs", () => {
-    setFlag("production_plan", true);
     const own = [job("app-1", 1, "implementing"), job("app-2", 2, "awaiting_release"), job("app-2-c", 12, "awaiting_plan_approval", "app-2", ["app-2-b"]), job("app-2-b", 11, "verifying", "app-2")];
     const m = chartModel(layout, own);
     expect(m.rows.map((r) => r.label)).toEqual(["#1", "#2"]);
@@ -64,7 +61,6 @@ describe("dashboard plan chart (flag production_plan)", () => {
   });
 
   it("AC-28 bars are coloured by stage: plan, implement, verify, review, waiting for a human", () => {
-    setFlag("production_plan", true);
     expect(STAGES).toEqual(["plan", "implement", "verify", "review", "human"]);
     expect(["grilling", "planning", "reproducing"].map((s) => stageOf(s as JobSummary["state"]))).toEqual(["plan", "plan", "plan"]);
     expect(stageOf("implementing")).toBe("implement");
@@ -76,7 +72,6 @@ describe("dashboard plan chart (flag production_plan)", () => {
   });
 
   it("AC-28 each bar shows its range labelled as an estimate", () => {
-    setFlag("production_plan", true);
     expect(estimateLabel(t(0), t(1), t(3))).toBe("est. 1h–3h");
     expect(estimateLabel(t(0), t(2), t(2))).toBe("est. 2h");
     expect(estimateLabel(t(0), t(1 / 3), t(1))).toBe("est. 20m–1h");
@@ -87,7 +82,6 @@ describe("dashboard plan chart (flag production_plan)", () => {
   });
 
   it("AC-28 the model has the production window and a band of concurrency slots in use", () => {
-    setFlag("production_plan", true);
     const m = chartModel(layout, jobs);
     expect(m.windows).toEqual([{ start: Date.parse(t(0)), end: Date.parse(t(8)) }]);
     expect(m.band.map((s) => [s.start, s.end, s.in_use, s.over])).toEqual([
@@ -99,7 +93,6 @@ describe("dashboard plan chart (flag production_plan)", () => {
   });
 
   it("AC-28 the dashboard plan types read a real layout response from CodeplantServer", async () => {
-    setFlag("production_plan", true);
     const root = tempDir();
     const config = parseConfig({
       data_dir: join(root, "data"),
@@ -128,7 +121,6 @@ describe("dashboard plan chart (flag production_plan)", () => {
   });
 
   it("AC-28 styles.css has a bar colour for each stage, and each colour meets the contrast rule of test/dashboard-nightshift-css.test.ts", () => {
-    setFlag("production_plan", true);
     const css = readFileSync(join(import.meta.dirname, "..", "dashboard", "src", "styles.css"), "utf8");
     const lum = (hex: string) => {
       const c = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
@@ -148,7 +140,6 @@ describe("dashboard plan chart (flag production_plan)", () => {
   });
 
   it("AC-28 the plan tab shows only when the plan endpoint answers 200", async () => {
-    setFlag("production_plan", true);
     const probe = (ok: string[]) => (id: string) => (ok.includes(id) ? Promise.resolve({}) : Promise.reject(new Error(`GET /api/projects/${id}/plan: 404`)));
     expect(await planProjects(["app", "other"], probe([]))).toEqual([]);
     expect(await planProjects(["app", "other"], probe(["other"]))).toEqual(["other"]);

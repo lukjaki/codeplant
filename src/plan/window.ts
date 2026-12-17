@@ -1,7 +1,7 @@
 import type { PlanWindow, ProductionPlan } from "../store/types.js";
 
 /**
- * Production window math (flag `production_plan`, D5, D10, D12, D13). Pure functions: the clock
+ * Production window math (D5, D10, D12, D13). Pure functions: the clock
  * and the time zone come in as arguments. An undefined time zone means the server's local zone.
  */
 

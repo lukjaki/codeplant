@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 );
 `;
 
-/** Created on first use (flag `production_plan`), so a flag-off store stays as before. */
+/** Created on first use. */
 const PLANS_SCHEMA = `CREATE TABLE IF NOT EXISTS plans (project_id TEXT PRIMARY KEY, doc TEXT NOT NULL);`;
 
 type Row = Record<string, unknown>;

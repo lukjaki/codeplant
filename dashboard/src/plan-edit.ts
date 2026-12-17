@@ -1,4 +1,4 @@
-/** Pure helpers for editing the production plan chart (flag `production_plan`). No DOM types. */
+/** Pure helpers for editing the production plan chart. No DOM types. */
 
 /** The order after a drag: `jobId` moves before `beforeId`, or to the end for null. */
 export function reorder(order: readonly string[], jobId: string, beforeId: string | null): string[] {

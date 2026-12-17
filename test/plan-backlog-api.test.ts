@@ -2,14 +2,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseConfig, type Project } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { CodeplantServer } from "../src/server/server.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { emptyPlan } from "../src/store/types.js";
 import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
 
-/** The production plan backlog API (ticket #49, flag `production_plan`). */
+/** The production plan backlog API (ticket #49). */
 describe("production plan backlog API", () => {
   let server: CodeplantServer;
   let store: SqliteStore;
@@ -52,7 +51,6 @@ describe("production plan backlog API", () => {
     fetch(`${base}/api/projects/app/plan/${action}`, { method: "POST", body: JSON.stringify(body) });
 
   it("AC-30 GET plan/backlog returns only open issues without the codeplant label (FakeForge)", async () => {
-    setFlag("production_plan", true);
     await start();
     const res = await fetch(`${base}/api/projects/app/plan/backlog`);
     expect(res.status).toBe(200);
@@ -65,7 +63,6 @@ describe("production plan backlog API", () => {
   });
 
   it("AC-31 POST backlog-add adds the codeplant label through the server's forge, and the next intake creates a job at the chosen place", async () => {
-    setFlag("production_plan", true);
     await start();
     const res = await post("backlog-add", { ticket: 9, before: "app-2" });
     expect(res.status).toBe(200);
@@ -82,7 +79,6 @@ describe("production plan backlog API", () => {
   });
 
   it("AC-32 POST backlog-remove on a planned job makes it abandoned, removes the label, posts a comment ending with <!-- codeplant -->, and removes it from the order and pins", async () => {
-    setFlag("production_plan", true);
     await start();
     const res = await post("backlog-remove", { job_id: "app-2" });
     expect(res.status).toBe(200);
@@ -98,7 +94,6 @@ describe("production plan backlog API", () => {
   });
 
   it("AC-32 POST backlog-remove on a job past its first implement run answers 409 and nothing changes", async () => {
-    setFlag("production_plan", true);
     await start();
     const before = await store.getPlan("app");
     const res = await post("backlog-remove", { job_id: "app-3" });
@@ -109,13 +104,8 @@ describe("production plan backlog API", () => {
     expect(await store.getPlan("app")).toEqual(before);
   });
 
-  it("AC-33 the backlog responses contain no token, and with the flag off the backlog endpoints answer 404", async () => {
+  it("AC-33 the backlog responses contain no token", async () => {
     await start();
-    expect((await fetch(`${base}/api/projects/app/plan/backlog`)).status).toBe(404);
-    expect((await post("backlog-add", { ticket: 9, before: null })).status).toBe(404);
-    expect((await post("backlog-remove", { job_id: "app-2" })).status).toBe(404);
-    expect(forge.tickets.get(9)!.labels).not.toContain("codeplant");
-    setFlag("production_plan", true);
     const texts = [
       await (await fetch(`${base}/api/projects/app/plan/backlog`)).text(),
       await (await post("backlog-add", { ticket: 9, before: null })).text(),

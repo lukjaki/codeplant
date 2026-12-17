@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
-import { setFlag } from "../src/flags.js";
 import { extendTonight, formatHm, startNow, windowState } from "../src/plan/window.js";
 import { emptyPlan, type ProductionPlan } from "../src/store/types.js";
 
-/** Production window math (ticket #49, flag `production_plan`). */
+/** Production window math (ticket #49). */
 describe("production window", () => {
   const savedTz = process.env.TZ;
   afterEach(() => {
@@ -16,7 +15,6 @@ describe("production window", () => {
   const at = (iso: string) => new Date(iso);
 
   it("AC-11 23:00-01:00 Europe/Warsaw with a UTC clock is open at 23:30 and 00:30 and closed at 01:30", () => {
-    setFlag("production_plan", true);
     process.env.TZ = "UTC";
     const p = plan({ start: "23:00", end: "01:00" });
     // December: Warsaw is UTC+1.
@@ -28,7 +26,6 @@ describe("production window", () => {
   });
 
   it("AC-12 a project with no timezone uses the server's local time zone", () => {
-    setFlag("production_plan", true);
     const project = parseConfig({
       data_dir: "/tmp/x",
       projects: [{ id: "app", repo: "acme/app", local_path: "/tmp/x", trigger_allowlist: ["a"], approvers: ["a"] }],
@@ -55,13 +52,11 @@ describe("production window", () => {
   });
 
   it("AC-13 no window counts as open at any time", () => {
-    setFlag("production_plan", true);
     const p = { ...emptyPlan("app"), order: ["app-1"] };
     for (const h of ["00", "06", "14", "22"]) expect(windowState(p, "UTC", at(`2026-12-10T${h}:00:00Z`)).open).toBe(true);
   });
 
   it("AC-16 start now at 14:00 opens until 06:00 and the next day is 22:00-06:00", () => {
-    setFlag("production_plan", true);
     const p = plan({ start: "22:00", end: "06:00" });
     expect(windowState(p, "UTC", at("2026-12-10T14:00:00Z")).open).toBe(false);
     const r = startNow(p, "UTC", at("2026-12-10T14:00:00Z"));
@@ -75,7 +70,6 @@ describe("production window", () => {
   });
 
   it("AC-17 extend to 08:00 works, more than 24 hours or before 06:00 is refused, and the next window ends at 06:00", () => {
-    setFlag("production_plan", true);
     const p = plan({ start: "22:00", end: "06:00" });
     const now = at("2026-12-10T14:00:00Z");
     const r = extendTonight(p, "UTC", now, "08:00");

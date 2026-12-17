@@ -32,7 +32,7 @@ export function App() {
   const floor = useApp(currentFloor);
   const [tab, setTab] = useState<Tab>("floor");
   const [ops, setOps] = useState(false);
-  // The plan tab shows only for projects whose plan endpoint answers 200 (flag `production_plan`).
+  // The plan tab shows only for projects whose plan endpoint answers 200.
   const [plannable, setPlannable] = useState<string[]>([]);
   const [job, setJob] = useState<string | null>(null);
   const [station, setStation] = useState<Station | null>(null);

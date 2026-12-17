@@ -228,7 +228,7 @@ export class Engine {
       .filter((j) => !j.retry_at || j.retry_at <= nowIso)
       .filter((j) => reasons || plansEarly(j) || j.depends_on.every((d) => byId.get(d)?.state === "merged"))
       .sort((a, b) => rank(a) - rank(b) || priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
-    const plans = isOn("production_plan") ? await this.loadPlans() : new Map<string, ProductionPlan>();
+    const plans = await this.loadPlans();
     if (plans.size) candidates = await this.applyPlans(candidates, plans);
     const perProject = new Map<string, number>();
     for (const id of this.running.keys()) {
@@ -316,7 +316,7 @@ export class Engine {
     return key ? this.deps.driver(this.ctx.project(job), key).name : null;
   }
 
-  // ── production plan (flag `production_plan`) ────────────────────────────────
+  // ── production plan ────────────────────────────────
 
   private now(): Date {
     return this.deps.now?.() ?? new Date();
@@ -373,7 +373,6 @@ export class Engine {
 
   /** New tickets land at the end of a non-empty order (D1), or where an operator placed the backlog issue. */
   private async addToPlan(job: Job): Promise<void> {
-    if (!isOn("production_plan")) return;
     const plan = await this.deps.store.getPlan(job.project_id);
     const next = backlogPlacement(plan, job.ticket_number) ? placeFromBacklog(plan, job) : appendToOrder(plan, job.id);
     if (next !== plan) await this.deps.store.savePlan(next);
@@ -552,7 +551,7 @@ export class Engine {
    */
   private async setQueuedReason(job: Job, reason: QueuedReason | null, details: Record<string, unknown> = {}): Promise<void> {
     if ((job.queued_reason ?? null) === reason) return;
-    await this.deps.store.updateJob(job.id, isOn("production_plan") ? { queued_reason: reason, queued_text: null } : { queued_reason: reason });
+    await this.deps.store.updateJob(job.id, { queued_reason: reason, queued_text: null });
     if (reason === null) return;
     const text = reason === "dependency" || PLAN_REASONS.includes(reason) ? undefined : REASON_TEXT[reason as keyof typeof REASON_TEXT];
     await this.ctx.event(job, "held", { reason, ...(text ? { text } : {}), ...details });
@@ -791,7 +790,7 @@ export class Engine {
     }
     const key = `${project.id}#${ticketNumber}`;
     // An operator who added the backlog issue to the chart is the trigger, whoever applied the label.
-    const placement = isOn("production_plan") ? backlogPlacement(await store.getPlan(project.id), ticketNumber) : null;
+    const placement = backlogPlacement(await store.getPlan(project.id), ticketNumber);
     if (placement) {
       triggeredBy = placement.by;
     } else if (!triggeredBy || !project.trigger_allowlist.includes(triggeredBy)) {

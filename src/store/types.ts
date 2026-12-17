@@ -111,7 +111,7 @@ export interface Job {
   sub_issue?: number | null;
   /** The latest agent activity of the running station (flag `factory_activity`); null before the first run. */
   activity?: JobActivity | null;
-  /** Readable text for the plan reasons window, pin and plan_order (flag `production_plan`). */
+  /** Readable text for the plan reasons window, pin and plan_order. */
   queued_text?: string | null;
   /** Priority from the ticket's `codeplant:p0`..`codeplant:p3` label; p2 without one (flag `ticket_priority`). */
   priority?: Priority;
@@ -141,7 +141,7 @@ export interface JobActivity {
 /** Reasons the scheduler holds a runnable job, in the order it checks them. */
 export type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue" | "usage_limit" | "file_overlap" | "priority" | PlanReason;
 
-/** Reasons the production plan holds a job (flag `production_plan`); the text is in `queued_text`. */
+/** Reasons the production plan holds a job; the text is in `queued_text`. */
 export type PlanReason = "window" | "pin" | "plan_order";
 export const PLAN_REASONS: readonly QueuedReason[] = ["window", "pin", "plan_order"];
 
@@ -152,7 +152,7 @@ export interface PlanWindow {
 }
 
 /**
- * A project's production plan (flag `production_plan`). `order` lists job ids; `pins` maps a job id
+ * A project's production plan. `order` lists job ids; `pins` maps a job id
  * to an ISO instant it may not start before; `override` is today's window after 'Start now' or
  * 'Extend tonight', ignored once its end has passed.
  */
@@ -171,7 +171,7 @@ export interface ProductionPlan {
   updated_at: string | null;
 }
 
-/** Where the next job for `ticket` goes: before job `before`, or at the end when null (flag `production_plan`). */
+/** Where the next job for `ticket` goes: before job `before`, or at the end when null. */
 export interface BacklogPlacement {
   ticket: number;
   before: string | null;
@@ -288,9 +288,9 @@ export interface JobStore {
   /** Every heartbeat, ordered by host and pid. Empty while `factory_activity` is off. */
   listHeartbeats(): Promise<Heartbeat[]>;
 
-  /** The project's production plan, or an empty plan (flag `production_plan`). */
+  /** The project's production plan, or an empty plan. */
   getPlan(projectId: string): Promise<ProductionPlan>;
-  /** Insert or replace the project's production plan (flag `production_plan`). */
+  /** Insert or replace the project's production plan. */
   savePlan(plan: ProductionPlan): Promise<void>;
   savePlan(projectId: string, plan: Partial<ProductionPlan>): Promise<void>;
 
@@ -300,8 +300,9 @@ export interface JobStore {
 export function newJob(projectId: string, ticketNumber: number, now: string, init: JobPatch & { id?: string } = {}): Job {
   const { id, ...rest } = init;
   const activity = {
-    ...(isOn("factory_activity") ? { queued_reason: null, activity: null } : {}),
-    ...(isOn("production_plan") ? { queued_reason: null, queued_text: null } : {}),
+    ...(isOn("factory_activity") ? { activity: null } : {}),
+    queued_reason: null,
+    queued_text: null,
   };
   const subIssue = { sub_issue: null, plan_triggers: [], plan_approved: false };
   const priority = isOn("ticket_priority") ? { priority: "p2" as Priority, runnable_since: now } : {};

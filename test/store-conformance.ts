@@ -311,8 +311,7 @@ export function storeConformance(name: string, make: () => Promise<JobStore>): v
 
     describe("production plan", () => {
       it("AC-3 saves and reads back the order, pins and window", async () => {
-        setFlag("production_plan", true);
-        expect(await store.getPlan("p1")).toEqual(emptyPlan("p1"));
+            expect(await store.getPlan("p1")).toEqual(emptyPlan("p1"));
         const plan: ProductionPlan = {
           project_id: "p1",
           order: ["p1-2", "p1-1"],
@@ -331,8 +330,7 @@ export function storeConformance(name: string, make: () => Promise<JobStore>): v
       });
 
       it("AC-3 saves a partial plan given with a project id and replaces the stored plan", async () => {
-        setFlag("production_plan", true);
-        await store.savePlan("p1", {
+            await store.savePlan("p1", {
           order: ["p1-2", "p1-1"],
           pins: { "p1-1": "2026-03-02T01:00:00.000Z" },
           window: { start: "22:00", end: "06:00" },
@@ -348,8 +346,7 @@ export function storeConformance(name: string, make: () => Promise<JobStore>): v
       });
 
       it("AC-31 a saved plan with backlog placements reads back the same", async () => {
-        setFlag("production_plan", true);
-        const backlog = [
+            const backlog = [
           { ticket: 9, before: "p1-1", by: "alice", at: "2026-03-01T14:00:00.000Z" },
           { ticket: 10, before: null, by: "bob", at: "2026-03-01T15:00:00.000Z" },
         ];

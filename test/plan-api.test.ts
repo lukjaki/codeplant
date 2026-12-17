@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { Sessions } from "../src/server/auth.js";
 import { CodeplantServer } from "../src/server/server.js";
@@ -10,7 +9,7 @@ import { SqliteStore } from "../src/store/sqlite.js";
 import { emptyPlan } from "../src/store/types.js";
 import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
 
-/** The production plan API (ticket #49, flag `production_plan`). */
+/** The production plan API (ticket #49). */
 describe("production plan API", () => {
   let server: CodeplantServer;
   let store: SqliteStore;
@@ -46,15 +45,7 @@ describe("production plan API", () => {
   const post = (action: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(`${base}/api/projects/app/plan/${action}`, { method: "POST", body: JSON.stringify(body), headers });
 
-  it("AC-1 the plan endpoints answer 404 with the flag off", async () => {
-    await start(false);
-    expect((await fetch(`${base}/api/projects/app/plan`)).status).toBe(404);
-    expect((await post("order", { order: ["app-2", "app-1"] })).status).toBe(404);
-    expect((await post("start-now", {})).status).toBe(404);
-  });
-
   it("AC-16 POST start-now at 14:00 opens the window until 06:00", async () => {
-    setFlag("production_plan", true);
     await start(false);
     expect((await post("window", { window: { start: "22:00", end: "06:00" } })).status).toBe(200);
     const res = await post("start-now", {});
@@ -65,7 +56,6 @@ describe("production plan API", () => {
   });
 
   it("AC-17 POST extend accepts 08:00 and answers 400 for more than 24 hours and for a time before 06:00", async () => {
-    setFlag("production_plan", true);
     await start(false);
     await post("window", { window: { start: "22:00", end: "06:00" } });
     expect((await post("extend", { end: "2026-12-11T23:00:00Z" })).status).toBe(400);
@@ -76,7 +66,6 @@ describe("production plan API", () => {
   });
 
   it("AC-18 a viewer and an operator of another project get 403 on every plan-changing endpoint and the plan does not change", async () => {
-    setFlag("production_plan", true);
     await start(true);
     const before = { ...emptyPlan("app"), order: ["app-1", "app-2"] };
     await store.savePlan(before);
@@ -95,7 +84,6 @@ describe("production plan API", () => {
   });
 
   it("AC-19 an operator, an admin and the local user change the order, and a plan event has the user's login", async () => {
-    setFlag("production_plan", true);
     await start(true);
     expect((await post("order", { order: ["app-2", "app-1"] }, as("olivia", ["app"]))).status).toBe(200);
     expect((await store.getPlan("app")).order).toEqual(["app-2", "app-1"]);
@@ -109,7 +97,6 @@ describe("production plan API", () => {
   });
 
   it("AC-20 moving or pinning a job past its first implement run answers 409 and the order does not change", async () => {
-    setFlag("production_plan", true);
     await start(false);
     await store.savePlan({ ...emptyPlan("app"), order: ["app-3", "app-1", "app-2"] });
     expect((await post("order", { order: ["app-1", "app-3", "app-2"] })).status).toBe(409);
@@ -119,7 +106,6 @@ describe("production plan API", () => {
   });
 
   it("AC-20 moving a job that has not started past a started job answers 200", async () => {
-    setFlag("production_plan", true);
     await start(false);
     await store.savePlan({ ...emptyPlan("app"), order: ["app-1", "app-3", "app-2"] });
     expect((await post("order", { order: ["app-2", "app-1", "app-3"] })).status).toBe(200);
@@ -130,7 +116,6 @@ describe("production plan API", () => {
   });
 
   it("AC-20 the pins path also refuses to pin a job past its first implement run with 409", async () => {
-    setFlag("production_plan", true);
     await start(false);
     await store.savePlan({ ...emptyPlan("app"), order: ["app-3", "app-1", "app-2"] });
     expect((await post("pins", { job_id: "app-3", at: "2026-12-11T02:00:00Z" })).status).toBe(409);

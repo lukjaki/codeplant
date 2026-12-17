@@ -181,7 +181,6 @@ export class GitLabForge implements Forge {
   }
 
   async listBacklog(label: string): Promise<BacklogTicket[]> {
-    requireProductionPlanFlag("listBacklog");
     const issues = await this.paginate<GLIssue>(this.projectPath("/issues"), { state: "opened", "not[labels]": label });
     return issues
       .filter((issue) => !(issue.labels ?? []).includes(label))
@@ -390,8 +389,4 @@ export class GitLabForge implements Forge {
   async createLabel(name: string, opts: { color: string; description: string }): Promise<void> {
     await this.send("POST", this.projectPath("/labels"), {}, { name, color: `#${opts.color}`, description: opts.description });
   }
-}
-
-function requireProductionPlanFlag(method: string): void {
-  if (!isOn("production_plan")) throw new Error(`GitLabForge.${method} needs the production_plan feature flag`);
 }

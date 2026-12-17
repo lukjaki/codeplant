@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { setFlag } from "../src/flags.js";
 import { GitHubForge } from "../src/forge/github.js";
 import { GitLabForge } from "../src/forge/gitlab.js";
 
@@ -54,7 +53,6 @@ function gitlab() {
 
 describe("Forge.listBacklog", () => {
   it("AC-30 GitHubForge.listBacklog returns only open issues without the codeplant label and skips pull requests", async () => {
-    setFlag("production_plan", true);
     const { forge, calls } = github();
     expect(await forge.listBacklog("codeplant")).toEqual([
       { number: 1, title: "Issue 1", url: "https://github.com/acme/app/issues/1" },
@@ -64,7 +62,6 @@ describe("Forge.listBacklog", () => {
   });
 
   it("AC-30 GitLabForge.listBacklog asks for state=opened and not[labels]=codeplant and returns those issues", async () => {
-    setFlag("production_plan", true);
     const { forge, calls } = gitlab();
     expect(await forge.listBacklog("codeplant")).toEqual([
       { number: 7, title: "Seven", url: "https://gitlab.example.com/group/repo/-/issues/7" },
@@ -73,10 +70,7 @@ describe("Forge.listBacklog", () => {
     expect(calls[0]!.url.searchParams.get("not[labels]")).toBe("codeplant");
   });
 
-  it("AC-30 listBacklog throws on both adapters with production_plan off, and works after setFlag on", async () => {
-    await expect(github().forge.listBacklog("codeplant")).rejects.toThrow(/production_plan/);
-    await expect(gitlab().forge.listBacklog("codeplant")).rejects.toThrow(/production_plan/);
-    setFlag("production_plan", true);
+  it("AC-30 listBacklog works on both adapters", async () => {
     expect(await github().forge.listBacklog("codeplant")).toHaveLength(2);
     expect(await gitlab().forge.listBacklog("codeplant")).toHaveLength(1);
   });

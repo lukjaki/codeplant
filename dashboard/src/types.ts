@@ -170,7 +170,7 @@ export interface ActivityStatus {
   projects: ActivityProject[];
 }
 
-/** Production plan (flag `production_plan`): GET /api/projects/<id>/plan. */
+/** Production plan: GET /api/projects/<id>/plan. */
 export interface ProductionPlan {
   project_id: string;
   order: string[];
@@ -220,14 +220,14 @@ export interface PlanLayout {
   concurrency: { project_in_use: number; project_limit: number; global_in_use: number; global_limit: number };
 }
 
-/** The answer of a plan-changing POST (flag `production_plan`). */
+/** The answer of a plan-changing POST. */
 export interface PlanChangeResponse {
   plan: ProductionPlan;
   window_state: PlanWindowState;
 }
 
 /** POST /plan/order: the new plan, or a 409 refusal with the connected items to move together. */
-/** An open issue without the trigger label, from GET plan/backlog (flag `production_plan`). */
+/** An open issue without the trigger label, from GET plan/backlog. */
 export interface BacklogIssue {
   number: number;
   title: string;

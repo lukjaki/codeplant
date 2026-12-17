@@ -40,7 +40,7 @@ export const ProjectSchema = z.object({
   base_branch: z.string().default("main"),
   remote: z.string().default("origin"),
   trigger_label: z.string().default("codeplant"),
-  /** IANA time zone for the production window (flag `production_plan`); unset means the server's zone. */
+  /** IANA time zone for the production window; unset means the server's zone. */
   timezone: z
     .string()
     .refine((tz) => {

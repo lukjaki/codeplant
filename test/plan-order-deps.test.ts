@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { dependencyConflicts, moveTogether } from "../src/plan/order.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { Sessions } from "../src/server/auth.js";
@@ -93,7 +92,6 @@ describe("production plan API (dependencies)", () => {
     fetch(`${base}/api/projects/app/plan/${action}`, { method: "POST", body: JSON.stringify(body), headers });
 
   it("AC-21 POST /plan/order with c before b answers 409, lists b and c, and the saved order does not change", async () => {
-    setFlag("production_plan", true);
     await start(false);
     const res = await post("order", { order: ["x", "c", "y", "b"] });
     expect(res.status).toBe(409);
@@ -104,7 +102,6 @@ describe("production plan API (dependencies)", () => {
   });
 
   it("AC-22 POST /plan/move with the connected items of the refusal moves b and c together to the new place, with b before c", async () => {
-    setFlag("production_plan", true);
     await start(false);
     const refused = (await (await post("order", { order: ["x", "c", "y", "b"] })).json()) as { connected: string[] };
     const res = await post("move", { job_ids: refused.connected, before: "x" });
@@ -116,15 +113,9 @@ describe("production plan API (dependencies)", () => {
   });
 
   it("AC-22 a viewer gets 403 from /plan/move and the order does not change", async () => {
-    setFlag("production_plan", true);
     await start(true);
     const viewer = { cookie: `codeplant_session=${sessions.issue("victor", ["app"])}` };
     expect((await post("move", { job_ids: ["b", "c"], before: "x" }, viewer)).status).toBe(403);
     expect((await store.getPlan("app")).order).toEqual(["x", "b", "y", "c"]);
-  });
-
-  it("AC-22 POST /plan/move answers 404 with the flag off", async () => {
-    await start(false);
-    expect((await post("move", { job_ids: ["b", "c"], before: "x" })).status).toBe(404);
   });
 });

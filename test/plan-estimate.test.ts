@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { estimateFor, type HistoryEntry } from "../src/plan/estimate.js";
 import { readHistory } from "../src/plan/history.js";
 import { SqliteStore } from "../src/store/sqlite.js";
@@ -14,13 +13,12 @@ import { planMd } from "./plan-fixtures.js";
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 
-describe("plan estimates (flag production_plan)", () => {
+describe("plan estimates", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
   it("AC-23 a job without a plan gets the median with 3 or more finished jobs, and 1 to 3 hours with fewer", () => {
-    setFlag("production_plan", true);
     const h = (hours: number): HistoryEntry => ({ duration_ms: hours * HOUR, steps: null });
     expect(estimateFor(null, [])).toEqual({ low_ms: HOUR, high_ms: 3 * HOUR });
     expect(estimateFor(null, [h(5), h(7)])).toEqual({ low_ms: HOUR, high_ms: 3 * HOUR });
@@ -29,7 +27,6 @@ describe("plan estimates (flag production_plan)", () => {
   });
 
   it("AC-24 a job with N plan steps gets the 25th to 75th percentile per step times N, and 20N to 60N minutes with fewer than 3 finished jobs", () => {
-    setFlag("production_plan", true);
     expect(estimateFor(4, [])).toEqual({ low_ms: 80 * MIN, high_ms: 240 * MIN });
     expect(estimateFor(4, [{ duration_ms: HOUR, steps: 2 }, { duration_ms: HOUR, steps: null }])).toEqual({ low_ms: 80 * MIN, high_ms: 240 * MIN });
     // per step: 10, 20, 30, 40, 50 minutes → 25th = 20, 75th = 40
@@ -62,7 +59,6 @@ describe("plan estimates (flag production_plan)", () => {
   }
 
   it("AC-23 history reads plan-approval-to-change-request durations from a SqliteStore with real events", async () => {
-    setFlag("production_plan", true);
     const { store, engine, finished } = await setup();
     await finished(1, "2026-12-01T10:00:00Z", 2, null);
     await finished(2, "2026-12-02T10:00:00Z", 4, null);
@@ -74,7 +70,6 @@ describe("plan estimates (flag production_plan)", () => {
   });
 
   it("AC-24 history reads the step count of each finished job from its stored plan.md", async () => {
-    setFlag("production_plan", true);
     const { store, engine, finished } = await setup();
     await finished(1, "2026-12-01T10:00:00Z", 2, 4);
     await finished(2, "2026-12-02T10:00:00Z", 3, 3);
