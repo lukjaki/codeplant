@@ -1351,6 +1351,34 @@ size: { files: 2, est_lines: 8 }
 
       const notices = (ticket = 1) => forge.commentsOn(ticket).map((c) => c.body);
 
+      it("AC-12 /abandon on the sub-issue of one part in review abandons only that part and leaves the other part in review", async () => {
+        setFlag("sub_issues", true);
+        const script = featureHandlers(parallelPlan);
+        const e = await startSplit(
+          standardScript({
+            ...script,
+            implement: (ctx) => {
+              if (!ctx.brief.includes("Your acceptance criteria: AC-2")) return script.implement(ctx);
+              // A square that does not need multiply, so both parts verify on their own.
+              ctx.write("src/flags.mjs", "export const flags = { square: false };\n");
+              ctx.write("src/square.mjs", 'import { flags } from "./flags.mjs";\nexport const square = (a) => {\n  if (!flags.square) throw new Error("square is off");\n  return a * a;\n};\n');
+              ctx.write("test/square.test.mjs", 'import { flags } from "../src/flags.mjs";\nimport { square } from "../src/square.mjs";\n// AC-2 squares\nflags.square = true;\nif (square(3) !== 9) throw new Error("AC-2 failed");\n');
+              ctx.write(".codeplant/out/implement.json", implementReport([{ ac: "AC-2", file: "test/square.test.mjs", name: "AC-2 squares" }]));
+            },
+          }),
+        );
+        await approveParent(e);
+        expect((await job("app-1-a")).state).toBe("in_review");
+        expect((await job("app-1-b")).state).toBe("in_review");
+        forge.comment(3, "alice", "/abandon");
+        await e.runUntilIdle();
+        expect((await job("app-1-b")).state).toBe("abandoned");
+        expect((await job("app-1-a")).state).toBe("in_review");
+        expect((await job("app-1")).state).toBe("done");
+        expect(forge.closedNotPlanned).toEqual([3]);
+        expect(forge.commentsOn(1).some((c) => c.body.includes("`app-1-b` (#3) is abandoned"))).toBe(true);
+      });
+
       it("AC-12 /abandon on one sub-issue abandons only that part, closes its sub-issue as not planned and posts a parent notice naming the part", async () => {
         setFlag("sub_issues", true);
         const e = await startSplit(featureScript());
