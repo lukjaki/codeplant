@@ -164,6 +164,8 @@ export interface ProductionPlan {
   override: { start: string; end: string } | null;
   /** Job ids whose bar reflow moved to a later window; cleared at the next operator change. */
   moved?: string[];
+  /** Window start (ISO) of each bar after the last operator change; reflow into a later window marks the bar as moved (D16). */
+  baseline?: Record<string, string>;
   updated_at: string | null;
 }
 

@@ -163,3 +163,53 @@ export interface ActivityStatus {
   factory: FactoryStatus;
   projects: ActivityProject[];
 }
+
+/** Production plan (flag `production_plan`): GET /api/projects/<id>/plan. */
+export interface ProductionPlan {
+  project_id: string;
+  order: string[];
+  pins: Record<string, string>;
+  window: { start: string; end: string } | null;
+  override: { start: string; end: string } | null;
+  moved?: string[];
+  updated_at: string | null;
+}
+
+export interface PlanWindowState {
+  open: boolean;
+  today: { start: string; end: string } | null;
+  opensAt: string | null;
+}
+
+export interface PlanResponse {
+  plan: ProductionPlan;
+  timezone: string | null;
+  window_state: PlanWindowState;
+}
+
+/** One bar of the plan chart: the estimate runs from `end_low` to `end_high`. */
+export interface PlanBar {
+  job_id: string;
+  state: JobState;
+  start: string;
+  end_low: string;
+  end_high: string;
+  moved: boolean;
+  /** plan, implement, verify, review or human (waiting for a human). */
+  stage?: "plan" | "implement" | "verify" | "review" | "human";
+  ticket_number?: number | null;
+  /** The job a split part was split from. */
+  parent_job_id?: string | null;
+  /** The split parts this job depends on. */
+  depends_on?: string[];
+}
+
+/** GET /api/projects/<id>/plan/layout. */
+export interface PlanLayout {
+  bars: PlanBar[];
+  windows: { start: string; end: string }[];
+  window_state: PlanWindowState;
+  timezone: string | null;
+  now: string;
+  concurrency: { project_in_use: number; project_limit: number; global_in_use: number; global_limit: number };
+}

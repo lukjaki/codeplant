@@ -350,3 +350,30 @@ table.compact td { font-family: var(--font-mono); font-size: 12px; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* Production plan chart (flag production_plan). Each stage has one bar colour with dark text. */
+.plan-view { padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); }
+.plan-head { display: flex; gap: var(--space-4); align-items: center; flex-wrap: wrap; }
+.plan-legend { display: flex; gap: var(--space-3); list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.plan-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; }
+.plan-chart { position: relative; display: flex; flex-direction: column; gap: var(--space-2); }
+.plan-grid { position: absolute; inset: 0 0 0 160px; pointer-events: none; }
+.plan-window { position: absolute; top: 0; bottom: 0; background: var(--steel-850); border-left: 1px solid var(--sodium-edge); border-right: 1px solid var(--sodium-edge); }
+.plan-now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--alarm-500); }
+.plan-row { position: relative; }
+.plan-row h3 { margin: 0; font-size: 13px; }
+.plan-parts { padding-left: var(--space-3); }
+.plan-track { position: relative; display: flex; align-items: center; height: 24px; }
+.plan-label { width: 160px; flex: none; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-lane { position: relative; flex: 1; height: 100%; }
+.plan-bar { position: absolute; top: 3px; bottom: 3px; border-radius: 3px; font-size: 11px; padding: 0 4px; overflow: hidden; white-space: nowrap; }
+.plan-bar.moved { outline: 2px dashed var(--alarm-300); outline-offset: 1px; }
+.plan-range { position: absolute; top: 9px; bottom: 9px; opacity: 0.5; border-radius: 0 3px 3px 0; }
+.plan-bar.stage-plan, .plan-swatch.stage-plan, .plan-range.stage-plan { background: #8fb3ff; color: var(--steel-950); }
+.plan-bar.stage-implement, .plan-swatch.stage-implement, .plan-range.stage-implement { background: #f2c14e; color: var(--steel-950); }
+.plan-bar.stage-verify, .plan-swatch.stage-verify, .plan-range.stage-verify { background: #7fd1a8; color: var(--steel-950); }
+.plan-bar.stage-review, .plan-swatch.stage-review, .plan-range.stage-review { background: #c9a6ff; color: var(--steel-950); }
+.plan-bar.stage-human, .plan-swatch.stage-human, .plan-range.stage-human { background: #b5b0a3; color: var(--steel-950); }
+.plan-band { border-top: 1px solid var(--steel-600); }
+.plan-slot { position: absolute; top: 3px; bottom: 3px; background: var(--steel-700); color: var(--bone-100); font-size: 11px; text-align: center; }
+.plan-slot.over { background: var(--alarm-900); color: var(--alarm-200); }

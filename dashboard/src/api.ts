@@ -1,5 +1,5 @@
 import { probeStatus } from "./activity.ts";
-import type { ActivityStatus, JobDetail, JobEvent, JobSummary, Ledger, Me, Project, ReplayFrom, StationStats, Status } from "./types.ts";
+import type { ActivityStatus, JobDetail, JobEvent, JobSummary, Ledger, Me, PlanLayout, PlanResponse, Project, ReplayFrom, StationStats, Status } from "./types.ts";
 
 /** Thrown for any 401 so the app can show the forge sign-in button. */
 export class UnauthorizedError extends Error {
@@ -49,6 +49,10 @@ export const api = {
   events: (after: number, limit = 5000) => json<JobEvent[]>(`/api/events?after=${after}&limit=${limit}`),
   ledger: (projectId: string) => json<Ledger>(`/api/ledger?project=${enc(projectId)}`),
   stations: () => json<StationStats[]>("/api/stations"),
+  /** With `production_plan` on: the project's plan. With the flag off the server answers 404. */
+  plan: (projectId: string) => json<PlanResponse>(`/api/projects/${enc(projectId)}/plan`),
+  /** With `production_plan` on: the chart layout of the project's plan. */
+  planLayout: (projectId: string) => json<PlanLayout>(`/api/projects/${enc(projectId)}/plan/layout`),
   cancel: (id: string) => json<{ ok: boolean }>(`/api/jobs/${enc(id)}/cancel`, { method: "POST" }),
   replay: (id: string, from: ReplayFrom) =>
     json<{ ok: boolean }>(`/api/jobs/${enc(id)}/replay`, {

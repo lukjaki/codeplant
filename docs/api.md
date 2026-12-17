@@ -29,6 +29,7 @@
 | POST | `/api/jobs/:id/cancel` | operator | `{ "ok": true }`. Moves the job to `abandoned` |
 | POST | `/api/jobs/:id/replay` | operator | Body `{ "from": "plan"\|"implement"\|"verify"\|"review" }`. Re-runs from that station |
 | GET | `/api/projects/:id/plan` | viewer | `{ plan, timezone, window_state }`. Flag `production_plan` |
+| GET | `/api/projects/:id/plan/layout` | viewer | `{ bars, windows, window_state, timezone, now, concurrency }`. Each bar has `job_id`, `state`, `stage`, `ticket_number`, `parent_job_id`, `start`, `end_low`, `end_high`, `moved` and `depends_on`. A pinned bar keeps its time, and unpinned bars fill the free time before it. `end_low` to `end_high` is the estimate. `concurrency` has `project_in_use`, `project_limit`, `global_in_use` and `global_limit`. Flag `production_plan` |
 | POST | `/api/projects/:id/plan/order` | operator | Body `{ "order": ["<job id>", …] }`. 409 if a job past its first implement run moves. Flag `production_plan` |
 | POST | `/api/projects/:id/plan/pin` (also `/plan/pins`) | operator | Body `{ "job_id": "…", "at": "<ISO date and time>" \| null }`. `null` clears the pin. 409 for a job past its first implement run. Flag `production_plan` |
 | POST | `/api/projects/:id/plan/window` | operator | Body `{ "window": { "start": "HH:MM", "end": "HH:MM" } \| null }`. `null` removes the window. Flag `production_plan` |
