@@ -24,6 +24,7 @@ import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
 import { findOverlap, type Holder, isHolder, isOverlapNote, overlapNote, plannedFiles } from "./overlap.js";
 import { nextAgentKey, STATIONS } from "./stations.js";
+import { watchSplitParents } from "./split-gate.js";
 import { sweep } from "./sweep.js";
 import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 
@@ -113,6 +114,13 @@ export class Engine {
     for (const job of await store.listJobs({ activeOnly: true })) {
       if (!WAITING_STATES.includes(job.state) || job.state === "queued_for_merge" || this.running.has(job.id)) continue;
       if (await this.guard(job, () => (job.state === "in_review" ? handleChangeRequest(this.ctx, job) : handleTicketComments(this.ctx, job)))) progress++;
+    }
+    if (isOn("sub_issues")) {
+      try {
+        progress += await watchSplitParents(this.ctx, this.running);
+      } catch (e) {
+        this.log(`split parent watch failed: ${(e as Error).message}`);
+      }
     }
 
     // Station runs, scheduled within caps.

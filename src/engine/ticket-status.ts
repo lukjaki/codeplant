@@ -78,6 +78,9 @@ export async function syncTicketStatus(ctx: Ctx, job: Job, to: JobState): Promis
       }
     }
 
+    if (to === "merged" && isOn("sub_issues") && job.sub_issue != null) {
+      await attempt("close", () => forge.closeTicket(ticket));
+    }
     if (to === "merged" && (await allSiblingsMerged(ctx, job))) {
       await attempt("close", () => forge.closeTicket(job.ticket_number));
     }

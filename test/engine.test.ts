@@ -1348,6 +1348,165 @@ size: { files: 2, est_lines: 8 }
         expect(partBrief).toContain("Group `app-1-b`: AC-2 (after `app-1-a`).");
         expect(partBrief).toContain("Every part ships behind the feature flag `square`");
       });
+
+      const notices = (ticket = 1) => forge.commentsOn(ticket).map((c) => c.body);
+
+      it("AC-12 /abandon on the sub-issue of one part in review abandons only that part and leaves the other part in review", async () => {
+        setFlag("sub_issues", true);
+        const script = featureHandlers(parallelPlan);
+        const e = await startSplit(
+          standardScript({
+            ...script,
+            implement: (ctx) => {
+              if (!ctx.brief.includes("Your acceptance criteria: AC-2")) return script.implement(ctx);
+              // A square that does not need multiply, so both parts verify on their own.
+              ctx.write("src/flags.mjs", "export const flags = { square: false };\n");
+              ctx.write("src/square.mjs", 'import { flags } from "./flags.mjs";\nexport const square = (a) => {\n  if (!flags.square) throw new Error("square is off");\n  return a * a;\n};\n');
+              ctx.write("test/square.test.mjs", 'import { flags } from "../src/flags.mjs";\nimport { square } from "../src/square.mjs";\n// AC-2 squares\nflags.square = true;\nif (square(3) !== 9) throw new Error("AC-2 failed");\n');
+              ctx.write(".codeplant/out/implement.json", implementReport([{ ac: "AC-2", file: "test/square.test.mjs", name: "AC-2 squares" }]));
+            },
+          }),
+        );
+        await approveParent(e);
+        expect((await job("app-1-a")).state).toBe("in_review");
+        expect((await job("app-1-b")).state).toBe("in_review");
+        forge.comment(3, "alice", "/abandon");
+        await e.runUntilIdle();
+        expect((await job("app-1-b")).state).toBe("abandoned");
+        expect((await job("app-1-a")).state).toBe("in_review");
+        expect((await job("app-1")).state).toBe("done");
+        expect(forge.closedNotPlanned).toEqual([3]);
+        expect(forge.commentsOn(1).some((c) => c.body.includes("`app-1-b` (#3) is abandoned"))).toBe(true);
+      });
+
+      it("AC-12 /abandon on one sub-issue abandons only that part, closes its sub-issue as not planned and posts a parent notice naming the part", async () => {
+        setFlag("sub_issues", true);
+        const e = await startSplit(featureScript());
+        await approveParent(e);
+        expect((await job("app-1-a")).state).toBe("in_review");
+        expect((await job("app-1-b")).state).toBe("awaiting_plan_approval");
+        forge.comment(2, "alice", "/abandon");
+        await e.runUntilIdle();
+        expect((await job("app-1-a")).state).toBe("abandoned");
+        expect((await job("app-1-b")).state).toBe("awaiting_plan_approval");
+        expect((await job("app-1")).state).toBe("done");
+        expect(forge.closedNotPlanned).toEqual([2]);
+        expect(notices(1).some((b) => b.includes("`app-1-a` (#2) is abandoned"))).toBe(true);
+        expect(forge.tickets.get(1)!.state).toBe("open");
+      });
+
+      it("AC-12 /abandon on a sub-issue at the parent gate abandons only that part", async () => {
+        setFlag("sub_issues", true);
+        const e = await startSplit(featureScript());
+        forge.comment(3, "alice", "/abandon");
+        await e.runUntilIdle();
+        expect((await job("app-1-b")).state).toBe("abandoned");
+        expect((await job("app-1-a")).state).toBe("awaiting_plan_approval");
+        expect((await job("app-1")).state).toBe("awaiting_plan_approval");
+        expect(forge.closedNotPlanned).toEqual([3]);
+        expect(notices(1).some((b) => b.includes("`app-1-b` (#3) is abandoned"))).toBe(true);
+      });
+
+      it("AC-13 /abandon on the parent ticket abandons every open part job and the parent job (at the parent gate and after set approval)", async () => {
+        setFlag("sub_issues", true);
+        const e = await startSplit(featureScript());
+        expect((await job("app-1")).state).toBe("awaiting_plan_approval");
+        forge.comment(1, "alice", "/abandon");
+        await e.runUntilIdle();
+        expect((await job("app-1")).state).toBe("abandoned");
+        expect((await job("app-1-a")).state).toBe("abandoned");
+        expect((await job("app-1-b")).state).toBe("abandoned");
+        expect(forge.closedNotPlanned.sort()).toEqual([2, 3]);
+        expect(notices(1).some((b) => b.includes("is abandoned and its sub-issue"))).toBe(false);
+      });
+
+      it("AC-13 /abandon on the parent ticket after set approval abandons every open part job and the parent job", async () => {
+        setFlag("sub_issues", true);
+        const e = await startSplit(featureScript());
+        await approveParent(e);
+        expect((await job("app-1")).state).toBe("done");
+        expect((await job("app-1-a")).state).toBe("in_review");
+        expect((await job("app-1-b")).state).toBe("awaiting_plan_approval");
+        forge.comment(1, "alice", "/abandon");
+        await e.runUntilIdle();
+        expect((await job("app-1")).state).toBe("abandoned");
+        expect((await job("app-1-a")).state).toBe("abandoned");
+        expect((await job("app-1-b")).state).toBe("abandoned");
+        expect(forge.closedNotPlanned.sort()).toEqual([2, 3]);
+        expect(await store.getJob("app-1-flag")).toBeUndefined();
+      });
+
+      it("AC-14 a merged part closes its sub-issue and the parent ticket stays open until the flag-removal change request merges", async () => {
+        setFlag("sub_issues", true);
+        const e = await startSplit(featureScript());
+        await approveParent(e);
+        forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
+        await e.runUntilIdle();
+        expect((await job("app-1-a")).state).toBe("merged");
+        expect(forge.closedTickets).toEqual([2]);
+        forge.crComment(crFor("codeplant/1-b").number, "alice", "/merge");
+        await e.runUntilIdle();
+        expect((await job("app-1-b")).state).toBe("merged");
+        expect(forge.closedTickets).toEqual([2, 3]);
+        expect(forge.tickets.get(1)!.state).toBe("open");
+        expect((await job("app-1-flag")).state).toBe("awaiting_release");
+        forge.comment(1, "alice", "/release");
+        await e.runUntilIdle();
+        forge.crComment(crFor("codeplant/1-flag").number, "alice", "/merge");
+        await e.runUntilIdle();
+        expect((await job("app-1-flag")).state).toBe("merged");
+        expect(forge.closedTickets).toEqual([2, 3, 1]);
+      });
+
+      it("AC-15 a split with no flag closes every sub-issue and the parent ticket when every part has merged", async () => {
+        setFlag("sub_issues", true);
+        const script = featureHandlers(splitPlan().replace("flag: square\n", "").replace('"+test/multiply.test.mjs"', '"test/multiply.test.mjs"'));
+        const bugSpec = spec(1, twoAcs)
+          .replace("work_type: feature", "work_type: bug")
+          .replace("acceptance_criteria:", 'repro:\n  steps: ["call multiply(2, 3)"]\n  expected: "6"\n  actual: "throws"\nacceptance_criteria:');
+        const e = await startSplit(
+          standardScript({
+            ...script,
+            grill: (ctx) => ctx.write(".codeplant/out/spec.md", bugSpec),
+            reproduce: (ctx) => {
+              ctx.write("test/multiply.test.mjs", MULTIPLY_TEST);
+              ctx.write(
+                ".codeplant/out/repro.json",
+                JSON.stringify({ contract: "codeplant/0.1", mode: "automated", ac: "AC-1", test: { file: "test/multiply.test.mjs", name: "AC-1 multiplies two numbers", expected_failure: "multiply.mjs" } }),
+              );
+            },
+          }),
+        );
+        expect((await job("app-1-a")).feature_flag).toBeNull();
+        await approveParent(e);
+        forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
+        await e.runUntilIdle();
+        expect(forge.closedTickets).toEqual([2]);
+        forge.crComment(crFor("codeplant/1-b").number, "alice", "/merge");
+        await e.runUntilIdle();
+        expect((await job("app-1-b")).state).toBe("merged");
+        expect(await store.getJob("app-1-flag")).toBeUndefined();
+        expect(forge.closedTickets).toEqual([2, 3, 1]);
+      });
+
+      it("AC-22 /release on the parent after every part with a sub-issue merged creates the flag-removal job on the parent ticket", async () => {
+        setFlag("sub_issues", true);
+        const e = await startSplit(featureScript());
+        await approveParent(e);
+        forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
+        await e.runUntilIdle();
+        forge.crComment(crFor("codeplant/1-b").number, "alice", "/merge");
+        await e.runUntilIdle();
+        const removal = await job("app-1-flag");
+        expect(removal.state).toBe("awaiting_release");
+        expect(removal.ticket_number).toBe(1);
+        expect(removal.sub_issue ?? null).toBeNull();
+        expect(forge.commentsOn(1).at(-1)?.body).toContain("ready to release");
+        forge.comment(1, "alice", "/release");
+        await e.runUntilIdle();
+        expect((await job("app-1-flag")).state).toBe("in_review");
+        expect(crFor("codeplant/1-flag").title).toContain("[remove flag square]");
+      });
     });
 
     it("splits after /approve-plan when a group needs a human check", async () => {

@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { isOn } from "../flags.js";
 import { renderNotice, renderSplitGate } from "../render.js";
-import type { Job } from "../store/types.js";
+import { isCodeplantComment, parseCommands } from "../commands.js";
+import { type Job, TERMINAL_STATES } from "../store/types.js";
 import { headSha, startRebase } from "../workspace.js";
 import type { Ctx } from "./ctx.js";
 import { handleTicketComments } from "./human.js";
@@ -114,4 +115,63 @@ export async function noticeBlockedPart(ctx: Ctx, job: Job, reason: string): Pro
       parent.ticket_number,
       renderNotice(`codeplant: the part \`${job.id}\` (#${job.sub_issue}) needs a human before the set can be approved: ${reason} See its sub-issue.`),
     );
+}
+
+/**
+ * A part with a sub-issue became `abandoned`: close its sub-issue as not planned, and tell the
+ * parent which part stopped. No notice when the whole split was abandoned on the parent.
+ */
+export async function partAbandoned(ctx: Ctx, job: Job): Promise<void> {
+  if (!isOn("sub_issues") || job.sub_issue == null || !job.parent_job_id) return;
+  await ctx.forge(job).closeTicketNotPlanned(job.sub_issue);
+  const parent = await ctx.store.getJob(job.parent_job_id);
+  if (!parent || parent.state === "abandoned") return;
+  await ctx
+    .forge(parent)
+    .postComment(parent.ticket_number, renderNotice(`codeplant: the part \`${job.id}\` (#${job.sub_issue}) is abandoned and its sub-issue is closed. The other parts go on.`));
+}
+
+/**
+ * Watch split parents whose parts own sub-issues (`sub_issues` on). An approver `/abandon` on a
+ * parent after set approval abandons the parent; every open part of an abandoned parent is then
+ * abandoned too. Running parts wait for a later tick. Returns the number of changes.
+ */
+export async function watchSplitParents(ctx: Ctx, running: { has(id: string): boolean }): Promise<number> {
+  if (!isOn("sub_issues")) return 0;
+  const open = (await ctx.store.listJobs({ activeOnly: true })).filter((j) => j.parent_job_id && j.sub_issue != null && !j.flag_removal);
+  let progress = 0;
+  for (const parentId of new Set(open.map((j) => j.parent_job_id!))) {
+    let parent = await ctx.store.getJob(parentId);
+    if (!parent) continue;
+    if (parent.state === "done" && (await parentAbandon(ctx, parent))) {
+      parent = await ctx.reload(parent);
+      progress++;
+    }
+    if (parent.state !== "abandoned") continue;
+    for (const p of open) {
+      if (p.parent_job_id !== parent.id || TERMINAL_STATES.includes(p.state) || running.has(p.id)) continue;
+      await ctx.transition(p, "abandoned", { note: `the parent \`${parent.id}\` was abandoned` });
+      progress++;
+    }
+  }
+  return progress;
+}
+
+/** Read the parent ticket for an approver `/abandon`. True when the parent became `abandoned`. */
+async function parentAbandon(ctx: Ctx, parent: Job): Promise<boolean> {
+  const project = ctx.project(parent);
+  const forge = ctx.forge(parent);
+  const comments = await forge.listComments(parent.ticket_number, parent.last_comment_id);
+  if (!comments.length) return false;
+  for (const c of comments) {
+    if (isCodeplantComment(c.body) || !project.approvers.includes(c.author)) continue;
+    if (parseCommands(c.body).some((x) => x.name === "abandon")) {
+      await ctx.event(parent, "command", { comment: c.id, author: c.author, command: "abandon" });
+      await forge.postComment(parent.ticket_number, renderNotice("codeplant: job abandoned. Every open part is abandoned too."));
+      await ctx.transition(parent, "abandoned", { last_comment_id: c.id });
+      return true;
+    }
+  }
+  await ctx.store.updateJob(parent.id, { last_comment_id: comments[comments.length - 1]!.id });
+  return false;
 }

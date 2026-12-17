@@ -269,4 +269,16 @@ describe("ticket status labels", () => {
     expect(labelsOf(3)).toEqual(["codeplant:in-progress"]);
     expect(labelsOf(2)).toEqual(["codeplant:awaiting-approval"]);
   });
+  it("AC-14 syncTicketStatus closes the sub-issue of a merged part and leaves the parent open while a sibling is open", async () => {
+    setFlag("sub_issues", true);
+    await job("done", { id: "app-1" });
+    forge.addTicket(2, "Add multiply (part a)", "Part a.", null);
+    forge.addTicket(3, "Add multiply (part b)", "Part b.", null);
+    const a = await job("queued_for_merge", { id: "app-1-a", parent_job_id: "app-1", sub_issue: 2 });
+    await job("in_review", { id: "app-1-b", parent_job_id: "app-1", sub_issue: 3 });
+    await ctx().transition(a, "merged");
+    expect(forge.closedTickets).toEqual([2]);
+    expect(forge.tickets.get(1)!.state).toBe("open");
+    expect(forge.tickets.get(3)!.state).toBe("open");
+  });
 });
