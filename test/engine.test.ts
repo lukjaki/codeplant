@@ -989,6 +989,17 @@ split:
     size: { files: 10, est_lines: 300 }
 ---
 `;
+      const cubePlan = `---
+contract: codeplant/0.1
+approach: Cube behind the flag.
+steps:
+  - id: S1
+    description: cube
+    files: ["+src/cube.mjs", "+test/cube.test.mjs"]
+    covers: [AC-3]
+size: { files: 2, est_lines: 8 }
+---
+`;
       const parallelPlan = splitPlan().replace("    depends_on: [0]\n", "");
       const statusOf = (ticket: number) => forge.tickets.get(ticket)!.labels.filter((l) => l.startsWith("codeplant:"));
 
@@ -1005,13 +1016,20 @@ split:
       it("AC-1 a plan that splits into three groups creates three linked sub-issues with the trigger label and the part criteria", async () => {
         setFlag("sub_issues", true);
         const base = featureHandlers(threePlan);
-        await startSplit(
+        const e = await startSplit(
           standardScript({
             ...base,
             grill: (ctx) => ctx.write(".codeplant/out/spec.md", spec(1, threeAcs)),
+            plan: (ctx) => {
+              if (ctx.brief.includes("Plan ONLY for AC-3")) ctx.write(".codeplant/out/plan.md", cubePlan);
+              else base.plan(ctx);
+            },
           }),
         );
         expect((await job("app-1")).state).toBe("awaiting_plan_approval");
+        forge.comment(1, "alice", "/approve-plan");
+        await e.runUntilIdle();
+        expect((await job("app-1")).state).toBe("done");
         expect(forge.subIssueLinks).toEqual([
           { parent: 1, child: 2 },
           { parent: 1, child: 3 },
@@ -1056,6 +1074,9 @@ split:
         expect((await job("app-1-a")).state).toBe("in_review");
         expect(statusOf(2)).toEqual(["codeplant:in-review"]);
         expect(statusOf(3)).toEqual(["codeplant:awaiting-approval"]);
+        forge.crComment(crFor("codeplant/1-a").number, "alice", "/merge");
+        await e.tick();
+        expect(statusOf(3)).toEqual(["codeplant:in-progress"]);
         expect(forge.tickets.get(1)!.labels).toEqual(parentLabels);
         await e.runUntilIdle();
         expect(forge.tickets.get(1)!.labels).toEqual(parentLabels);
