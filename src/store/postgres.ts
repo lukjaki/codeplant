@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS attributions (
 `;
 
 /** Created on the first heartbeat call while `factory_activity` is on, so a flag-off store stays as before. */
-/** Created on first use (flag `production_plan`), so a flag-off store stays as before. */
+/** Created on first use. */
 const PLANS_SCHEMA = `CREATE TABLE IF NOT EXISTS plans (project_id TEXT PRIMARY KEY, doc JSONB NOT NULL);`;
 
 const HEARTBEATS_SCHEMA = `
@@ -338,7 +338,7 @@ export class PostgresStore implements JobStore {
     return this.heartbeatsReady;
   }
 
-  /** Create the plans table once per instance (flag `production_plan`). */
+  /** Create the plans table once per instance. */
   private ensurePlans(): Promise<void> {
     this.plansReady ??= this.createUnderLock(PLANS_SCHEMA).catch((err: unknown) => {
       this.plansReady = null;

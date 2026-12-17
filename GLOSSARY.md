@@ -14,7 +14,7 @@ Terms used throughout codeplant's code and docs. Use these words and no synonyms
 | **Change request (CR)** | Forge-neutral term for a GitHub pull request or GitLab merge request. |
 | **Driver** | A small adapter that runs one specific agent headlessly (CLI flags, model, permission mode) or through ACP. |
 | **Escalation** | Handing a stuck job back to humans on the ticket, with a diagnosis and commands (`/retry`, `/replan`, `/abandon`). |
-| **Estimate** | The low-to-high time range the plan view shows for a job. It comes from the durations of the project's finished jobs and the job's plan step count (flag `production_plan`). |
+| **Estimate** | The low-to-high time range the plan view shows for a job. It comes from the durations of the project's finished jobs and the job's plan step count. |
 | **Event log** | The append-only record of every state transition. It drives the factory floor, replay, and the quality ledger. |
 | **Evidence table** | The section of a change request's description that maps each AC to the tests or screenshots proving it, with pass status. |
 | **Factory floor** | The isometric, live dashboard view of stations and jobs, driven by the event log. |
@@ -31,7 +31,7 @@ Terms used throughout codeplant's code and docs. Use these words and no synonyms
 | **Merge queue** | codeplant's batching, bisecting queue. A human enqueues with `/merge`; codeplant verifies the combined result and merges. |
 | **Moved bar** | A bar in the plan view whose window starts later than its baseline window, the window it had after the last operator change. An operator change clears the mark. |
 | **Pipeline** | A fixed, ordered set of stations per work type (`feature`, `bug`). Stations are configurable, but the order and invariants are not. |
-| **Production plan** | A project's order of jobs, pins ("not before" times) and one daily production window. The scheduler obeys it (flag `production_plan`). |
+| **Production plan** | A project's order of jobs, pins ("not before" times) and one daily production window. The scheduler obeys it. |
 | **Production window** | The daily hours in the project's time zone in which new implement, verify, review and ship runs start. |
 | **Project** | One repo registered with a codeplant server, with its own secrets, approvers, budgets and agents. |
 | **Recipe** | `.codeplant/recipe.yml`, which declares how to install, build, test, lint, typecheck, run and preview the repo, and which image to use. |

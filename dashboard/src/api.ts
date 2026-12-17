@@ -49,11 +49,11 @@ export const api = {
   events: (after: number, limit = 5000) => json<JobEvent[]>(`/api/events?after=${after}&limit=${limit}`),
   ledger: (projectId: string) => json<Ledger>(`/api/ledger?project=${enc(projectId)}`),
   stations: () => json<StationStats[]>("/api/stations"),
-  /** With `production_plan` on: the project's plan. With the flag off the server answers 404. */
+  /** The project's plan. */
   plan: (projectId: string) => json<PlanResponse>(`/api/projects/${enc(projectId)}/plan`),
-  /** With `production_plan` on: the chart layout of the project's plan. */
+  /** The chart layout of the project's plan. */
   planLayout: (projectId: string) => json<PlanLayout>(`/api/projects/${enc(projectId)}/plan/layout`),
-  /** With `production_plan` on: set the plan order. A 409 with connected items comes back as `{ ok: false, connected }`. */
+  /** Set the plan order. A 409 with connected items comes back as `{ ok: false, connected }`. */
   planOrder: async (projectId: string, order: string[]): Promise<PlanOrderResult> => {
     const path = `/api/projects/${enc(projectId)}/plan/order`;
     const res = await fetch(path, { credentials: "same-origin", ...post({ order }) });
@@ -77,12 +77,12 @@ export const api = {
   /** Set the production window as HH:MM in the project timezone, or remove it with null. */
   planWindow: (projectId: string, window: { start: string; end: string } | null) => planPost(projectId, "window", { window }),
   planStartNow: (projectId: string) => planPost(projectId, "start-now", {}),
-  /** With `production_plan` on: open issues without the trigger label. The server reads them with its own forge access. */
+  /** Open issues without the trigger label. The server reads them with its own forge access. */
   planBacklog: async (projectId: string): Promise<BacklogIssue[]> =>
     (await json<{ issues: BacklogIssue[] }>(`/api/projects/${enc(projectId)}/plan/backlog`)).issues,
-  /** With `production_plan` on: add a backlog issue to the chart before `before` (null: at the end). The server adds the label. */
+  /** Add a backlog issue to the chart before `before` (null: at the end). The server adds the label. */
   planBacklogAdd: (projectId: string, ticket: number, before: string | null) => planPost(projectId, "backlog-add", { ticket, before }),
-  /** With `production_plan` on: take a job off the chart. The server removes the label and abandons the job. */
+  /** Take a job off the chart. The server removes the label and abandons the job. */
   planBacklogRemove: (projectId: string, jobId: string) => planPost(projectId, "backlog-remove", { job_id: jobId }),
   /** Extend today's window to `end` (HH:MM or an ISO time). */
   planExtend: (projectId: string, end: string) => planPost(projectId, "extend", { end }),

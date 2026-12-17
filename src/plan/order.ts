@@ -1,6 +1,6 @@
 import type { BacklogPlacement, Job, JobState, ProductionPlan } from "../store/types.js";
 
-/** Order rules and reason texts of the production plan (flag `production_plan`, D8, D15). */
+/** Order rules and reason texts of the production plan (D8, D15). */
 
 const PAST_IMPLEMENT: readonly JobState[] = ["verifying", "reviewing", "shipping", "in_review", "queued_for_merge", "merged", "done"];
 

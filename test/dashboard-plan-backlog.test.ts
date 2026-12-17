@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../dashboard/src/api.ts";
 
-/** The backlog column of the production plan chart (ticket #49, flag `production_plan`). */
+/** The backlog column of the production plan chart (ticket #49). */
 describe("production plan backlog (dashboard)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

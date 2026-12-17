@@ -1,4 +1,3 @@
-import { isOn } from "./flags.js";
 import { type PriorityClock, priorityFields, priorityText } from "./priority.js";
 import type { Job, JobStore } from "./store/types.js";
 
@@ -28,8 +27,9 @@ export function summaryAt(clock?: PriorityClock) {
     escalation_reason: j.escalation_reason,
     created_at: j.created_at,
     updated_at: j.updated_at,
-    // Flag `production_plan`: why the scheduler holds the job; `reason` is the plan reason text.
-    ...(isOn("production_plan") ? { queued_reason: j.queued_reason ?? null, reason: j.queued_text ?? null } : {}),
+    // Why the scheduler holds the job; `reason` is the plan reason text.
+    queued_reason: j.queued_reason ?? null,
+    reason: j.queued_text ?? null,
     // Flag `ticket_priority`: the label priority and the priority after aging.
     ...priorityFields(j, clock),
   });

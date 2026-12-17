@@ -35,7 +35,7 @@ Answer the grilling rounds in the issue comments and approve the spec with `/app
 
 ## Production plan
 
-The production plan is behind the `production_plan` flag. Each project can have a production plan: an order of jobs, pins and one daily production window.
+Each project can have a production plan: an order of jobs, pins and one daily production window.
 
 - The order sets which job starts its first implement run next. Other runs keep the stage order.
 - A pin means "not before". The job does not start its first implement run before the pin.
@@ -47,7 +47,7 @@ The window uses the project's `timezone` setting, an IANA name such as `Europe/W
 
 ### Plan view
 
-With `production_plan` on, the dashboard has a **Plan** tab. Select a project to see its plan as a Gantt chart.
+The dashboard has a **Plan** tab. Select a project to see its plan as a Gantt chart.
 
 - Each ticket has one row. The parts of a split ticket are sub-rows in dependency order.
 - The colour of a bar shows the stage: plan, implement, verify, review or waiting for a human.

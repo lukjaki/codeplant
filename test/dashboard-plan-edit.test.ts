@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../dashboard/src/api.ts";
 import { reorder, timeAt, windowFromDrag } from "../dashboard/src/plan-edit.ts";
 
-/** Editing the production plan chart (ticket #49, flag `production_plan`). */
+/** Editing the production plan chart (ticket #49). */
 describe("production plan editing (dashboard)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

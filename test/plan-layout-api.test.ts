@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { CodeplantServer } from "../src/server/server.js";
 import { SqliteStore } from "../src/store/sqlite.js";
@@ -16,7 +15,7 @@ interface LayoutBody {
   concurrency: { project_in_use: number; project_limit: number; global_in_use: number; global_limit: number };
 }
 
-/** The production plan layout endpoint (ticket #49, flag `production_plan`). */
+/** The production plan layout endpoint (ticket #49). */
 describe("production plan layout API", () => {
   let server: CodeplantServer;
   let store: SqliteStore;
@@ -75,7 +74,6 @@ describe("production plan layout API", () => {
   }
 
   it("AC-26 the layout endpoint marks a bar as moved after a running job passes its estimate, and saves the mark", async () => {
-    setFlag("production_plan", true);
     await overrun();
     const later = await layout();
     expect(later.bars.map((b) => [b.job_id, b.start, b.moved])).toEqual([
@@ -86,13 +84,7 @@ describe("production plan layout API", () => {
     expect((await store.getPlan("app")).moved).toEqual(["app-3"]);
   });
 
-  it("AC-28 the layout endpoint answers 404 with production_plan off", async () => {
-    await start();
-    expect((await fetch(`${base}/api/projects/app/plan/layout`)).status).toBe(404);
-  });
-
   it("AC-28 the layout endpoint returns the concurrency slots in use and both limits", async () => {
-    setFlag("production_plan", true);
     await start();
     const l = await layout();
     expect(l.concurrency).toEqual({ project_in_use: 1, project_limit: 1, global_in_use: 2, global_limit: 3 });
@@ -100,7 +92,6 @@ describe("production plan layout API", () => {
   });
 
   it("AC-27 a POST to plan/order clears the moved mark and the next layout has no moved bars", async () => {
-    setFlag("production_plan", true);
     await overrun();
     expect(movedBars(await layout())).toEqual(["app-3"]);
     expect((await post("order", { order: ["app-1", "app-3", "app-2"] })).status).toBe(200);
@@ -111,7 +102,6 @@ describe("production plan layout API", () => {
   });
 
   it("AC-27 a POST to plan/pin and plan/window also clear the moved mark", async () => {
-    setFlag("production_plan", true);
     await overrun();
     expect(movedBars(await layout())).toEqual(["app-3"]);
     expect((await post("pin", { job_id: "app-2", at: "2026-12-11T23:00:00Z" })).status).toBe(200);

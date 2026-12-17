@@ -137,7 +137,7 @@ export function renderNotice(text: string): string {
   return `${text}\n\n${MARKER}`;
 }
 
-/** The ticket comment when an operator takes a job off the production plan (flag `production_plan`). */
+/** The ticket comment when an operator takes a job off the production plan. */
 export function renderPlanRemoved(login: string, label: string): string {
   return renderNotice(`codeplant: taken off the production plan by ${login}. Add the ${label} label again to start a new job.`);
 }

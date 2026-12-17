@@ -2,13 +2,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { placeFromBacklog } from "../src/plan/order.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { emptyPlan, type ProductionPlan } from "../src/store/types.js";
 import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
 
-/** The production plan backlog (ticket #49, flag `production_plan`). */
+/** The production plan backlog (ticket #49). */
 const at = "2026-12-10T14:00:00.000Z";
 const withPlacement = (order: string[], before: string | null): ProductionPlan => ({
   ...emptyPlan("app"),
@@ -52,8 +51,7 @@ describe("intake with a backlog placement", () => {
     return { engine, store, project };
   }
 
-  it("AC-31 with the flag on, intake of a ticket with a placement creates a job at the chosen place in the order", async () => {
-    setFlag("production_plan", true);
+  it("AC-31 intake of a ticket with a placement creates a job at the chosen place in the order", async () => {
     const { engine, store, project } = await setup();
     const job = await engine.intakeTicket(project, 9, "codeplant-bot");
     expect(job?.id).toBe("app-9");
@@ -62,13 +60,5 @@ describe("intake with a backlog placement", () => {
     expect(plan.backlog?.map((p) => p.ticket)).toEqual([10]);
     const intake = (await store.listEvents("app-9")).find((e) => e.type === "intake");
     expect(intake?.data.triggeredBy).toBe("olivia");
-  });
-
-  it("AC-31 the same setup with the flag off ignores the placement, as before", async () => {
-    const { engine, store, project } = await setup();
-    expect(await engine.intakeTicket(project, 9, "codeplant-bot")).toBeNull();
-    expect((await store.getPlan("app")).order).toEqual(["app-1", "app-2"]);
-    setFlag("production_plan", true);
-    expect((await engine.intakeTicket(project, 9, "codeplant-bot"))?.id).toBe("app-9");
   });
 });

@@ -1,7 +1,7 @@
 import type { JobState, JobSummary, PlanLayout } from "./types.ts";
 
 /**
- * The production plan chart model (flag `production_plan`). Pure: no DOM types, so the root
+ * The production plan chart model. Pure: no DOM types, so the root
  * tests can import it. PlanView draws what this module computes.
  */
 

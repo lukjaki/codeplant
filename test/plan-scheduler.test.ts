@@ -10,7 +10,7 @@ import { SqliteStore } from "../src/store/sqlite.js";
 import { emptyPlan, type JobPatch, type JobStore, type ProductionPlan } from "../src/store/types.js";
 import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
 
-/** The scheduler obeys the production plan (ticket #49, flag `production_plan`). */
+/** The scheduler obeys the production plan (ticket #49). */
 describe("production plan scheduler", () => {
   let store: JobStore;
   let root: string;
@@ -52,27 +52,14 @@ describe("production plan scheduler", () => {
     await make(6, ready, on);
   }
 
-  it("AC-1 with the flag off, stored plan data does not change the run order", async () => {
-    const bare = new SqliteStore(":memory:");
+  it("AC-2 with no plan, runs start in the same order and ticks as before the production plan", async () => {
     await mixedJobs(store);
-    await mixedJobs(bare);
-    await plan({ order: ["app-6", "app-2"], pins: { "app-2": "2026-12-11T02:00:00Z" }, window: night });
-    expect(await ids(engine({ maxJobs: 3 }))).toEqual(await ids(engine({ maxJobs: 3, on: bare })));
-    expect(await ids(engine())).toEqual(["app-4", "app-3", "app-2", "app-6", "app-5", "app-1"]);
-  });
-
-  it("AC-2 with the flag on and no plan, runs start in the same order and ticks as with the flag off", async () => {
-    const bare = new SqliteStore(":memory:");
-    await mixedJobs(store);
-    await mixedJobs(bare);
-    const off = [await ids(engine({ maxJobs: 2, on: bare })), await ids(engine({ on: bare }))];
-    setFlag("production_plan", true);
-    expect([await ids(engine({ maxJobs: 2 })), await ids(engine())]).toEqual(off);
+    const order = ["app-4", "app-3", "app-2", "app-6", "app-5", "app-1"];
+    expect([await ids(engine({ maxJobs: 2 })), await ids(engine())]).toEqual([order.slice(0, 2), order]);
     expect((await store.listJobs()).every((j) => j.queued_reason == null)).toBe(true);
   });
 
   it("AC-4 B before A in the order with one slot starts B and keeps A queued", async () => {
-    setFlag("production_plan", true);
     await make(1, ready);
     await make(2, ready);
     await plan({ order: ["app-2", "app-1"] });
@@ -80,7 +67,6 @@ describe("production plan scheduler", () => {
   });
 
   it("AC-5 B first in the order but grilling does not block A", async () => {
-    setFlag("production_plan", true);
     await make(1, { state: "grilling" });
     await make(2, ready);
     await plan({ order: ["app-1", "app-2"] });
@@ -88,7 +74,6 @@ describe("production plan scheduler", () => {
   });
 
   it("AC-6 a job past its first implement run runs first by stage order", async () => {
-    setFlag("production_plan", true);
     await make(1, ready);
     await make(2, { state: "verifying", implement_runs: 1 });
     await plan({ order: ["app-1", "app-2"] });
@@ -96,7 +81,6 @@ describe("production plan scheduler", () => {
   });
 
   it("AC-7 a new labelled ticket's job lands at the end of the order", async () => {
-    setFlag("production_plan", true);
     await make(1, ready);
     await plan({ order: ["app-1"] });
     forge.addTicket(9, "New", "body", "alice");
@@ -105,7 +89,6 @@ describe("production plan scheduler", () => {
   });
 
   it("AC-8 at 14:00 with a 22:00-06:00 window no implement, repair, verify, review or ship run starts, reason 'outside the production window, starts 22:00'", async () => {
-    setFlag("production_plan", true);
     await make(1, ready);
     await make(2, { state: "implementing", implement_runs: 1, repair_attempts: 1 });
     await make(3, { state: "verifying", implement_runs: 1 });
@@ -123,7 +106,6 @@ describe("production plan scheduler", () => {
   });
 
   it("AC-9 grill, plan and reproduce runs start and the merge queue proceeds outside the window", async () => {
-    setFlag("production_plan", true);
     await make(1, { state: "grilling" });
     await make(2, { state: "planning" });
     await make(3, { state: "reproducing" });
@@ -145,14 +127,12 @@ describe("production plan scheduler", () => {
     }
     const limits = { max_concurrent: 2, review_queue_cap: 10 };
     const off = await ids(engine({ limits, on: bare }));
-    setFlag("production_plan", true);
     await plan({ order: ["app-4", "app-1", "app-2", "app-3"], window: night });
     expect(await ids(engine({ limits }))).toEqual(off);
     expect(off).toEqual(["app-2", "app-3"]);
   });
 
   it("AC-10 an implement run that started inside the window finishes after the window closes", async () => {
-    setFlag("production_plan", true);
     clock = new Date("2026-12-10T05:59:00Z");
     await make(1, ready);
     await plan({ window: night });
@@ -169,7 +149,6 @@ describe("production plan scheduler", () => {
   });
 
   it("AC-13 an order without a window applies at any time of day", async () => {
-    setFlag("production_plan", true);
     await make(1, ready);
     await make(2, ready);
     await plan({ order: ["app-2", "app-1"] });
@@ -180,7 +159,6 @@ describe("production plan scheduler", () => {
   });
 
   it("AC-14 A pinned to 02:00 stays queued at 01:00 with 'pinned to start at 02:00' while B starts, and A starts at 02:00", async () => {
-    setFlag("production_plan", true);
     await make(1, ready);
     await make(2, ready);
     await plan({ order: ["app-1", "app-2"], pins: { "app-1": "2026-12-11T02:00:00.000Z" }, window: night });
@@ -193,7 +171,6 @@ describe("production plan scheduler", () => {
   });
 
   it("AC-15 status and /api/jobs report A's reason as 'planned after <B's job id>'", async () => {
-    setFlag("production_plan", true);
     setFlag("factory_activity", true);
     await make(1, ready);
     await make(2, ready);
@@ -211,7 +188,6 @@ describe("production plan scheduler", () => {
   });
 
   it("AC-7 a split puts the child ids where the parent was", async () => {
-    setFlag("production_plan", true);
     const { replaceInOrder } = await import("../src/plan/order.js");
     const p = replaceInOrder({ ...emptyPlan("app"), order: ["app-1", "app-2", "app-3"] }, "app-2", ["app-2-a", "app-2-b"]);
     expect(p.order).toEqual(["app-1", "app-2-a", "app-2-b", "app-3"]);

@@ -1,4 +1,4 @@
-/** Job duration estimates for the production plan chart (flag `production_plan`, D7, D9). */
+/** Job duration estimates for the production plan chart (D7, D9). */
 
 /** One finished job of the project: plan approval to change request, and its plan's step count. */
 export interface HistoryEntry {

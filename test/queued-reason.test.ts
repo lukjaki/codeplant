@@ -9,8 +9,9 @@ describe("queued_reason default", () => {
     expect(job).toHaveProperty("queued_reason", null);
   });
 
-  it("newJob() has no queued_reason while factory_activity is off", () => {
+  it("newJob() has queued_reason null (production plan) but no activity while factory_activity is off", () => {
     const job = newJob("p1", 7, "2026-03-01T10:00:00.000Z");
-    expect(Object.hasOwn(job, "queued_reason")).toBe(false);
+    expect(job).toHaveProperty("queued_reason", null);
+    expect(Object.hasOwn(job, "activity")).toBe(false);
   });
 });

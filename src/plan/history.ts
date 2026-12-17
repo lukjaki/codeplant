@@ -1,7 +1,7 @@
 import type { Job, JobEvent, JobStore } from "../store/types.js";
 import type { HistoryEntry } from "./estimate.js";
 
-/** Past durations and step counts of a project's finished jobs (flag `production_plan`). */
+/** Past durations and step counts of a project's finished jobs. */
 
 /** The newest finished jobs that history reads. */
 export const HISTORY_LIMIT = 50;

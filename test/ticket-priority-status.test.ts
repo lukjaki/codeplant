@@ -111,7 +111,7 @@ describe("ticket priority in status and jobs", () => {
       expect(j).not.toHaveProperty("priority");
       expect(j).not.toHaveProperty("effective_priority");
     }
-    expect(Object.keys(summaryAt(priorityClock([setup().project], NOW))(setup().jobs[0]!))).toHaveLength(12);
+    expect(Object.keys(summaryAt(priorityClock([setup().project], NOW))(setup().jobs[0]!))).toHaveLength(14);
 
     setFlag("ticket_priority", true);
     expectPriorityShown(outputs());

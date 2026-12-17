@@ -102,7 +102,6 @@ export class GitHubForge implements Forge {
   }
 
   async listBacklog(label: string): Promise<BacklogTicket[]> {
-    requireProductionPlanFlag("listBacklog");
     const issues = await this.octokit.paginate(this.octokit.rest.issues.listForRepo, {
       ...this.repoParams,
       state: "open",
@@ -308,10 +307,6 @@ export class GitHubForge implements Forge {
   async createLabel(name: string, opts: { color: string; description: string }): Promise<void> {
     await this.octokit.rest.issues.createLabel({ ...this.repoParams, name, color: opts.color, description: opts.description });
   }
-}
-
-function requireProductionPlanFlag(method: string): void {
-  if (!isOn("production_plan")) throw new Error(`GitHubForge.${method} needs the production_plan feature flag`);
 }
 
 /** GitHub gives labels as strings or as objects with a name. */

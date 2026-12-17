@@ -313,7 +313,7 @@ export class CodeplantServer {
     };
     let m: RegExpExecArray | null;
 
-    if (isOn("production_plan") && (m = /^\/api\/projects\/([^/]+)\/plan(?:\/([a-z-]+))?$/.exec(path))) {
+    if ((m = /^\/api\/projects\/([^/]+)\/plan(?:\/([a-z-]+))?$/.exec(path))) {
       return this.planApi(req, res, me, decodeURIComponent(m[1]!), m[2] ?? null);
     }
 
@@ -460,7 +460,7 @@ export class CodeplantServer {
   }
 
   /**
-   * The production plan API (flag `production_plan`). GET reads the plan; each POST changes it,
+   * The production plan API. GET reads the plan; each POST changes it,
    * for operators of the project and admins only (D4), and records a `plan` event per affected job.
    */
   private async planApi(req: IncomingMessage, res: ServerResponse, me: Me, projectId: string, action: string | null): Promise<void> {

@@ -12,7 +12,7 @@ interface Refusal {
 }
 
 /**
- * The production plan chart (flag `production_plan`): rows, bars, windows and the concurrency band.
+ * The production plan chart: rows, bars, windows and the concurrency band.
  * Operators drag bars to reorder, pin bars, drag window edges, and use 'Start now' and 'Extend tonight'.
  * Each change goes to the server, and then the view reads the layout again.
  */

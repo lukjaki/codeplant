@@ -28,14 +28,14 @@
 | GET | `/api/stations` | viewer | `StationStats[]` |
 | POST | `/api/jobs/:id/cancel` | operator | `{ "ok": true }`. Moves the job to `abandoned` |
 | POST | `/api/jobs/:id/replay` | operator | Body `{ "from": "plan"\|"implement"\|"verify"\|"review" }`. Re-runs from that station |
-| GET | `/api/projects/:id/plan` | viewer | `{ plan, timezone, window_state }`. Flag `production_plan` |
-| GET | `/api/projects/:id/plan/layout` | viewer | `{ bars, windows, window_state, timezone, now, concurrency }`. Each bar has `job_id`, `state`, `stage`, `ticket_number`, `parent_job_id`, `start`, `end_low`, `end_high`, `moved` and `depends_on`. A pinned bar keeps its time, and unpinned bars fill the free time before it. `end_low` to `end_high` is the estimate. `concurrency` has `project_in_use`, `project_limit`, `global_in_use` and `global_limit`. Flag `production_plan` |
-| POST | `/api/projects/:id/plan/order` | operator | Body `{ "order": ["<job id>", …] }`. 409 if a job past its first implement run moves. 409 with `{ error, connected }` if a job comes before a job it depends on. `connected` lists the connected items in dependency order. The order does not change. Flag `production_plan` |
-| POST | `/api/projects/:id/plan/move` | operator | Body `{ "job_ids": ["<job id>", …], "before": "<job id>" \| null }`. Moves the jobs together, in dependency order, before the `before` job. `null` moves them to the end. 409 if a job past its first implement run moves. Flag `production_plan` |
-| POST | `/api/projects/:id/plan/pin` (also `/plan/pins`) | operator | Body `{ "job_id": "…", "at": "<ISO date and time>" \| null }`. `null` clears the pin. 409 for a job past its first implement run. Flag `production_plan` |
-| POST | `/api/projects/:id/plan/window` | operator | Body `{ "window": { "start": "HH:MM", "end": "HH:MM" } \| null }`. `null` removes the window. Flag `production_plan` |
-| POST | `/api/projects/:id/plan/start-now` | operator | Opens today's window now. It keeps its usual end. Flag `production_plan` |
-| POST | `/api/projects/:id/plan/extend` | operator | Body `{ "end": "HH:MM" \| "<ISO date and time>" }`. Sets a later end for today's window, at most 24 hours after it opens. 400 for a refused time. Flag `production_plan` |
+| GET | `/api/projects/:id/plan` | viewer | `{ plan, timezone, window_state }`. |
+| GET | `/api/projects/:id/plan/layout` | viewer | `{ bars, windows, window_state, timezone, now, concurrency }`. Each bar has `job_id`, `state`, `stage`, `ticket_number`, `parent_job_id`, `start`, `end_low`, `end_high`, `moved` and `depends_on`. A pinned bar keeps its time, and unpinned bars fill the free time before it. `end_low` to `end_high` is the estimate. `concurrency` has `project_in_use`, `project_limit`, `global_in_use` and `global_limit`. |
+| POST | `/api/projects/:id/plan/order` | operator | Body `{ "order": ["<job id>", …] }`. 409 if a job past its first implement run moves. 409 with `{ error, connected }` if a job comes before a job it depends on. `connected` lists the connected items in dependency order. The order does not change. |
+| POST | `/api/projects/:id/plan/move` | operator | Body `{ "job_ids": ["<job id>", …], "before": "<job id>" \| null }`. Moves the jobs together, in dependency order, before the `before` job. `null` moves them to the end. 409 if a job past its first implement run moves. |
+| POST | `/api/projects/:id/plan/pin` (also `/plan/pins`) | operator | Body `{ "job_id": "…", "at": "<ISO date and time>" \| null }`. `null` clears the pin. 409 for a job past its first implement run. |
+| POST | `/api/projects/:id/plan/window` | operator | Body `{ "window": { "start": "HH:MM", "end": "HH:MM" } \| null }`. `null` removes the window. |
+| POST | `/api/projects/:id/plan/start-now` | operator | Opens today's window now. It keeps its usual end. |
+| POST | `/api/projects/:id/plan/extend` | operator | Body `{ "end": "HH:MM" \| "<ISO date and time>" }`. Sets a later end for today's window, at most 24 hours after it opens. 400 for a refused time. |
 
 There are deliberately no endpoints for approving or merging. Approvals stay on the forge.
 
@@ -171,7 +171,7 @@ The scheduler sets the job field `queued_reason` on each tick on which it skips 
 | `file_overlap` | Another started job of the same project plans to change the same files. The text is `waits for <job id>: both change <file>`. Only with the `overlap_hold` flag on; see below |
 | `review_queue` | The review queue of the project is full |
 
-With the `production_plan` flag on, the production plan adds three codes. The job field `queued_text` has the readable text, and the `held` event has it as `text`:
+The production plan adds three codes. The job field `queued_text` has the readable text, and the `held` event has it as `text`:
 
 | `reason` | Text |
 |---|---|
@@ -179,7 +179,7 @@ With the `production_plan` flag on, the production plan adds three codes. The jo
 | `pin` | `pinned to start at HH:MM` |
 | `plan_order` | `planned after <job id>` |
 
-With `production_plan` on, `GET /api/jobs` also returns `queued_reason` and `reason` (the plan text) for each job.
+`GET /api/jobs` also returns `queued_reason` and `reason` (the plan text) for each job.
 
 - A `held` event comes only when `queued_reason` changes to a new non-null value. A job that the scheduler skips for the same reason on many ticks gets one `held` event.
 - When the reason clears, the scheduler appends no event.

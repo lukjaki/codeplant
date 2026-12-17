@@ -4,7 +4,7 @@ import { startedImplement } from "./order.js";
 import { windowState } from "./window.js";
 
 /**
- * The production plan chart layout (flag `production_plan`, D12, D15, D16). Pure: the clock comes
+ * The production plan chart layout (D12, D15, D16). Pure: the clock comes
  * in as an argument. Bars pack to the left into one lane per project concurrency slot, in plan order.
  * The high end of each estimate decides whether a bar fits in a window.
  */

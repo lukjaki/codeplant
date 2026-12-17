@@ -466,7 +466,7 @@ async function splitIntoSubIssues(ctx: Ctx, job: Job, groups: Plan["split"], ids
 
 async function finishSplit(ctx: Ctx, job: Job, groups: Plan["split"], ids: string[], flag: string | null): Promise<boolean> {
   await ctx.event(job, "split", { children: ids, ...(flag ? { flag } : {}) });
-  if (isOn("production_plan")) await ctx.store.savePlan(replaceInOrder(await ctx.store.getPlan(job.project_id), job.id, ids));
+  await ctx.store.savePlan(replaceInOrder(await ctx.store.getPlan(job.project_id), job.id, ids));
   const notice = await ctx.forge(job).postComment(
     job.ticket_number,
     renderNotice(
