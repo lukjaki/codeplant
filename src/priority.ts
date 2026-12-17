@@ -45,3 +45,13 @@ export function inheritedPriority(parent: Pick<Job, "priority">): { priority?: P
 export function priorityFromLabels(labels: readonly string[]): { priority?: Priority } {
   return isOn("ticket_priority") ? { priority: labelPriority(labels) } : {};
 }
+
+/** The index of the priority in PRIORITIES: 0 for p0, 3 for p3. A lower rank starts first. */
+export function priorityRank(p: Priority): number {
+  return PRIORITIES.indexOf(p);
+}
+
+/** Only a job whose ticket has the label p0 skips `review_queue_cap`; an aged job does not (D7). */
+export function skipsReviewQueue(job: Pick<Job, "priority">): boolean {
+  return job.priority === "p0";
+}
