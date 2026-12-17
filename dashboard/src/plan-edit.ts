@@ -8,10 +8,16 @@ export function reorder(order: readonly string[], jobId: string, beforeId: strin
   return rest;
 }
 
-/** The ISO time at a position on the chart: `fraction` 0 is `from`, 1 is `to` (both in ms). */
-export function timeAt(fraction: number, from: number, to: number): string {
-  const f = Math.min(1, Math.max(0, fraction));
-  return new Date(from + f * (to - from)).toISOString();
+/** A chart edge time: epoch ms, an ISO time or a Date. */
+export type ChartTime = number | string | Date;
+
+const ms = (t: ChartTime): number => (typeof t === "number" ? t : new Date(t).getTime());
+
+/** The ISO time at a position on the chart: `fraction` 0 is `from`, 1 is `to`. */
+export function timeAt(fraction: number, from: ChartTime, to: ChartTime): string {
+  const f = Math.min(1, Math.max(0, Number.isFinite(fraction) ? fraction : 0));
+  const a = ms(from);
+  return new Date(a + f * (ms(to) - a)).toISOString();
 }
 
 /** A time as HH:MM in a timezone (the browser timezone for null). */

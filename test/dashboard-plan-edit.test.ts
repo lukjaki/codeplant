@@ -22,6 +22,11 @@ describe("production plan editing (dashboard)", () => {
     expect(timeAt(2, from, to)).toBe("2026-12-11T06:00:00.000Z");
   });
 
+  it("AC-29 timeAt accepts the chart edges as ISO times or dates", () => {
+    expect(timeAt(0.25, "2026-12-10T22:00:00Z", "2026-12-11T06:00:00Z")).toBe("2026-12-11T00:00:00.000Z");
+    expect(timeAt(0.75, new Date("2026-12-10T22:00:00Z"), new Date("2026-12-11T06:00:00Z"))).toBe("2026-12-11T04:00:00.000Z");
+  });
+
   it("AC-29 windowFromDrag moves the start or end edge to the dropped time as HH:MM in the project timezone", () => {
     const win = { start: "22:00", end: "06:00" };
     expect(windowFromDrag("start", "2026-12-10T21:30:00Z", win, "UTC")).toEqual({ start: "21:30", end: "06:00" });

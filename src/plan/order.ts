@@ -72,8 +72,26 @@ export const outsideWindowText = (startsAt: string) => `outside the production w
 export const pinnedText = (at: string) => `pinned to start at ${at}`;
 export const plannedAfterText = (jobId: string) => `planned after ${jobId}`;
 
-/** The dependency facts the order checks need: a job's sibling dependencies. */
-export type DependsOn = ReadonlyMap<string, { readonly depends_on: readonly string[] }>;
+/** A job's sibling dependencies; `depends_on` may be absent or null for a job with none. */
+export type JobDeps = { readonly depends_on?: readonly string[] | null };
+
+/**
+ * The dependency facts the order checks need: a map or record from job id to job,
+ * or a list of jobs with an `id`.
+ */
+export type DependsOn =
+  | ReadonlyMap<string, JobDeps>
+  | Readonly<Record<string, JobDeps>>
+  | readonly (JobDeps & { readonly id: string })[];
+
+/** A lookup from job id to its `depends_on`, for any form of `DependsOn`. */
+function dependsOnOf(jobs: DependsOn): (id: string) => readonly string[] {
+  let map: ReadonlyMap<string, JobDeps>;
+  if (jobs instanceof Map) map = jobs;
+  else if (Array.isArray(jobs)) map = new Map((jobs as readonly (JobDeps & { id: string })[]).map((j) => [j.id, j]));
+  else map = new Map(Object.entries(jobs as Record<string, JobDeps>));
+  return (id) => map.get(id)?.depends_on ?? [];
+}
 
 /**
  * The connected items of an order that breaks dependencies (AC-21): each job placed before a job
@@ -82,7 +100,8 @@ export type DependsOn = ReadonlyMap<string, { readonly depends_on: readonly stri
  */
 export function dependencyConflicts(order: readonly string[], jobs: DependsOn): string[] {
   const at = new Map(order.map((id, i) => [id, i]));
-  const deps = (id: string) => (jobs.get(id)?.depends_on ?? []).filter((d) => at.has(d));
+  const dependsOn = dependsOnOf(jobs);
+  const deps = (id: string) => dependsOn(id).filter((d) => at.has(d));
   const connected = new Set<string>();
   for (const id of order) {
     for (const d of deps(id)) {
@@ -115,9 +134,10 @@ export function moveTogether(order: readonly string[], ids: readonly string[], b
 function dependencyOrder(ids: readonly string[], order: readonly string[], jobs: DependsOn): string[] {
   const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
   const left = [...ids].sort((a, b) => rank(a) - rank(b));
+  const dependsOn = dependsOnOf(jobs);
   const out: string[] = [];
   while (left.length) {
-    const i = left.findIndex((id) => (jobs.get(id)?.depends_on ?? []).every((d) => !left.includes(d) || d === id));
+    const i = left.findIndex((id) => dependsOn(id).every((d) => !left.includes(d) || d === id));
     out.push(...left.splice(i < 0 ? 0 : i, 1));
   }
   return out;

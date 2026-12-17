@@ -40,6 +40,20 @@ describe("production plan order helpers (dependencies)", () => {
     expect(moveTogether(["x", "c", "y", "b"], ["c", "b"], "y", jobs)).toEqual(["x", "b", "c", "y"]);
     expect(moveTogether(["c", "b", "x", "y"], ["b", "c"], null, jobs)).toEqual(["x", "y", "b", "c"]);
   });
+
+  it("AC-21 dependencyConflicts accepts the jobs as a list or a record", () => {
+    const list = [...jobs].map(([id, j]) => ({ id, ...j }));
+    const record = { x: {}, b: { depends_on: null }, c: { depends_on: ["b"] }, y: {} };
+    expect(dependencyConflicts(["x", "c", "y", "b"], list)).toEqual(["b", "c"]);
+    expect(dependencyConflicts(["x", "c", "y", "b"], record)).toEqual(["b", "c"]);
+    expect(dependencyConflicts(["b", "c"], record)).toEqual([]);
+  });
+
+  it("AC-22 moveTogether accepts the jobs as a list or a record", () => {
+    const list = [...jobs].map(([id, j]) => ({ id, ...j }));
+    expect(moveTogether(["x", "c", "y", "b"], ["c", "b"], "x", list)).toEqual(["b", "c", "x", "y"]);
+    expect(moveTogether(["x", "c", "y", "b"], ["c", "b"], "y", { c: { depends_on: ["b"] } })).toEqual(["x", "b", "c", "y"]);
+  });
 });
 
 describe("production plan API (dependencies)", () => {
