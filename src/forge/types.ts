@@ -17,6 +17,8 @@ export interface TriggeredTicket {
   triggeredBy: string | null;
   /** When the trigger label was last applied (ISO 8601), if known. */
   triggeredAt: string | null;
+  /** The ticket's labels from the list response (flag `ticket_priority`; absent with the flag off). */
+  labels?: string[];
 }
 
 export interface Comment {

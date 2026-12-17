@@ -5,6 +5,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { formatIssues } from "./contract/validate.js";
 import { applyFlags, isOn } from "./flags.js";
+import { DEFAULT_PRIORITY_AGING_MINUTES } from "./priority.js";
 
 /**
  * Governance configuration (ADR-0013). Local mode reads ~/.codeplant/config.yml; the team
@@ -95,13 +96,19 @@ export const ProjectSchema = z.object({
       /** Minutes of silence before `status` shows a job as quiet (flag `factory_activity`). */
       quiet_minutes: z.number().positive().optional(),
       attribution_window_days: z.number().int().positive().default(90),
+      /**
+       * Minutes a job waits as runnable before it moves up one priority (flag `ticket_priority`).
+       * Default 240; `null` turns aging off. With the flag off it is ignored and not validated.
+       */
+      priority_aging_minutes: z.unknown().optional(),
     })
-    .transform(({ stall_minutes, quiet_minutes, ...rest }) => {
+    .transform(({ stall_minutes, quiet_minutes, priority_aging_minutes, ...rest }, ctx) => {
       const activity = isOn("factory_activity");
       return {
         ...rest,
         stall_minutes: stall_minutes ?? (activity ? STALL_MINUTES_DEFAULT_ACTIVITY : STALL_MINUTES_DEFAULT),
         quiet_minutes: quiet_minutes ?? (activity ? QUIET_MINUTES_DEFAULT : undefined),
+        ...(isOn("ticket_priority") ? { priority_aging_minutes: agingMinutes(priority_aging_minutes, ctx) } : {}),
       };
     })
     .superRefine((limits, ctx) => {
@@ -116,6 +123,16 @@ export const ProjectSchema = z.object({
     .default({}),
 });
 export type Project = z.infer<typeof ProjectSchema>;
+
+const AgingMinutesSchema = z.number().int().positive().nullable().default(DEFAULT_PRIORITY_AGING_MINUTES);
+
+/** `limits.priority_aging_minutes` with the flag `ticket_priority` on: a positive whole number, or null. */
+function agingMinutes(value: unknown, ctx: z.RefinementCtx): number | null {
+  const parsed = AgingMinutesSchema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  for (const issue of parsed.error.issues) ctx.addIssue({ ...issue, path: ["priority_aging_minutes", ...issue.path] });
+  return z.NEVER;
+}
 export type StationAgentKey = (typeof STATION_AGENT_KEYS)[number];
 
 export const ConfigSchema = z.object({

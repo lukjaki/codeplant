@@ -26,6 +26,7 @@ import { TEST_FILE } from "../diff.js";
 import type { StationName } from "../drivers/types.js";
 import { isOn } from "../flags.js";
 import { replaceInOrder } from "../plan/order.js";
+import { inheritedPriority } from "../priority.js";
 import { loadRecipe, type Recipe } from "../recipe.js";
 import {
   renderChangeRequestBody,
@@ -406,6 +407,7 @@ export async function splitJob(ctx: Ctx, job: Job, plan: Plan): Promise<boolean>
       approved_spec_hash: job.approved_spec_hash,
       last_comment_id: job.last_comment_id,
       branch: `${job.branch ?? `codeplant/${job.ticket_number}`}-${String.fromCharCode(97 + i)}`,
+      ...inheritedPriority(job),
     });
   }
   return finishSplit(ctx, job, groups, ids, flag);
@@ -445,6 +447,7 @@ async function splitIntoSubIssues(ctx: Ctx, job: Job, groups: Plan["split"], ids
       last_comment_id: job.last_comment_id,
       branch: `${job.branch ?? `codeplant/${job.ticket_number}`}-${letter}`,
       sub_issue: ticket.number,
+      ...inheritedPriority(job),
     });
     await syncTicketStatus(ctx, part, part.state);
   }

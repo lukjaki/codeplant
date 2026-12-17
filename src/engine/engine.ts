@@ -1,5 +1,7 @@
 import type { Project } from "../config.js";
 import { isOn } from "../flags.js";
+import type { TriggeredTicket } from "../forge/types.js";
+import { labelPriority, priorityFromLabels } from "../priority.js";
 import { renderNotice } from "../render.js";
 import { isFirstImplement, outsideWindowText, pinnedText, plannedAfterText, appendToOrder, windowLimited } from "../plan/order.js";
 import { formatHm, windowState } from "../plan/window.js";
@@ -532,10 +534,30 @@ export class Engine {
   private async intake(project: Project): Promise<number> {
     const forge = this.deps.forge(project);
     let created = 0;
-    for (const t of await forge.findTriggeredTickets(project.trigger_label)) {
+    const triggered = await forge.findTriggeredTickets(project.trigger_label);
+    for (const t of triggered) {
       if (await this.intakeTicket(project, t.number, t.triggeredBy, t.triggeredAt)) created++;
     }
+    if (isOn("ticket_priority")) await this.refreshPriorities(project, triggered);
     return created;
+  }
+
+  /**
+   * Flag `ticket_priority`: update the priority of the active jobs of each triggered ticket from
+   * the labels in the list response, with no extra forge request. Sub-issues of split parts are
+   * skipped (children use the parent ticket's priority). Jobs whose ticket is not listed keep theirs.
+   */
+  private async refreshPriorities(project: Project, triggered: TriggeredTicket[]): Promise<void> {
+    const { store } = this.deps;
+    const all = await store.listJobs({ projectId: project.id });
+    const active = all.filter((j) => !TERMINAL_STATES.includes(j.state));
+    for (const t of triggered) {
+      if (!t.labels || all.some((j) => j.sub_issue === t.number)) continue;
+      const priority = labelPriority(t.labels);
+      for (const job of active) {
+        if (job.ticket_number === t.number && job.priority !== priority) await store.updateJob(job.id, { priority });
+      }
+    }
   }
 
   /**
@@ -574,7 +596,7 @@ export class Engine {
       return null;
     }
     if (!latest) {
-      const job = await store.createJob(project.id, ticketNumber);
+      const job = await store.createJob(project.id, ticketNumber, priorityFromLabels(ticket.labels));
       await this.ctx.event(job, "intake", { ticket: forge.ticketRef(ticketNumber), triggeredBy });
       await this.addToPlan(job);
       this.log(`[${job.id}] intake from ${forge.ticketRef(ticketNumber)}`);
@@ -590,6 +612,7 @@ export class Engine {
       branch: `codeplant/${ticketNumber}-${n}`,
       last_comment_id: floor,
       comment_floor: floor,
+      ...priorityFromLabels(ticket.labels),
     });
     await this.ctx.event(job, "intake", { ticket: forge.ticketRef(ticketNumber), triggeredBy, restart_of: latest.id });
     await this.addToPlan(job);

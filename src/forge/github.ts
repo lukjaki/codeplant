@@ -90,7 +90,12 @@ export class GitHubForge implements Forge {
       const labeled = events
         .filter((e) => e.event === "labeled" && (e as { label?: { name?: string } }).label?.name === label)
         .pop();
-      out.push({ number: issue.number, triggeredBy: labeled?.actor?.login ?? null, triggeredAt: labeled?.created_at ?? null });
+      out.push({
+        number: issue.number,
+        triggeredBy: labeled?.actor?.login ?? null,
+        triggeredAt: labeled?.created_at ?? null,
+        ...(isOn("ticket_priority") ? { labels: labelNames(issue.labels) } : {}),
+      });
     }
     return out;
   }
@@ -103,9 +108,7 @@ export class GitHubForge implements Forge {
       body: data.body ?? "",
       author: data.user?.login ?? "",
       url: data.html_url,
-      labels: data.labels
-        .map((l) => (typeof l === "string" ? l : (l.name ?? "")))
-        .filter((l) => l !== ""),
+      labels: labelNames(data.labels),
     };
   }
 
@@ -139,9 +142,7 @@ export class GitHubForge implements Forge {
       body: data.body ?? "",
       author: data.user?.login ?? "",
       url: data.html_url,
-      labels: data.labels
-        .map((l) => (typeof l === "string" ? l : (l.name ?? "")))
-        .filter((l) => l !== ""),
+      labels: labelNames(data.labels),
     };
   }
 
@@ -301,4 +302,9 @@ export class GitHubForge implements Forge {
 
 function requireSubIssuesFlag(method: string): void {
   if (!isOn("sub_issues")) throw new Error(`GitHubForge.${method} needs the sub_issues feature flag`);
+}
+
+/** GitHub gives labels as strings or as objects with a name. */
+function labelNames(labels: ReadonlyArray<string | { name?: string | null }> | undefined): string[] {
+  return (labels ?? []).map((l) => (typeof l === "string" ? l : (l.name ?? ""))).filter((l) => l !== "");
 }
