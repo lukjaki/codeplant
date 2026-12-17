@@ -247,7 +247,11 @@ feature_flags:                                  # optional; required before a fe
   guide: |
     Flags are keys in src/flags.ts, false by default. Check one with isOn("name").
     In tests, call setFlag("name", true). To remove a flag, delete its key and every isOn("name") check.
+scheduling:                                     # optional; used with the overlap_hold flag
+  shared_files: [ "src/flags.ts", "src/store/types.ts" ]
 ```
+`scheduling.shared_files` lists glob patterns, as in `protected_paths`. Many jobs may change these files at once. With the `overlap_hold` flag on, an overlap only in these files does not hold a job before its first Implement run. A missing key means an empty list. The scheduler reads the recipe from the waiting job's worktree. Agents never change `.codeplant/`, so a human sets `shared_files` in `.codeplant/recipe.yml`.
+
 `test_select` must exit non-zero when no test name contains `{tag}`. Plain `vitest run -t "{tag}"` exits 0 on an empty match, so wrap it. [scripts/test-select.mjs](../scripts/test-select.mjs) is an example of such a wrapper for vitest. Verify probes `test_select` with a tag that no test can match. When the probe exits 0, the check `trace.select` reports `misconfigured`.
 
 If a gate needs a command the recipe doesn't define, that gate reports `misconfigured`. **Gates fail closed.**
