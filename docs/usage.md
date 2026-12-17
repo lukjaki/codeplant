@@ -57,7 +57,17 @@ With `production_plan` on, the dashboard has a **Plan** tab. Select a project to
 - An operator change to the order, a pin or the window clears the moved marks.
 - A band under the chart shows the concurrency slots in use against the project limit and the global limit.
 
-The chart is read-only.
+### Edit the plan in the chart
+
+Operators and admins can change the plan in the chart. Each change goes to the server, and then the chart shows the new layout. A viewer gets an error message.
+
+1. To change the order, drag a bar onto another bar. The dragged bar moves before that bar. To move a bar to the end, drop it on "drop here to move to the end".
+2. To pin a bar, click the circle before its name. The pin is the bar's current start. Click the filled circle again to clear the pin.
+3. To change the production window, drag the start edge or the end edge of a window. The new time uses the project timezone.
+4. To open today's window now, click **Start now**.
+5. To keep today's window open later, set a time and click **Extend tonight**.
+
+The server refuses an order that puts a split part before a part it depends on. The chart then lists the connected items. Click **Move together** to move them together to the new place, in dependency order.
 
 ## Commands
 

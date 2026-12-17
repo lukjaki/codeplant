@@ -71,3 +71,54 @@ function longestIncreasing(xs: readonly number[]): number {
 export const outsideWindowText = (startsAt: string) => `outside the production window, starts ${startsAt}`;
 export const pinnedText = (at: string) => `pinned to start at ${at}`;
 export const plannedAfterText = (jobId: string) => `planned after ${jobId}`;
+
+/** The dependency facts the order checks need: a job's sibling dependencies. */
+export type DependsOn = ReadonlyMap<string, { readonly depends_on: readonly string[] }>;
+
+/**
+ * The connected items of an order that breaks dependencies (AC-21): each job placed before a job
+ * in its `depends_on`, plus that dependency. The list also takes in every dependency of a connected
+ * item that the order places after the first connected item. It is sorted in dependency order.
+ */
+export function dependencyConflicts(order: readonly string[], jobs: DependsOn): string[] {
+  const at = new Map(order.map((id, i) => [id, i]));
+  const deps = (id: string) => (jobs.get(id)?.depends_on ?? []).filter((d) => at.has(d));
+  const connected = new Set<string>();
+  for (const id of order) {
+    for (const d of deps(id)) {
+      if (at.get(d)! > at.get(id)!) connected.add(id).add(d);
+    }
+  }
+  if (!connected.size) return [];
+  const first = Math.min(...[...connected].map((id) => at.get(id)!));
+  const queue = [...connected];
+  while (queue.length) {
+    for (const d of deps(queue.pop()!)) {
+      if (!connected.has(d) && at.get(d)! > first) {
+        connected.add(d);
+        queue.push(d);
+      }
+    }
+  }
+  return dependencyOrder([...connected], order, jobs);
+}
+
+/** Move the jobs `ids` together, in dependency order, before the job `before` (or to the end for null) (AC-22). */
+export function moveTogether(order: readonly string[], ids: readonly string[], before: string | null, jobs: DependsOn): string[] {
+  const rest = order.filter((id) => !ids.includes(id));
+  const at = before === null ? -1 : rest.indexOf(before);
+  rest.splice(at < 0 ? rest.length : at, 0, ...dependencyOrder(ids, order, jobs));
+  return rest;
+}
+
+/** Sort `ids` so that each job comes after its dependencies; ties keep their place in `order`. */
+function dependencyOrder(ids: readonly string[], order: readonly string[], jobs: DependsOn): string[] {
+  const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
+  const left = [...ids].sort((a, b) => rank(a) - rank(b));
+  const out: string[] = [];
+  while (left.length) {
+    const i = left.findIndex((id) => (jobs.get(id)?.depends_on ?? []).every((d) => !left.includes(d) || d === id));
+    out.push(...left.splice(i < 0 ? 0 : i, 1));
+  }
+  return out;
+}
