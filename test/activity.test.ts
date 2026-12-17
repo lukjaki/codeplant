@@ -58,6 +58,18 @@ describe("ActivityTracker", () => {
     expect(w2[1]!.message_count).toBeGreaterThanOrEqual(2);
   });
 
+  it("AC-9 ActivityTracker.check writes verify_check, the check start time and an action that names the check", async () => {
+    const { t, writes, advance, at } = tracker();
+    await t.start();
+    advance(2_000);
+    t.record({ at: at(), action: "running" });
+    advance(1_000);
+    const started = at();
+    await t.check("basics.test");
+    expect(writes.at(-1)).toMatchObject({ verify_check: "basics.test", at: started, action: "checking basics.test" });
+    expect(t.current()).toMatchObject({ verify_check: "basics.test", at: started });
+  });
+
   it("finish() writes the final message_count and last action", async () => {
     const { t, writes, advance, at } = tracker();
     await t.start();

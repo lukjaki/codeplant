@@ -51,6 +51,12 @@ export class ActivityTracker {
     }
   }
 
+  /** A Verify check starts: record its id, start time and action, and write at once. */
+  check(id: string): Promise<void> {
+    this.activity = { ...this.activity, at: new Date(this.now()).toISOString(), action: `checking ${id}`, verify_check: id };
+    return this.flush();
+  }
+
   /** Wait for pending writes, then write the final activity. */
   async finish(): Promise<JobActivity> {
     await this.flush();

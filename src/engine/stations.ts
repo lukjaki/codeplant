@@ -39,7 +39,7 @@ import {
 } from "../render.js";
 import type { Job } from "../store/types.js";
 import { exec, git, tail } from "../util/exec.js";
-import { runFullVerify, signature } from "../verify.js";
+import { type FullVerifyInput, runFullVerify, signature } from "../verify.js";
 import {
   abortRebase,
   changedFiles,
@@ -821,7 +821,7 @@ async function verifyAt(ctx: Ctx, job: Job, sha: string, implementReport?: Imple
   const holdoutReport = ctx.readJson<unknown>(join(jobDir, "holdout.json"));
   const repro = ctx.readJson<Repro>(join(jobDir, "repro.json"));
   const implementData = implementReport ?? ImplementReportSchema.parse(ctx.readJson(join(jobDir, "implement.json")));
-  return runFullVerify({
+  const input: FullVerifyInput = {
     repo: ws.path,
     baseSha: ws.baseSha,
     headSha: sha,
@@ -836,7 +836,9 @@ async function verifyAt(ctx: Ctx, job: Job, sha: string, implementReport?: Imple
     flagRemoval: !!job.flag_removal,
     scratch: ctx.scratch(job, "verify"),
     run: await ctx.shellRun(job),
-  });
+  };
+  if (isOn("factory_activity")) return ctx.trackVerify(job, (onCheck) => runFullVerify({ ...input, onCheck }));
+  return runFullVerify(input);
 }
 
 /** Shared repair-loop decision for Verify and Review failures. */

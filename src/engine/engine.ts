@@ -21,7 +21,7 @@ import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
 import { nextAgentKey, STATIONS } from "./stations.js";
 import { sweep } from "./sweep.js";
-import { syncTicketStatus } from "./ticket-status.js";
+import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 
 export type { EngineDeps } from "./ctx.js";
 
@@ -50,6 +50,9 @@ const REASON_TEXT: Record<Exclude<QueuedReason, "dependency" | PlanReason>, stri
 
 /** The sweep of orphan files runs on the first tick and then once an hour (ticket #25). */
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+
+/** How often tick() runs the stall check while station runs are in progress (flag `factory_activity`). */
+const STALL_CHECK_INTERVAL_MS = 60_000;
 
 export function priority(job: Job): number {
   const stage = STAGE_PRIORITY[job.state] ?? 9;
@@ -104,7 +107,12 @@ export class Engine {
 
     // Station runs, scheduled within caps.
     const runnable = await this.runnable();
-    progress += (await Promise.all(runnable.map((job) => this.runStation(job)))).filter(Boolean).length;
+    const timer = isOn("factory_activity") ? this.stallTimer() : undefined;
+    try {
+      progress += (await Promise.all(runnable.map((job) => this.runStation(job)))).filter(Boolean).length;
+    } finally {
+      if (timer) clearInterval(timer);
+    }
 
     for (const project of config.projects) {
       try {
@@ -507,8 +515,41 @@ export class Engine {
     }
   }
 
+  /**
+   * With `factory_activity` on, tick() awaits its station runs, so it runs the stall check every
+   * minute while they are in progress. The timer does not keep the process alive.
+   */
+  private stallTimer(): ReturnType<typeof setInterval> {
+    let checking = false;
+    const timer = setInterval(() => {
+      if (checking || this.running.size === 0) return;
+      checking = true;
+      this.checkStalls()
+        .catch((e: unknown) => this.log(`stall check failed: ${(e as Error).message}`))
+        .finally(() => (checking = false));
+    }, STALL_CHECK_INTERVAL_MS);
+    timer.unref();
+    return timer;
+  }
+
   /** Stalled-job watchdog: flag station runs past the project's stall limit; reap orphan sandboxes. */
   private async watchdog(): Promise<void> {
+    await this.checkStalls();
+    const active = (await this.deps.store.listJobs({ activeOnly: true })).filter((j) => !WAITING_STATES.includes(j.state)).map((j) => j.id);
+    const owner = (id: string) => id.split("--")[0]!;
+    for (const orphan of await this.ctx.sandbox.orphans(active).catch(() => [] as string[])) {
+      if (active.includes(owner(orphan)) || this.running.has(owner(orphan))) continue;
+      await this.ctx.sandbox.release(orphan).catch(() => {});
+    }
+  }
+
+  /**
+   * Flag station runs past the project's stall limit, at most once per station run. With
+   * `factory_activity` off, the limit measures wall time. With it on, it measures silence, and
+   * codeplant also posts one comment on the ticket. It never stops the run.
+   */
+  async checkStalls(): Promise<void> {
+    if (isOn("factory_activity")) return this.checkSilence();
     const now = Date.now();
     for (const [id, started] of this.running) {
       const job = await this.deps.store.getJob(id);
@@ -519,11 +560,31 @@ export class Engine {
         this.log(`[${id}] stalled in ${job.state}`);
       }
     }
-    const active = (await this.deps.store.listJobs({ activeOnly: true })).filter((j) => !WAITING_STATES.includes(j.state)).map((j) => j.id);
-    const owner = (id: string) => id.split("--")[0]!;
-    for (const orphan of await this.ctx.sandbox.orphans(active).catch(() => [] as string[])) {
-      if (active.includes(owner(orphan)) || this.running.has(owner(orphan))) continue;
-      await this.ctx.sandbox.release(orphan).catch(() => {});
+  }
+
+  /** The flag-on stall rule: silence since the latest of the run start and the last activity. */
+  private async checkSilence(): Promise<void> {
+    const now = Date.now();
+    for (const [id, started] of [...this.running]) {
+      if (this.stalled.has(id)) continue;
+      const job = await this.deps.store.getJob(id);
+      if (!job) continue;
+      const tracked = this.ctx.activity.get(id)?.current();
+      const last = Math.max(started, tracked ? Date.parse(tracked.at) : Number.NEGATIVE_INFINITY);
+      const silent = now - last;
+      if (silent <= this.ctx.project(job).limits.stall_minutes * 60_000) continue;
+      // Mark the run first, so a second check never posts a second comment for this station run.
+      this.stalled.add(id);
+      const minutes = Math.floor(silent / 60_000);
+      const lastAction = tracked?.action ?? job.activity?.action ?? "none";
+      const body = `The ${job.state} station has had no activity for ${minutes} minutes. Last action: ${lastAction}. codeplant does not stop the run.`;
+      try {
+        await this.ctx.forge(job).postComment(jobTicket(job), renderNotice(body));
+      } catch (e) {
+        this.log(`[${id}] could not post the stall comment: ${(e as Error).message}`);
+      }
+      await this.ctx.event(job, "stalled", { state: job.state, minutes, last_action: lastAction });
+      this.log(`[${id}] stalled in ${job.state}: no activity for ${minutes} minutes`);
     }
   }
 

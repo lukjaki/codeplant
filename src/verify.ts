@@ -79,8 +79,11 @@ export function missingRecipeKeys(recipe: Recipe, needs: { testSelect: boolean; 
   return missing;
 }
 
+/** Called before each Verify check that runs a command, with the check id (flag `factory_activity`). */
+export type OnCheck = (id: string) => Promise<void>;
+
 /** Basic checks, cheapest first; stops at the first failure. */
-export async function runBasics(dir: string, recipe: Recipe, run: ShellRun): Promise<VerifyCheck[]> {
+export async function runBasics(dir: string, recipe: Recipe, run: ShellRun, onCheck?: OnCheck): Promise<VerifyCheck[]> {
   const checks: VerifyCheck[] = [];
   for (const id of BASIC_CHECKS) {
     const command = recipe.commands[id];
@@ -88,6 +91,7 @@ export async function runBasics(dir: string, recipe: Recipe, run: ShellRun): Pro
       checks.push({ id: `basics.${id}`, result: "skipped", summary: "declared as not applicable in the recipe" });
       continue;
     }
+    await onCheck?.(`basics.${id}`);
     const r = await run(command, dir, recipe.timeouts.command_seconds * 1000, id === "install" ? "egress" : "none");
     if (r.code === 0 && !r.timedOut) {
       checks.push({ id: `basics.${id}`, result: "pass", summary: "passed", command, durationMs: r.durationMs });
@@ -159,6 +163,8 @@ export interface FullVerifyInput {
   /** Where clean worktrees are created. */
   scratch: string;
   run?: ShellRun;
+  /** Called before each check that runs a command (flag `factory_activity`). */
+  onCheck?: OnCheck;
 }
 
 /**
@@ -186,13 +192,14 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
     const timeout = recipe.timeouts.command_seconds * 1000;
 
     // 1. Basics.
-    const checks = await runBasics(headDir, recipe, run);
+    const checks = await runBasics(headDir, recipe, run, input.onCheck);
     if (checks.some((c) => c.result === "fail")) return report(checks);
 
     // 2a. Empty-match probe (head only): test_select must exit non-zero when no test matches the tag,
     // otherwise its exit code cannot show that any tagged test ran (CONV-5).
     if (needsTestSelect) {
       const probe = selectCommand(recipe, "automated-test", `codeplant-no-such-test-${randomBytes(6).toString("hex")}`)!;
+      await input.onCheck?.("trace.select");
       const r = await run(probe, headDir, timeout);
       if (r.code === 0 && !r.timedOut) {
         checks.push({
@@ -223,6 +230,7 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
         continue;
       }
       const cmd = selectCommand(recipe, ac.verification, ac.id)!;
+      await input.onCheck?.(`trace.${ac.id}`);
       const r = await run(cmd, headDir, timeout);
       checks.push(
         r.code === 0 && !r.timedOut
@@ -250,6 +258,7 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
             cpSync(join(headDir, f), join(baseDir, f));
           }
           const cmd = selectCommand(recipe, ac.verification, ac.id)!;
+          await input.onCheck?.(`basefail.${ac.id}`);
           const r = await run(cmd, baseDir, timeout);
           checks.push(
             r.code !== 0 || r.timedOut
@@ -309,6 +318,7 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
 
     // 5. Diff coverage.
     if (recipe.commands.coverage) {
+      await input.onCheck?.("coverage.diff");
       const r = await run(recipe.commands.coverage, headDir, timeout);
       const reportPath = join(headDir, recipe.coverage_report);
       if (r.code !== 0 || !existsSync(reportPath)) {
@@ -340,6 +350,7 @@ export async function runFullVerify(input: FullVerifyInput): Promise<VerifyRepor
       for (const ac of acs) {
         const verification = scoped.find((a) => a.id === ac)?.verification ?? "automated-test";
         const cmd = selectCommand(recipe, verification === "e2e" ? "e2e" : "automated-test", ac)!;
+        await input.onCheck?.(`holdout.${ac}`);
         const r = await run(cmd, headDir, timeout);
         checks.push(
           r.code === 0 && !r.timedOut
@@ -383,6 +394,7 @@ async function darkCheck(input: FullVerifyInput, recipe: Recipe, changes: { stat
         edited++;
       }
     }
+    await input.onCheck?.(id);
     if (recipe.commands.install) await run(recipe.commands.install, dir, timeout, "egress");
     const r = await run(command, dir, timeout);
     const parts = [
