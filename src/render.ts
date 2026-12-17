@@ -77,7 +77,7 @@ export function renderPlan(plan: Plan, triggers: string[], waiting?: string): st
   return lines.join("\n");
 }
 
-/** One part of a split, as the parent's summary gate shows it (`sub_issues` on). */
+/** One part of a split, as the parent's summary gate shows it. */
 export interface SplitGatePart {
   id: string;
   subIssue: number | null;

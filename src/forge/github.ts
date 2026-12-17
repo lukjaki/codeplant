@@ -147,7 +147,6 @@ export class GitHubForge implements Forge {
   }
 
   async createTicket(input: { title: string; body: string; labels: string[] }): Promise<Ticket> {
-    requireSubIssuesFlag("createTicket");
     const { data } = await this.octokit.rest.issues.create({ ...this.repoParams, title: input.title, body: input.body, labels: input.labels });
     return {
       number: data.number,
@@ -161,7 +160,6 @@ export class GitHubForge implements Forge {
 
   /** The sub-issues API takes the child's internal id, not its number, so read the id first. */
   async linkSubIssue(parent: number, child: number): Promise<void> {
-    requireSubIssuesFlag("linkSubIssue");
     const { data } = await this.octokit.rest.issues.get({ ...this.repoParams, issue_number: child });
     await this.octokit.request("POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues", {
       ...this.repoParams,
@@ -171,7 +169,6 @@ export class GitHubForge implements Forge {
   }
 
   async closeTicketNotPlanned(number: number): Promise<void> {
-    requireSubIssuesFlag("closeTicketNotPlanned");
     await this.octokit.rest.issues.update({ ...this.repoParams, issue_number: number, state: "closed", state_reason: "not_planned" });
   }
 
@@ -315,10 +312,6 @@ export class GitHubForge implements Forge {
 
 function requireProductionPlanFlag(method: string): void {
   if (!isOn("production_plan")) throw new Error(`GitHubForge.${method} needs the production_plan feature flag`);
-}
-
-function requireSubIssuesFlag(method: string): void {
-  if (!isOn("sub_issues")) throw new Error(`GitHubForge.${method} needs the sub_issues feature flag`);
 }
 
 /** GitHub gives labels as strings or as objects with a name. */

@@ -1,4 +1,3 @@
-import { isOn } from "../flags.js";
 import type { Job, JobState } from "../store/types.js";
 import type { Ctx } from "./ctx.js";
 
@@ -28,9 +27,9 @@ const LABEL_FOR_STATE: Record<JobState, string | null> = {
 /** Every status label codeplant manages on tickets. The `codeplant` trigger label is not one of them. */
 export const STATUS_LABELS: readonly string[] = [...new Set(Object.values(LABEL_FOR_STATE).filter((l): l is string => l !== null))];
 
-/** The ticket a job talks on: its own sub-issue when it has one and `sub_issues` is on, else its ticket. */
+/** The ticket a job talks on: its own sub-issue when it has one, else its ticket. */
 export function jobTicket(job: Job): number {
-  if (isOn("sub_issues") && job.sub_issue != null) return job.sub_issue;
+  if (job.sub_issue != null) return job.sub_issue;
   return job.ticket_number;
 }
 
@@ -38,9 +37,9 @@ export function statusLabel(state: JobState): string | null {
   return LABEL_FOR_STATE[state];
 }
 
-/** The label `job` shows in state `to`: an approved part that waits for its dependencies is in progress (`sub_issues` on). */
+/** The label `job` shows in state `to`: an approved part that waits for its dependencies is in progress. */
 function labelFor(job: Job, to: JobState): string | null {
-  if (isOn("sub_issues") && job.sub_issue != null && job.plan_approved && to === "awaiting_plan_approval") return "codeplant:in-progress";
+  if (job.sub_issue != null && job.plan_approved && to === "awaiting_plan_approval") return "codeplant:in-progress";
   return statusLabel(to);
 }
 
@@ -78,7 +77,7 @@ export async function syncTicketStatus(ctx: Ctx, job: Job, to: JobState): Promis
       }
     }
 
-    if (to === "merged" && isOn("sub_issues") && job.sub_issue != null) {
+    if (to === "merged" && job.sub_issue != null) {
       await attempt("close", () => forge.closeTicket(ticket));
     }
     if (to === "merged" && (await allSiblingsMerged(ctx, job))) {

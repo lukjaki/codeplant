@@ -5,7 +5,6 @@ import { Ctx } from "../src/engine/ctx.js";
 import { Engine } from "../src/engine/engine.js";
 import { handleChangeRequest } from "../src/engine/human.js";
 import { mergeQueuePass } from "../src/engine/merge-queue.js";
-import { setFlag } from "../src/flags.js";
 import { STATUS_LABELS, statusLabel, syncTicketStatus } from "../src/engine/ticket-status.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import { JOB_STATES, type Job, type JobPatch, type JobState, type JobStore } from "../src/store/types.js";
@@ -234,7 +233,6 @@ describe("ticket status labels", () => {
   });
 
   it("AC-7 a part job with a sub-issue puts its status label on the sub-issue and leaves the parent labels unchanged", async () => {
-    setFlag("sub_issues", true);
     await job("done", { id: "app-1" });
     forge.tickets.get(1)!.labels.push("codeplant:done");
     forge.addTicket(2, "Add multiply (part a)", "Part a.", null);
@@ -246,7 +244,6 @@ describe("ticket status labels", () => {
   });
 
   it("AC-18 a part job with no sub-issue puts its status label on the parent ticket", async () => {
-    setFlag("sub_issues", true);
     await job("done", { id: "app-1" });
     const a = await job("planning", { id: "app-1-a", parent_job_id: "app-1" });
     await ctx().transition(a, "in_review");
@@ -254,7 +251,6 @@ describe("ticket status labels", () => {
   });
 
   it("AC-5 an approved part that waits for its dependencies shows codeplant:in-progress on its sub-issue", async () => {
-    setFlag("sub_issues", true);
     await job("done", { id: "app-1" });
     forge.addTicket(2, "Add multiply (part a)", "Part a.", null);
     forge.addTicket(3, "Add multiply (part b)", "Part b.", null);
@@ -270,7 +266,6 @@ describe("ticket status labels", () => {
     expect(labelsOf(2)).toEqual(["codeplant:awaiting-approval"]);
   });
   it("AC-14 syncTicketStatus closes the sub-issue of a merged part and leaves the parent open while a sibling is open", async () => {
-    setFlag("sub_issues", true);
     await job("done", { id: "app-1" });
     forge.addTicket(2, "Add multiply (part a)", "Part a.", null);
     forge.addTicket(3, "Add multiply (part b)", "Part b.", null);

@@ -109,7 +109,6 @@ describe("ticket priority at intake (flag ticket_priority)", () => {
 
     it("AC-6 every child job has p1 and a codeplant:p3 sub-issue label has no effect", async () => {
       setFlag("ticket_priority", true);
-      setFlag("sub_issues", true);
       await splitParent();
       const subIssue = (await store.getJob("app-1-a"))!.sub_issue!;
       forge.tickets.get(subIssue)!.labels.push("codeplant:p3");
