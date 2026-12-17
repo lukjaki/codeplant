@@ -1,4 +1,6 @@
+import { existsSync } from "node:fs";
 import type { Project } from "../config.js";
+import { loadRecipe } from "../recipe.js";
 import { isOn } from "../flags.js";
 import type { TriggeredTicket } from "../forge/types.js";
 import { effectivePriority, labelPriority, priorityFromLabels, priorityRank, skipsReviewQueue } from "../priority.js";
@@ -22,7 +24,7 @@ import { cleanupJob } from "./cleanup.js";
 import { AgentFailedError, Ctx, type EngineDeps, isTransientFailure, TRANSIENT_RETRY_MS, USAGE_LIMIT_MAX_HELD_MS, UsageLimitError, usageLimitHoldUntil, usageLimitNote } from "./ctx.js";
 import { handleChangeRequest, handleTicketComments } from "./human.js";
 import { mergeQueuePass } from "./merge-queue.js";
-import { findOverlap, type Holder, isHolder, isOverlapNote, overlapNote, plannedFiles } from "./overlap.js";
+import { findOverlap, type Holder, isHolder, isOverlapNote, OVERLAP_HELD_EVENT, overlapHoldStart, overlapNote, plannedFiles } from "./overlap.js";
 import { nextAgentKey, STATIONS } from "./stations.js";
 import { watchSplitParents } from "./split-gate.js";
 import { sweep } from "./sweep.js";
@@ -42,6 +44,13 @@ const STAGE_PRIORITY: Partial<Record<JobState, number>> = {
 };
 
 const HELD_QUEUE = "held: review queue full";
+
+/** A job that passed the overlap check (flag `overlap_hold`): its planned files, and an override after the maximum wait. */
+interface OverlapAdmit {
+  job: Job;
+  files: string[] | null;
+  override: { holder: string; files: string[] } | null;
+}
 const HELD_USAGE_LIMIT = "held: usage limit";
 
 /** Readable texts for the `held` event (flag `factory_activity`); `dependency` names the job. */
@@ -270,10 +279,11 @@ export class Engine {
         const clear = job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null, ...(isOn("factory_activity") ? { queued_reason: null } : {}) } : {};
         job = await store.updateJob(job.id, { usage_limit_until: null, ...clear });
       }
+      let admit: OverlapAdmit | null = null;
       if (overlap) {
-        const free = await this.overlapCheck(job, overlap, false);
-        if (!free) continue;
-        job = free;
+        admit = await this.overlapCheck(job, overlap, false);
+        if (!admit) continue;
+        job = admit.job;
       }
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
@@ -288,6 +298,7 @@ export class Engine {
         if (job.note === HELD_QUEUE) await store.updateJob(job.id, { note: null });
       }
       if (plans.size) await this.setPlanHold(job, null);
+      if (overlap && admit) job = await this.overlapAdmitted(admit, overlap);
       picked.push(job);
       perProject.set(project.id, n + 1);
       global++;
@@ -396,7 +407,7 @@ export class Engine {
     global: number,
     holds: ReadonlyMap<string, string>,
     plans: ReadonlyMap<string, ProductionPlan> = new Map(),
-    overlap: readonly Holder[] | null = null,
+    overlap: Holder[] | null = null,
     effective: ReadonlyMap<string, Priority> | null = null,
   ): Promise<Job[]> {
     const { config, store } = this.deps;
@@ -450,10 +461,11 @@ export class Engine {
       if (job.note?.startsWith(HELD_USAGE_LIMIT) || job.usage_limit_until) {
         job = await store.updateJob(job.id, { usage_limit_until: null, ...(job.note?.startsWith(HELD_USAGE_LIMIT) ? { note: null } : {}) });
       }
+      let admit: OverlapAdmit | null = null;
       if (overlap) {
-        const free = await this.overlapCheck(job, overlap, true);
-        if (!free) continue;
-        job = free;
+        admit = await this.overlapCheck(job, overlap, true);
+        if (!admit) continue;
+        job = admit.job;
       }
       if (job.state === "implementing" && job.implement_runs === 0) {
         const busy = inFlight.get(project.id) ?? 0;
@@ -465,6 +477,7 @@ export class Engine {
         if (job.note === HELD_QUEUE) await store.updateJob(job.id, { note: null });
       }
       await this.setQueuedReason(job, null);
+      if (overlap && admit) job = await this.overlapAdmitted(admit, overlap);
       picked.push(job);
       perProject.set(project.id, n + 1);
       global++;
@@ -472,7 +485,7 @@ export class Engine {
     return picked;
   }
 
-  /** The jobs that can hold others for an overlap, with their planned files (flag `overlap_hold`). */
+  /** The jobs that can hold others for an overlap at the start of a tick, with their planned files (flag `overlap_hold`). */
   private overlapHolders(active: readonly Job[]): Holder[] {
     const holders: Holder[] = [];
     for (const job of active) {
@@ -485,23 +498,54 @@ export class Engine {
 
   /**
    * The overlap check (flag `overlap_hold`) for a job before its first Implement run. Returns null
-   * when a started job of the same project plans to change the same files: the job gets the note
-   * "waits for <id>: both change <file>" and, with `reasons`, the queued reason file_overlap.
+   * when another started job of the same project plans to change the same files, outside the
+   * shared files of the job's worktree recipe: the job gets the note "waits for <id>: both change
+   * <file>" and one hold event (`held` with `reasons`, `overlap_held` without). When the hold is
+   * older than `limits.max_overlap_wait_minutes`, the job may start with an override.
    * Otherwise returns the job, with an old overlap note cleared.
    */
-  private async overlapCheck(job: Job, holders: readonly Holder[], reasons: boolean): Promise<Job | null> {
-    if (job.state !== "implementing" || job.implement_runs !== 0) return job;
+  private async overlapCheck(job: Job, holders: readonly Holder[], reasons: boolean): Promise<OverlapAdmit | null> {
+    if (job.state !== "implementing" || job.implement_runs !== 0) return { job, files: null, override: null };
     const { store } = this.deps;
     const files = plannedFiles(this.ctx, job);
-    const hit = files ? findOverlap(files, holders.filter((h) => isHolder(h.job, job))) : null;
+    const hit = files ? findOverlap(files, holders.filter((h) => isHolder(h.job, job)), this.sharedFiles(job)) : null;
     if (hit) {
       const text = overlapNote(hit.holder.id, hit.files[0]!);
+      const details = { text, holder: hit.holder.id, files: hit.files };
+      const holding = reasons ? job.queued_reason === "file_overlap" : isOverlapNote(job.note);
+      if (holding) {
+        const start = overlapHoldStart(await store.listEvents(job.id));
+        const maxMs = this.ctx.project(job).limits.max_overlap_wait_minutes * 60_000;
+        if (start && this.now().getTime() - start.getTime() >= maxMs) return { job, files, override: { holder: hit.holder.id, files: hit.files } };
+      }
       if (job.note !== text) job = await store.updateJob(job.id, { note: text });
-      if (reasons) await this.setQueuedReason(job, "file_overlap", { text, holder: hit.holder.id, files: hit.files });
+      if (reasons) await this.setQueuedReason(job, "file_overlap", details);
+      else if (!holding) await this.ctx.event(job, OVERLAP_HELD_EVENT, { reason: "file_overlap", ...details });
       return null;
     }
-    if (isOverlapNote(job.note)) return await store.updateJob(job.id, { note: null });
+    if (isOverlapNote(job.note)) job = await store.updateJob(job.id, { note: null });
+    return { job, files, override: null };
+  }
+
+  /**
+   * After the scheduler picks a job that passed the overlap check: an override writes one
+   * `overlap_override` event, and a first Implement run with a plan holds its files for the rest of the tick.
+   */
+  private async overlapAdmitted(admit: OverlapAdmit, holders: Holder[]): Promise<Job> {
+    let job = admit.job;
+    if (admit.override) {
+      await this.ctx.event(job, "overlap_override", admit.override);
+      if (isOverlapNote(job.note)) job = await this.deps.store.updateJob(job.id, { note: null });
+    }
+    if (admit.files && job.state === "implementing" && job.implement_runs === 0) holders.push({ job, files: admit.files });
     return job;
+  }
+
+  /** The `scheduling.shared_files` patterns of the job's worktree recipe; empty without a worktree or a valid recipe. */
+  private sharedFiles(job: Job): string[] {
+    if (!job.worktree || !existsSync(job.worktree)) return [];
+    const loaded = loadRecipe(job.worktree);
+    return loaded.ok ? loaded.recipe.scheduling.shared_files : [];
   }
 
   /**

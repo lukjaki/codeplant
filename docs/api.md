@@ -103,7 +103,7 @@ interface FactoryStatus {
   poll_interval_seconds: number | null;
 }
 
-type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue";
+type QueuedReason = "dependency" | "global_limit" | "project_limit" | "budget" | "review_queue" | "usage_limit" | "file_overlap" | "priority" | "window" | "pin" | "plan_order";
 type Activity = "working" | "queued" | "factory_not_running";
 
 interface ProjectStatus {
@@ -151,6 +151,8 @@ data: {"event": JobEvent, "job": JobSummary}
 | `attribution` | `{ change_request, status, cause }`. With `status: inconclusive`: `{ status, reason }`, where `reason` says why bisect found no commit |
 | `ticket_status` | `{ action: "read"\|"add"\|"remove"\|"close"\|"sync", label?, error }`. A ticket status update failed; the job carried on |
 | `held` | `{ reason: QueuedReason }`. The scheduler skipped a runnable job. Behind the `factory_activity` flag; see below |
+| `overlap_held` | `{ reason: "file_overlap", text, holder, files }`. The scheduler held a job for a file overlap. Behind the `overlap_hold` flag, and only while `factory_activity` is off; see below |
+| `overlap_override` | `{ holder, files }`. A job started after the maximum overlap wait, while the overlap still existed. Behind the `overlap_hold` flag |
 | `error` | `{ state, message }` |
 
 ### The `held` event
@@ -165,6 +167,8 @@ The scheduler sets the job field `queued_reason` on each tick on which it skips 
 | `global_limit` | The factory reached `max_concurrent_jobs` |
 | `project_limit` | The project reached its own concurrency limit |
 | `budget` | The monthly budget is reached |
+| `usage_limit` | The job's agent driver is held until its usage limit resets |
+| `file_overlap` | Another started job of the same project plans to change the same files. Only with the `overlap_hold` flag on; see below |
 | `review_queue` | The review queue of the project is full |
 
 With the `production_plan` flag on, the production plan adds three codes. The job field `queued_text` has the readable text, and the `held` event has it as `text`:
@@ -180,6 +184,29 @@ With `production_plan` on, `GET /api/jobs` also returns `queued_reason` and `rea
 - A `held` event comes only when `queued_reason` changes to a new non-null value. A job that the scheduler skips for the same reason on many ticks gets one `held` event.
 - When the reason clears, the scheduler appends no event.
 - The scheduler no longer writes held reasons into the job `note`. Station briefs do not get scheduler text from `note`.
+
+### Overlap holds
+
+This behaviour is behind the `overlap_hold` flag. It is off by default.
+
+Before a job's first Implement run, the scheduler compares the files in the job's plan with the planned files of the other started jobs of the same project. When the files overlap, the scheduler holds the job:
+
+- The job gets the note `waits for <job id>: both change <file>`.
+- With `factory_activity` on, the job gets the queued reason `file_overlap` and one `held` event with `text`, `holder` and `files`.
+- With `factory_activity` off, the job gets one `overlap_held` event with the same data.
+- A held job keeps its place in priority order. The scheduler skips it and starts the next runnable job.
+
+For a split part, the scheduler uses only the plan steps that cover the part's acceptance criteria.
+
+A human lists the files that many jobs may change at once under `scheduling.shared_files` in `.codeplant/recipe.yml`. The patterns are globs, as in `protected_paths`. The scheduler ignores these files when it compares plans:
+
+```yaml
+scheduling:
+  shared_files:
+    - src/flags.ts
+```
+
+A job waits for an overlap for `limits.max_overlap_wait_minutes` at most (server config, per project, default 120). The wait starts at the job's latest `file_overlap` hold event. After the wait, the scheduler starts the job and appends one `overlap_override` event with `holder` and `files`.
 
 ## Stations on the factory floor
 

@@ -20,7 +20,7 @@ describe("overlap hold", () => {
     store = new SqliteStore(":memory:");
   });
 
-  function engine(projects: string[] = ["app"]) {
+  function engine(projects: string[] = ["app"], opts: { limits?: Record<string, number>; now?: () => Date } = {}) {
     const config = parseConfig({
       data_dir: join(root, "data"),
       max_concurrent_jobs: 10,
@@ -30,19 +30,40 @@ describe("overlap hold", () => {
         local_path: join(root, id),
         trigger_allowlist: ["alice"],
         approvers: ["alice"],
+        ...(opts.limits ? { limits: opts.limits } : {}),
       })),
     });
     const forge = new FakeForge("acme/app", join(root, "origin"));
-    return new Engine({ config, store, forge: () => forge, driver: () => new ScriptedDriver({}) });
+    return new Engine({ config, store, forge: () => forge, driver: () => new ScriptedDriver({}), ...(opts.now ? { now: opts.now } : {}) });
   }
 
   /** Writes a valid stored plan whose steps change `files`. */
   function writePlan(e: Engine, job: Job, files: string[]) {
+    writeSteps(e, job, files.map((f) => ({ files: [f], covers: [] })));
+  }
+
+  /** Writes a valid stored plan with one step for each entry, with its files and covered criteria. */
+  function writeSteps(e: Engine, job: Job, plan: { files: string[]; covers: string[] }[]) {
     const dir = e.ctx.jobDir(job);
     mkdirSync(dir, { recursive: true });
-    const steps = files.map((f, i) => `  - id: S${i + 1}\n    description: change ${f}\n    files:\n      - "${f}"\n`).join("");
-    const md = `---\ncontract: codeplant/0.1\napproach: change files\nsteps:\n${steps}size:\n  files: ${files.length}\n  est_lines: 10\n---\n\n# Plan\n`;
+    const steps = plan
+      .map((st, i) => {
+        const files = st.files.map((f) => `      - "${f}"\n`).join("");
+        const covers = st.covers.length ? `    covers: [${st.covers.join(", ")}]\n` : "";
+        return `  - id: S${i + 1}\n    description: step ${i + 1}\n    files:\n${files}${covers}`;
+      })
+      .join("");
+    const md = `---\ncontract: codeplant/0.1\napproach: change files\nsteps:\n${steps}size:\n  files: ${plan.length}\n  est_lines: 10\n---\n\n# Plan\n`;
     writeFileSync(join(dir, "plan.md"), md);
+  }
+
+  /** A worktree whose recipe lists `shared` under scheduling.shared_files. */
+  function worktreeWithShared(name: string, shared: string[]): string {
+    const dir = join(root, "wt", name);
+    mkdirSync(join(dir, ".codeplant"), { recursive: true });
+    const list = shared.map((f) => `"${f}"`).join(", ");
+    writeFileSync(join(dir, ".codeplant", "recipe.yml"), `contract: codeplant/0.1\ncommands:\n  test: pnpm test\nscheduling:\n  shared_files: [${list}]\n`);
+    return dir;
   }
 
   async function makeJob(e: Engine, project: string, n: number, fields: Partial<Job>, files?: string[]): Promise<Job> {
@@ -191,6 +212,160 @@ describe("overlap hold", () => {
     const cfg = (limits: Record<string, unknown>) => parseConfig({ data_dir: join(root, "data"), projects: [project(limits)] });
     expect(cfg({}).projects[0]!.limits.max_overlap_wait_minutes).toBe(120);
     expect(cfg({ max_overlap_wait_minutes: 30 }).projects[0]!.limits.max_overlap_wait_minutes).toBe(30);
+  });
+
+  it("AC-9 of two first-Implement jobs with overlapping plans only the first in priority order starts and holds the other", async () => {
+    setFlag("overlap_hold", true);
+    const e = engine();
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts", "src/a.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    expect(await picked(e)).toEqual(["app-1"]);
+    expect((await job("app-2")).note).toBe("waits for app-1: both change src/cli.ts");
+    expect((await job("app-1")).note ?? null).toBeNull();
+  });
+
+  it("AC-9 with factory_activity on, the second job gets queued reason file_overlap that names the first job", async () => {
+    setFlag("overlap_hold", true);
+    setFlag("factory_activity", true);
+    const e = engine();
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    expect(await picked(e)).toEqual(["app-1"]);
+    const b = await job("app-2");
+    expect(b.queued_reason).toBe("file_overlap");
+    expect((await held("app-2"))[0]!.data).toMatchObject({ reason: "file_overlap", holder: "app-1", files: ["src/cli.ts"] });
+  });
+
+  /** Two split parts of one parent plan: S1 covers AC-1, S2 covers AC-2. */
+  async function parts(e: Engine, partOneFiles: string[], partTwoFiles: string[]) {
+    const plan = [
+      { files: partOneFiles, covers: ["AC-1"] },
+      { files: partTwoFiles, covers: ["AC-2"] },
+    ];
+    const one = await makeJob(e, "app", 1, { state: "implementing", implement_runs: 1, ac_ids: ["AC-1"], parent_job_id: "app-9" });
+    const two = await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0, ac_ids: ["AC-2"], parent_job_id: "app-9" });
+    writeSteps(e, one, plan);
+    writeSteps(e, two, plan);
+  }
+
+  it("AC-10 split part 2 is held by part 1 when their covered steps share a file", async () => {
+    setFlag("overlap_hold", true);
+    const e = engine();
+    await parts(e, ["src/a.ts", "src/cli.ts"], ["src/cli.ts", "src/b.ts"]);
+    expect(await picked(e)).toEqual(["app-1"]);
+    expect((await job("app-2")).note).toBe("waits for app-1: both change src/cli.ts");
+  });
+
+  it("AC-10 split part 2 is not held when their covered steps share no file", async () => {
+    setFlag("overlap_hold", true);
+    const e = engine();
+    await parts(e, ["src/a.ts"], ["src/b.ts"]);
+    expect((await picked(e)).sort()).toEqual(["app-1", "app-2"]);
+    expect((await job("app-2")).note ?? null).toBeNull();
+  });
+
+  it("AC-11 an overlap only in a shared file does not hold job B", async () => {
+    setFlag("overlap_hold", true);
+    setFlag("factory_activity", true);
+    const e = engine();
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 1 }, ["src/flags.ts", "src/a.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0, worktree: worktreeWithShared("b", ["src/flags.ts"]) }, ["src/flags.ts", "src/b.ts"]);
+    expect((await picked(e)).sort()).toEqual(["app-1", "app-2"]);
+    expect(await held("app-2")).toHaveLength(0);
+  });
+
+  it("AC-12 an overlap in src/flags.ts and src/cli.ts holds job B and the text names src/cli.ts", async () => {
+    setFlag("overlap_hold", true);
+    setFlag("factory_activity", true);
+    const e = engine();
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 1 }, ["src/flags.ts", "src/cli.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0, worktree: worktreeWithShared("b", ["src/flags.ts"]) }, ["src/flags.ts", "src/cli.ts"]);
+    expect(await picked(e)).toEqual(["app-1"]);
+    expect((await job("app-2")).note).toBe("waits for app-1: both change src/cli.ts");
+    expect((await held("app-2"))[0]!.data).toMatchObject({ reason: "file_overlap", holder: "app-1", files: ["src/cli.ts"] });
+  });
+
+  it("AC-14 a job blocked by a usage limit and an overlap gets queued reason usage_limit", async () => {
+    setFlag("overlap_hold", true);
+    setFlag("factory_activity", true);
+    const e = engine();
+    const until = new Date(Date.now() + 60 * 60_000).toISOString();
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 1, usage_limit_until: until }, ["src/cli.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    expect(await picked(e)).toEqual([]);
+    expect((await job("app-2")).queued_reason).toBe("usage_limit");
+  });
+
+  it("AC-14 a job blocked by an overlap and a full review queue gets queued reason file_overlap", async () => {
+    setFlag("overlap_hold", true);
+    setFlag("factory_activity", true);
+    const e = engine(["app"], { limits: { review_queue_cap: 1 } });
+    // Both jobs start their first Implement run in this tick: job A fills the review queue and holds job B.
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    expect(await picked(e)).toEqual(["app-1"]);
+    expect((await job("app-2")).queued_reason).toBe("file_overlap");
+    expect((await held("app-2")).map((ev) => ev.data["reason"])).toEqual(["file_overlap"]);
+  });
+
+  it("AC-15 job C behind held job B starts, and job B stays before job C in priority order", async () => {
+    setFlag("overlap_hold", true);
+    const e = engine();
+    // All three jobs start their first Implement run in the same tick.
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    await makeJob(e, "app", 3, { state: "implementing", implement_runs: 0 }, ["src/other.ts"]);
+    expect(await picked(e)).toEqual(["app-1", "app-3"]);
+    expect((await job("app-2")).note).toBe("waits for app-1: both change src/cli.ts");
+    await store.updateJob("app-1", { state: "merged" });
+    expect(await picked(e)).toEqual(["app-2", "app-3"]);
+  });
+
+  /** An engine whose clock is `offset` minutes ahead of the system clock. */
+  function clockEngine(): { e: Engine; ahead: (minutes: number) => void } {
+    let offset = 0;
+    const e = engine(["app"], { limits: { max_overlap_wait_minutes: 30 }, now: () => new Date(Date.now() + offset * 60_000) });
+    return { e, ahead: (minutes) => (offset = minutes) };
+  }
+  const overrides = async (id: string) => (await store.listEvents(id)).filter((ev) => ev.type === "overlap_override");
+
+  it("AC-17 job B starts Implement after 30 minutes and its events contain one overlap_override event with the holder and the files", async () => {
+    setFlag("overlap_hold", true);
+    setFlag("factory_activity", true);
+    const { e, ahead } = clockEngine();
+    await pair(e, ["src/cli.ts", "src/a.ts"], ["src/a.ts", "src/cli.ts"]);
+    expect(await picked(e)).toEqual(["app-1"]);
+    ahead(31);
+    expect(await picked(e)).toEqual(["app-1", "app-2"]);
+    const events = await overrides("app-2");
+    expect(events).toHaveLength(1);
+    expect(events[0]!.data).toEqual({ holder: "app-1", files: ["src/a.ts", "src/cli.ts"] });
+    expect(await held("app-2")).toHaveLength(1);
+  });
+
+  it("AC-17 job B stays held before 30 minutes are over", async () => {
+    setFlag("overlap_hold", true);
+    setFlag("factory_activity", true);
+    const { e, ahead } = clockEngine();
+    await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
+    await e.runnable();
+    ahead(29);
+    expect(await picked(e)).toEqual(["app-1"]);
+    expect(await overrides("app-2")).toHaveLength(0);
+    expect((await job("app-2")).queued_reason).toBe("file_overlap");
+  });
+
+  it("AC-17 with factory_activity off, job B starts after the maximum wait and gets one overlap_override event", async () => {
+    setFlag("overlap_hold", true);
+    const { e, ahead } = clockEngine();
+    await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
+    expect(await picked(e)).toEqual(["app-1"]);
+    expect(await picked(e)).toEqual(["app-1"]);
+    ahead(31);
+    expect(await picked(e)).toEqual(["app-1", "app-2"]);
+    expect(await overrides("app-2")).toHaveLength(1);
+    expect((await job("app-2")).note).toBeNull();
+    expect(await held("app-2")).toHaveLength(0);
   });
 
   it("with overlap_hold off, overlapping plans hold no job", async () => {
