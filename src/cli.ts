@@ -11,7 +11,8 @@ import { runDoctor } from "./doctor.js";
 import { applyFlags, isOn } from "./flags.js";
 import { runInit } from "./init.js";
 import { runSetup } from "./setup.js";
-import { formatJobsJson, selectJobs } from "./jobs.js";
+import { formatJobsJson, jobsTableRows, selectJobs } from "./jobs.js";
+import { priorityClock } from "./priority.js";
 import { buildLedger } from "./ledger.js";
 import { runFactory, startDashboard, startLocal } from "./local.js";
 import { driverFactory, forgeFactory, makeSandbox, openStore, secretProvider } from "./runtime.js";
@@ -150,20 +151,10 @@ program
     const store = await openStore(config());
     const jobs = await selectJobs(store, opts);
     await store.close();
-    if (opts.json) return void process.stdout.write(formatJobsJson(jobs));
+    const clock = priorityClock(config().projects, new Date());
+    if (opts.json) return void process.stdout.write(formatJobsJson(jobs, clock));
     if (!jobs.length) return console.log("no jobs");
-    console.table(
-      jobs.map((j) => ({
-        job: j.id,
-        state: j.state,
-        round: j.round,
-        repairs: j.repair_attempts,
-        cost: `$${j.cost_usd.toFixed(2)}`,
-        escalation: j.escalation_reason ?? "",
-        cr: j.cr_url ?? "",
-        updated: j.updated_at,
-      })),
-    );
+    console.table(jobsTableRows(jobs, clock));
   });
 
 program

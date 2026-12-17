@@ -1,4 +1,4 @@
-import type { Fingerprint, Project, Status } from "./types.ts";
+import type { Fingerprint, JobSummary, Project, Status } from "./types.ts";
 
 /** Formatting helpers. Nulls render as an em dash. */
 export const DASH = "—";
@@ -31,6 +31,14 @@ export function time(iso: string): string {
 
 export function stateLabel(s: string): string {
   return s.replace(/_/g, " ");
+}
+
+/** "p1 (aged from p2)" for an aged job, "p2" otherwise, null when the server sends no priority. */
+export function ticketPriorityText(job: Pick<JobSummary, "priority" | "effective_priority">): string | null {
+  const effective = job.effective_priority;
+  if (!effective) return null;
+  const priority = job.priority ?? effective;
+  return priority === effective ? priority : `${effective} (aged from ${priority})`;
 }
 
 /** Link to the ticket on the forge. `repo` may be "owner/name" or a full URL (self-hosted). */
