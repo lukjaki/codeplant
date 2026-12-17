@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
+import { FLAGS } from "../src/flags.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { Sessions } from "../src/server/auth.js";
 import { CodeplantServer } from "../src/server/server.js";
@@ -44,6 +45,14 @@ describe("production plan API", () => {
 
   const post = (action: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(`${base}/api/projects/app/plan/${action}`, { method: "POST", body: JSON.stringify(body), headers });
+
+  it("AC-1 the production_plan flag is gone and the plan endpoints answer without any flag turned on", async () => {
+    expect(Object.hasOwn(FLAGS, "production_plan")).toBe(false);
+    await start(false);
+    expect((await fetch(`${base}/api/projects/app/plan`)).status).toBe(200);
+    expect((await post("order", { order: ["app-2", "app-1"] })).status).toBe(200);
+    expect((await store.getPlan("app")).order).toEqual(["app-2", "app-1"]);
+  });
 
   it("AC-16 POST start-now at 14:00 opens the window until 06:00", async () => {
     await start(false);
