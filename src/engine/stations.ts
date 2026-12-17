@@ -591,6 +591,11 @@ async function writeHoldout(ctx: Ctx, job: Job): Promise<boolean> {
 
 export async function implement(ctx: Ctx, job: Job): Promise<boolean> {
   const project = ctx.project(job);
+  if (isOn("overlap_hold")) {
+    const fresh = await freshBase(ctx, job);
+    if (!fresh.ok) return fresh.handled;
+    job = fresh.job;
+  }
   // Holdout tests are written first, in a separate worktree Implement never sees.
   // Removing a released flag changes no behaviour: the feature's own tests are the check.
   if (project.holdout.enabled && !job.flag_removal && !existsSync(join(ctx.jobDir(job), "holdout.json"))) return writeHoldout(ctx, job);
@@ -615,6 +620,21 @@ export async function implement(ctx: Ctx, job: Job): Promise<boolean> {
   if (result.kind === "rejected") return result.handled;
   await ctx.transition(await ctx.reload(job), "verifying", { station_attempt: 0, note: null });
   return true;
+}
+
+/**
+ * Flag `overlap_hold`: a job held for an overlap may wait while the base branch moves on. Before
+ * its first Implement run, move the branch onto the current base, so the holdout tests and
+ * Implement both start from it. This runs once: before the holdout tests exist, or right before
+ * Implement when there are no holdout tests. A conflict escalates as the rebase path does.
+ */
+async function freshBase(ctx: Ctx, job: Job): Promise<RebaseOutcome> {
+  if (job.implement_runs !== 0 || job.cr_number) return { ok: true, job };
+  const project = ctx.project(job);
+  const holdout = project.holdout.enabled && !job.flag_removal;
+  if (holdout && existsSync(join(ctx.jobDir(job), "holdout.json"))) return { ok: true, job };
+  const ws = await ctx.workspace(job);
+  return rebaseWithResolution(ctx, await ctx.reload(job), ws.path);
 }
 
 // ── Rebase conflicts ───────────────────────────────────────────────────────

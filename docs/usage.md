@@ -69,6 +69,25 @@ Operators and admins can change the plan in the chart. Each change goes to the s
 
 The server refuses an order that puts a split part before a part it depends on. The chart then lists the connected items. Click **Move together** to move them together to the new place, in dependency order.
 
+## Overlap hold
+
+The overlap hold is behind the `overlap_hold` flag, off by default. Turn it on under `flags:` in `~/.codeplant/config.yml`.
+
+- A job waits before its first implement run when its plan changes a file that the plan of a started job also changes. A started job has at least one implement run.
+- The job gets the queued reason `file_overlap` and the text `waits for <job id>: both change <file>`. With `factory_activity` off, the job note shows the text.
+- The scheduler checks the overlap after the usage limit and before the review queue. A held job keeps its place in priority order. Jobs behind it can still start.
+- `scheduling.shared_files` in `.codeplant/recipe.yml` lists glob patterns, as in `protected_paths`, for files that many jobs may change at once. An overlap only in these files does not hold a job. The scheduler reads the recipe from the waiting job's worktree. Agents never change `.codeplant/`, so a human sets `shared_files`.
+- `limits.max_overlap_wait_minutes` (project limit, default 120) is the longest wait. The wait counts from the first `held` event of the current hold. After it, the job starts, and its events get one `overlap_override` event that names the other job and the files.
+- Before the first implement run, codeplant rebases the job branch onto the current base branch head and sets the job's `base_sha` to that head. The holdout tests and Implement then both start from the current base. A rebase conflict escalates the job, as the rebase before a change request does.
+
+```yaml
+# ~/.codeplant/config.yml
+flags: [overlap_hold]
+projects:
+  - id: app
+    limits: { max_overlap_wait_minutes: 120 }
+```
+
 ## Commands
 
 - `start [--port <n>] [--host <host>] [--poll-interval <seconds>]`: run the factory and the dashboard in one process. `--poll-interval` overrides `poll_interval_seconds` for this process only.

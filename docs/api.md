@@ -152,7 +152,7 @@ data: {"event": JobEvent, "job": JobSummary}
 | `ticket_status` | `{ action: "read"\|"add"\|"remove"\|"close"\|"sync", label?, error }`. A ticket status update failed; the job carried on |
 | `held` | `{ reason: QueuedReason }`. The scheduler skipped a runnable job. Behind the `factory_activity` flag; see below |
 | `overlap_held` | `{ reason: "file_overlap", text, holder, files }`. The scheduler held a job for a file overlap. Behind the `overlap_hold` flag, and only while `factory_activity` is off; see below |
-| `overlap_override` | `{ holder, files }`. A job started after the maximum overlap wait, while the overlap still existed. Behind the `overlap_hold` flag |
+| `overlap_override` | `{ holder, files: string[] }`. A job held for an overlap waited longer than `limits.max_overlap_wait_minutes` and started while the overlap still existed. `holder` is the other job. Behind the `overlap_hold` flag |
 | `error` | `{ state, message }` |
 
 ### The `held` event
@@ -168,7 +168,7 @@ The scheduler sets the job field `queued_reason` on each tick on which it skips 
 | `project_limit` | The project reached its own concurrency limit |
 | `budget` | The monthly budget is reached |
 | `usage_limit` | The job's agent driver is held until its usage limit resets |
-| `file_overlap` | Another started job of the same project plans to change the same files. Only with the `overlap_hold` flag on; see below |
+| `file_overlap` | Another started job of the same project plans to change the same files. The text is `waits for <job id>: both change <file>`. Only with the `overlap_hold` flag on; see below |
 | `review_queue` | The review queue of the project is full |
 
 With the `production_plan` flag on, the production plan adds three codes. The job field `queued_text` has the readable text, and the `held` event has it as `text`:
@@ -183,6 +183,7 @@ With `production_plan` on, `GET /api/jobs` also returns `queued_reason` and `rea
 
 - A `held` event comes only when `queued_reason` changes to a new non-null value. A job that the scheduler skips for the same reason on many ticks gets one `held` event.
 - When the reason clears, the scheduler appends no event.
+- For `file_overlap`, the `held` event also has `text`, `holder` (the other job) and `files` (all overlapping files). The text names the first overlapping file in plan order. With `factory_activity` off, the job `note` shows the same text.
 - The scheduler no longer writes held reasons into the job `note`. Station briefs do not get scheduler text from `note`.
 
 ### Overlap holds
