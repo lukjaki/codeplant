@@ -313,6 +313,25 @@ export class Ctx {
     }
   }
 
+  /**
+   * Run Verify with an ActivityTracker for station verify (flag `factory_activity`). `fn` gets the
+   * tracker's check() as its onCheck callback, so each check start is written at once.
+   */
+  async trackVerify<T>(job: Job, fn: (onCheck: (id: string) => Promise<void>) => Promise<T>): Promise<T> {
+    if (!isOn("factory_activity")) return fn(async () => {});
+    const tracker = new ActivityTracker({
+      station: "verify",
+      write: async (activity) => void (await this.store.updateJob(job.id, { activity })),
+    });
+    this.activity.set(job.id, tracker);
+    try {
+      return await fn((id) => tracker.check(id));
+    } finally {
+      if (this.activity.get(job.id) === tracker) this.activity.delete(job.id);
+      await tracker.finish().catch(() => {});
+    }
+  }
+
   async escalate(job: Job, reason: string, details: string[], resume: JobState): Promise<boolean> {
     const gate = await this.forge(job).postComment(jobTicket(job), renderEscalation(reason, details));
     await this.event(job, "escalated", { reason, details, resume });
