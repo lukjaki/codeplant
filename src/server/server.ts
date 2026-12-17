@@ -7,6 +7,7 @@ import type { Config, Project } from "../config.js";
 import type { Engine } from "../engine/engine.js";
 import type { ForgeEvent } from "../forge/types.js";
 import { webhookParser } from "../forge/webhooks.js";
+import { renderPlanRemoved } from "../render.js";
 import { HeartbeatWriter } from "../heartbeat.js";
 import { summaryAt } from "../jobs.js";
 import { type PriorityClock, priorityClock } from "../priority.js";
@@ -496,10 +497,16 @@ export class CodeplantServer {
         },
       });
     }
+    if (req.method === "GET" && action === "backlog") {
+      const issues = await this.opts.engine.deps.forge(project).listBacklog(project.trigger_label);
+      return this.json(res, 200, { issues: issues.map((i) => ({ number: i.number, title: i.title, url: i.url })) });
+    }
     if (req.method !== "POST" || action === null) throw new HttpError(404, "not found");
     requireOperator(me, projectId);
     const body = JSON.parse((await readBody(req, 100_000)) || "{}") as Record<string, unknown>;
     const jobs = new Map((await store.listJobs({ projectId })).map((j) => [j.id, j]));
+    if (action === "backlog-add") return this.backlogAdd(res, me, project, plan, jobs, body, now);
+    if (action === "backlog-remove") return this.backlogRemove(res, me, project, plan, jobs, body, now);
     let next: ProductionPlan;
     let affected: string[];
     if (action === "order") {
@@ -564,6 +571,77 @@ export class CodeplantServer {
       const j = jobs.get(id);
       if (j) await this.opts.engine.ctx.event(j, "plan", { author: me.login, change: action });
     }
+    await this.publish();
+    this.wake();
+    return this.json(res, 200, { plan: next, window_state: windowState(next, project.timezone, now) });
+  }
+
+  /**
+   * Add a backlog issue to the chart (AC-31). The server saves the placement first, so a webhook
+   * for the new label finds it, and then adds the trigger label with its own forge access.
+   */
+  private async backlogAdd(
+    res: ServerResponse, me: Me, project: Project, plan: ProductionPlan, jobs: Map<string, Job>, body: Record<string, unknown>, now: Date,
+  ): Promise<void> {
+    const { store, engine } = this.opts;
+    const ticket = body.ticket;
+    const before = body.before ?? null;
+    if (typeof ticket !== "number" || !Number.isInteger(ticket) || ticket <= 0) throw new HttpError(400, "ticket must be an issue number");
+    if (before !== null && (typeof before !== "string" || !plan.order.includes(before))) {
+      throw new HttpError(400, "before must be a job id in the plan order, or null for the end");
+    }
+    const forge = engine.deps.forge(project);
+    const backlog = await forge.listBacklog(project.trigger_label);
+    if (!backlog.some((i) => i.number === ticket)) throw new HttpError(409, `#${ticket} is not an open issue without the ${project.trigger_label} label`);
+    const others = (plan.backlog ?? []).filter((p) => p.ticket !== ticket);
+    const next: ProductionPlan = { ...plan, backlog: [...others, { ticket, before, by: me.login, at: now.toISOString() }], updated_at: now.toISOString() };
+    await store.savePlan(next);
+    try {
+      await forge.addLabels({ kind: "ticket", number: ticket }, [project.trigger_label]);
+    } catch (err) {
+      await store.savePlan({ ...next, backlog: others });
+      throw new HttpError(502, `could not add the ${project.trigger_label} label: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const near = before === null ? undefined : jobs.get(before);
+    if (near) await engine.ctx.event(near, "plan", { author: me.login, change: "backlog-add", ticket });
+    await this.publish();
+    this.wake();
+    return this.json(res, 200, { plan: next, window_state: windowState(next, project.timezone, now) });
+  }
+
+  /**
+   * Take a job off the chart (AC-32): only a ticket's top-level job before its first implement run.
+   * The forge calls run first, so a forge failure answers 502 and changes nothing here.
+   */
+  private async backlogRemove(
+    res: ServerResponse, me: Me, project: Project, plan: ProductionPlan, jobs: Map<string, Job>, body: Record<string, unknown>, now: Date,
+  ): Promise<void> {
+    const { store, engine } = this.opts;
+    const id = body.job_id;
+    const job = typeof id === "string" ? jobs.get(id) : undefined;
+    if (!job) throw new HttpError(400, "job_id must be a job of this project");
+    if (job.parent_job_id) throw new HttpError(409, `${job.id} is a part of a split; take the whole ticket off instead`);
+    if (TERMINAL_STATES.includes(job.state)) throw new HttpError(409, `job is ${job.state}`);
+    if (startedImplement(job)) throw new HttpError(409, `already past the first implement run: ${job.id}`);
+    const forge = engine.deps.forge(project);
+    try {
+      await forge.removeLabel({ kind: "ticket", number: job.ticket_number }, project.trigger_label);
+      await forge.postComment(job.ticket_number, renderPlanRemoved(me.login, project.trigger_label));
+    } catch (err) {
+      throw new HttpError(502, `could not update the ticket: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    await engine.ctx.transition(job, "abandoned", { note: `taken off the production plan by ${me.login}` });
+    await engine.ctx.event(job, "plan", { author: me.login, change: "backlog-remove" });
+    const pins = { ...plan.pins };
+    delete pins[job.id];
+    const next: ProductionPlan = {
+      ...plan,
+      order: plan.order.filter((j) => j !== job.id),
+      pins,
+      backlog: (plan.backlog ?? []).filter((p) => p.ticket !== job.ticket_number),
+      updated_at: now.toISOString(),
+    };
+    await store.savePlan(next);
     await this.publish();
     this.wake();
     return this.json(res, 200, { plan: next, window_state: windowState(next, project.timezone, now) });

@@ -381,6 +381,13 @@ table.compact td { font-family: var(--font-mono); font-size: 12px; }
 .plan-actions { display: flex; gap: var(--space-2); align-items: center; margin-left: auto; }
 .plan-drag { cursor: grab; }
 .plan-track.drop-target { box-shadow: inset 0 2px 0 var(--sodium-500); }
+.plan-body { display: flex; gap: var(--space-3); align-items: flex-start; }
+.plan-body > .plan-chart { flex: 1; min-width: 0; }
+.plan-backlog { flex: 0 0 220px; display: flex; flex-direction: column; gap: var(--space-2); max-height: 70vh; overflow-y: auto; }
+.plan-backlog h3 { margin: 0; }
+.plan-backlog ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.plan-backlog-item { cursor: grab; padding: var(--space-1) var(--space-2); border: 1px solid currentColor; border-radius: 4px; }
+.plan-backlog.drop-target { box-shadow: inset 0 0 0 2px var(--sodium-500); }
 .plan-pin { background: none; border: none; color: var(--bone-100); cursor: pointer; padding: 0 4px 0 0; font-size: 11px; }
 .plan-pin.pinned { color: var(--sodium-500); }
 .plan-edge { position: absolute; top: 0; bottom: 0; width: 6px; cursor: ew-resize; pointer-events: auto; background: var(--sodium-500); opacity: 0.6; }

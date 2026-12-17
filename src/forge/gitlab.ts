@@ -1,5 +1,6 @@
 import { isOn } from "../flags.js";
 import type {
+  BacklogTicket,
   ChangeRequest,
   ChangeRequestInfo,
   Comment,
@@ -177,6 +178,14 @@ export class GitLabForge implements Forge {
       });
     }
     return out;
+  }
+
+  async listBacklog(label: string): Promise<BacklogTicket[]> {
+    requireProductionPlanFlag("listBacklog");
+    const issues = await this.paginate<GLIssue>(this.projectPath("/issues"), { state: "opened", "not[labels]": label });
+    return issues
+      .filter((issue) => !(issue.labels ?? []).includes(label))
+      .map((issue) => ({ number: issue.iid, title: issue.title, url: issue.web_url }));
   }
 
   async getTicket(number: number): Promise<Ticket> {
@@ -384,6 +393,10 @@ export class GitLabForge implements Forge {
   async createLabel(name: string, opts: { color: string; description: string }): Promise<void> {
     await this.send("POST", this.projectPath("/labels"), {}, { name, color: `#${opts.color}`, description: opts.description });
   }
+}
+
+function requireProductionPlanFlag(method: string): void {
+  if (!isOn("production_plan")) throw new Error(`GitLabForge.${method} needs the production_plan feature flag`);
 }
 
 function requireSubIssuesFlag(method: string): void {

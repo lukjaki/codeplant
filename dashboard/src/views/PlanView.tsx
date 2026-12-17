@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { api } from "../api.ts";
 import { chartModel, STAGE_LABELS, STAGES, type ChartBar } from "../plan.ts";
 import { reorder, timeAt, windowFromDrag } from "../plan-edit.ts";
-import type { JobSummary, PlanLayout, ProductionPlan } from "../types.ts";
+import type { BacklogIssue, JobSummary, PlanLayout, ProductionPlan } from "../types.ts";
 
 /** A refused order change: the connected items to move together, and the job they go before. */
 interface Refusal {
@@ -22,6 +22,8 @@ export function PlanView({ projectIds, jobs }: { projectIds: string[]; jobs: Job
   const [plan, setPlan] = useState<ProductionPlan | null>(null);
   const [version, setVersion] = useState(0);
   const [dragged, setDragged] = useState<string | null>(null);
+  const [backlog, setBacklog] = useState<BacklogIssue[] | string | null>(null);
+  const [draggedIssue, setDraggedIssue] = useState<number | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [extendTo, setExtendTo] = useState("08:00");
@@ -40,6 +42,10 @@ export function PlanView({ projectIds, jobs }: { projectIds: string[]; jobs: Job
       (p) => alive && setPlan(p.plan),
       () => alive && setPlan(null),
     );
+    api.planBacklog(project).then(
+      (b) => alive && setBacklog(b),
+      (e: unknown) => alive && setBacklog(String(e)),
+    );
     return () => {
       alive = false;
     };
@@ -57,6 +63,12 @@ export function PlanView({ projectIds, jobs }: { projectIds: string[]; jobs: Job
   };
 
   const dropOn = async (beforeId: string | null) => {
+    const issue = draggedIssue;
+    setDraggedIssue(null);
+    if (issue !== null) {
+      await change(() => api.planBacklogAdd(project, issue, beforeId));
+      return;
+    }
     const id = dragged;
     setDragged(null);
     if (!id || !plan || id === beforeId) return;
@@ -101,7 +113,7 @@ export function PlanView({ projectIds, jobs }: { projectIds: string[]; jobs: Job
     <div
       className={`plan-track${dragged && dragged !== b.job_id ? " drop-target" : ""}`}
       key={b.job_id}
-      onDragOver={(e) => dragged && e.preventDefault()}
+      onDragOver={(e) => (dragged || draggedIssue !== null) && e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
         void dropOn(b.job_id);
@@ -182,6 +194,45 @@ export function PlanView({ projectIds, jobs }: { projectIds: string[]; jobs: Job
       )}
       {notice && <p className="plan-notice">{notice}</p>}
       {typeof layout === "string" && <p className="muted pad">{layout}</p>}
+      <div className="plan-body">
+      <aside
+        className={`plan-backlog${dragged ? " drop-target" : ""}`}
+        aria-label="Backlog"
+        onDragOver={(e) => dragged && e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          const id = dragged;
+          setDragged(null);
+          if (id) void change(() => api.planBacklogRemove(project, id));
+        }}
+      >
+        <h3>Backlog</h3>
+        {dragged && <p className="muted">Drop here to take {dragged} off the chart.</p>}
+        {typeof backlog === "string" && <p className="muted">{backlog}</p>}
+        {Array.isArray(backlog) && backlog.length === 0 && <p className="muted">No open issues without the label.</p>}
+        {Array.isArray(backlog) && (
+          <ul>
+            {backlog.map((i) => (
+              <li
+                key={i.number}
+                className="plan-backlog-item"
+                draggable
+                title="drag onto the chart to add this issue to the plan"
+                onDragStart={(e) => {
+                  e.dataTransfer.setData("text/plain", `#${i.number}`);
+                  setDraggedIssue(i.number);
+                }}
+                onDragEnd={() => setDraggedIssue(null)}
+              >
+                <a href={i.url} target="_blank" rel="noreferrer">
+                  #{i.number}
+                </a>{" "}
+                {i.title}
+              </li>
+            ))}
+          </ul>
+        )}
+      </aside>
       {model && (
         <div className="plan-chart">
           <div className="plan-grid" ref={grid}>
@@ -216,7 +267,7 @@ export function PlanView({ projectIds, jobs }: { projectIds: string[]; jobs: Job
               ))}
             </div>
           </div>
-          {dragged && (
+          {(dragged || draggedIssue !== null) && (
             <div className="plan-track drop-target" onDragOver={(e) => e.preventDefault()} onDrop={() => void dropOn(null)}>
               <span className="plan-label">drop here to move to the end</span>
             </div>
@@ -224,6 +275,7 @@ export function PlanView({ projectIds, jobs }: { projectIds: string[]; jobs: Job
           {model.rows.length === 0 && <p className="muted pad">No jobs in the plan order.</p>}
         </div>
       )}
+      </div>
     </div>
   );
 }

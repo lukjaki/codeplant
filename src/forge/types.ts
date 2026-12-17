@@ -21,6 +21,13 @@ export interface TriggeredTicket {
   labels?: string[];
 }
 
+/** An open ticket without the trigger label (flag `production_plan`). */
+export interface BacklogTicket {
+  number: number;
+  title: string;
+  url: string;
+}
+
 export interface Comment {
   id: number;
   author: string;
@@ -96,6 +103,8 @@ export interface Forge {
    * related-issue link. Neither edits the parent's body.
    */
   linkSubIssue(parent: number, child: number): Promise<void>;
+  /** Open tickets (not pull requests) without `label`. Needs the `production_plan` flag. */
+  listBacklog(label: string): Promise<BacklogTicket[]>;
   /** Close the ticket as "not planned" (GitHub's state reason; GitLab has none, so a plain close). */
   closeTicketNotPlanned(number: number): Promise<void>;
 

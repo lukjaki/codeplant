@@ -166,7 +166,18 @@ export interface ProductionPlan {
   moved?: string[];
   /** Window start (ISO) of each bar after the last operator change; reflow into a later window marks the bar as moved (D16). */
   baseline?: Record<string, string>;
+  /** Backlog issues an operator added to the chart; the next intake of the ticket places its job here. */
+  backlog?: BacklogPlacement[];
   updated_at: string | null;
+}
+
+/** Where the next job for `ticket` goes: before job `before`, or at the end when null (flag `production_plan`). */
+export interface BacklogPlacement {
+  ticket: number;
+  before: string | null;
+  /** Login of the operator who added the issue. */
+  by: string;
+  at: string;
 }
 
 export function emptyPlan(projectId: string): ProductionPlan {
