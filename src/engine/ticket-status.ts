@@ -38,6 +38,12 @@ export function statusLabel(state: JobState): string | null {
   return LABEL_FOR_STATE[state];
 }
 
+/** The label `job` shows in state `to`: an approved part that waits for its dependencies is in progress (`sub_issues` on). */
+function labelFor(job: Job, to: JobState): string | null {
+  if (isOn("sub_issues") && job.sub_issue != null && job.plan_approved && to === "awaiting_plan_approval") return "codeplant:in-progress";
+  return statusLabel(to);
+}
+
 /**
  * Make the ticket show the job's new state: exactly one status label (none for abandoned or
  * declined), and close the ticket once its work has merged (after every split sibling).
@@ -57,7 +63,7 @@ export async function syncTicketStatus(ctx: Ctx, job: Job, to: JobState): Promis
     const forge = ctx.forge(job);
     const ticket = jobTicket(job);
     const target = { kind: "ticket" as const, number: ticket };
-    const want = statusLabel(to);
+    const want = labelFor(job, to);
 
     let labels: string[] | undefined;
     try {

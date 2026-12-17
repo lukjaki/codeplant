@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Command, isCodeplantComment, parseCommands } from "../commands.js";
 import { mergersOf } from "../config.js";
+import { isOn } from "../flags.js";
 import type { Comment } from "../forge/types.js";
 import { inheritedPriority } from "../priority.js";
 import { renderNotice } from "../render.js";
@@ -10,6 +11,7 @@ import { resetToRemoteBranch } from "../workspace.js";
 import { applyAttribute } from "./attribution.js";
 import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 import type { Ctx } from "./ctx.js";
+import { approveSplit, inSetPhase, isSplitParent, releaseDependents } from "./split-gate.js";
 import { splitJob } from "./stations.js";
 
 interface Transition {
@@ -59,6 +61,25 @@ export async function handleTicketComments(ctx: Ctx, job: Job): Promise<boolean>
       if (!t) {
         await reject(`not valid while ${job.state}`);
         continue;
+      }
+      if (isOn("sub_issues") && job.state === "awaiting_plan_approval" && cmd.name === "approve-plan") {
+        if (await isSplitParent(ctx, job)) {
+          await ctx.event(job, "command", { comment: c.id, author: c.author, command: cmd.name, arg: cmd.arg });
+          const err = await approveSplit(ctx, await ctx.store.updateJob(job.id, { last_comment_id: c.id }));
+          if (!err) return true;
+          await reject(err);
+          continue;
+        }
+        if (await inSetPhase(ctx, job)) {
+          await reject("approve the set on the parent ticket");
+          continue;
+        }
+        if (job.sub_issue != null && !(await dependenciesMerged(ctx, job))) {
+          await ctx.event(job, "command", { comment: c.id, author: c.author, command: cmd.name, arg: cmd.arg });
+          const approved = await ctx.store.updateJob(job.id, { plan_approved: true, last_comment_id: c.id });
+          await syncTicketStatus(ctx, approved, approved.state);
+          return true;
+        }
       }
       await ctx.event(job, "command", { comment: c.id, author: c.author, command: cmd.name, arg: cmd.arg });
       next = t;
@@ -295,6 +316,12 @@ export async function markMerged(ctx: Ctx, job: Job, patch: JobPatch = {}): Prom
   await ctx.transition(job, "merged", patch);
   if (removal) await announceRelease(ctx, removal);
   await maybeFinishParent(ctx, job);
+  await releaseDependents(ctx, job);
+}
+
+async function dependenciesMerged(ctx: Ctx, job: Job): Promise<boolean> {
+  const all = await ctx.store.listJobs({ projectId: job.project_id });
+  return job.depends_on.every((d) => all.find((j) => j.id === d)?.state === "merged");
 }
 
 /** When every split child is merged, the parent's ticket gets a closing note. */

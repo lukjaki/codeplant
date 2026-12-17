@@ -206,7 +206,7 @@ export class Engine {
     let candidates = all
       .filter((j) => STATIONS[j.state] && !this.running.has(j.id))
       .filter((j) => !j.retry_at || j.retry_at <= nowIso)
-      .filter((j) => reasons || j.depends_on.every((d) => byId.get(d)?.state === "merged"))
+      .filter((j) => reasons || plansEarly(j) || j.depends_on.every((d) => byId.get(d)?.state === "merged"))
       .sort((a, b) => priority(a) - priority(b) || a.created_at.localeCompare(b.created_at));
     const plans = isOn("production_plan") ? await this.loadPlans() : new Map<string, ProductionPlan>();
     if (plans.size) candidates = await this.applyPlans(candidates, plans);
@@ -390,7 +390,7 @@ export class Engine {
       return this.setQueuedReason(job, reason, details);
     };
     for (let job of candidates) {
-      const dep = job.depends_on.find((d) => byId.get(d)?.state !== "merged");
+      const dep = plansEarly(job) ? undefined : job.depends_on.find((d) => byId.get(d)?.state !== "merged");
       if (dep !== undefined) {
         await this.setQueuedReason(job, "dependency", { text: `waiting for ${dep} to merge`, depends_on: dep });
         continue;
@@ -781,4 +781,9 @@ function restartableSince(latest: Job, jobs: Job[]): string | null {
   const children = jobs.filter((j) => j.parent_job_id === latest.id);
   if (!children.length || !children.every(ended)) return null;
   return children.map((c) => c.updated_at).reduce((a, b) => (a > b ? a : b));
+}
+
+/** A part with a sub-issue plans before its dependencies merge (`sub_issues` on); only Plan skips the hold. */
+function plansEarly(job: Job): boolean {
+  return isOn("sub_issues") && job.sub_issue != null && job.state === "planning";
 }

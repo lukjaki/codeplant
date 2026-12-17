@@ -15,6 +15,7 @@ import type { Job, JobPatch, JobState, JobStore } from "../store/types.js";
 import type { ShellRun } from "../verify.js";
 import { archiveRun, discardUncommitted, ensureWorktree, uncommittedFiles } from "../workspace.js";
 import { ActivityTracker } from "./activity.js";
+import { inSetPhase, noticeBlockedPart } from "./split-gate.js";
 import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 
 /** The agent could not work at all; retrying the station would only fail the same way. */
@@ -334,6 +335,10 @@ export class Ctx {
 
   async escalate(job: Job, reason: string, details: string[], resume: JobState): Promise<boolean> {
     const gate = await this.forge(job).postComment(jobTicket(job), renderEscalation(reason, details));
+    if (await inSetPhase(this, job)) {
+      // The parent notice is extra: a failure must not hide the escalation on the sub-issue.
+      await noticeBlockedPart(this, job, reason).catch((err: unknown) => this.event(job, "notice_failed", { error: String(err) }));
+    }
     await this.event(job, "escalated", { reason, details, resume });
     await this.transition(job, "escalated", { resume_state: resume, escalation_reason: reason, gate_comment_id: gate });
     return true;
