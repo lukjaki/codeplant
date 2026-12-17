@@ -213,3 +213,12 @@ export interface PlanLayout {
   now: string;
   concurrency: { project_in_use: number; project_limit: number; global_in_use: number; global_limit: number };
 }
+
+/** The answer of a plan-changing POST (flag `production_plan`). */
+export interface PlanChangeResponse {
+  plan: ProductionPlan;
+  window_state: PlanWindowState;
+}
+
+/** POST /plan/order: the new plan, or a 409 refusal with the connected items to move together. */
+export type PlanOrderResult = ({ ok: true } & PlanChangeResponse) | { ok: false; error: string; connected: string[] };

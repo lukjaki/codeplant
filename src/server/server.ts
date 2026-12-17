@@ -11,7 +11,7 @@ import { HeartbeatWriter } from "../heartbeat.js";
 import { summary } from "../jobs.js";
 import { isOn } from "../flags.js";
 import { buildLedger } from "../ledger.js";
-import { movedStartedJobs, startedImplement } from "../plan/order.js";
+import { dependencyConflicts, moveTogether, movedStartedJobs, startedImplement } from "../plan/order.js";
 import { extendTonight, parseHm, startNow, windowState } from "../plan/window.js";
 import { estimateFor } from "../plan/estimate.js";
 import { implementStart, readHistory, stepCount } from "../plan/history.js";
@@ -65,6 +65,8 @@ class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** Extra fields for the error body, for example the connected items of a refused order. */
+    readonly extra?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -113,7 +115,7 @@ export class CodeplantServer {
       this.handle(req, res).catch((e: unknown) => {
         const status = e instanceof HttpError ? e.status : 500;
         if (status === 500) this.log(`server error: ${(e as Error).stack ?? e}`);
-        if (!res.headersSent) this.json(res, status, { error: (e as Error).message });
+        if (!res.headersSent) this.json(res, status, { error: (e as Error).message, ...(e instanceof HttpError ? e.extra : undefined) });
         else res.end();
       });
     });
@@ -502,8 +504,26 @@ export class CodeplantServer {
       const moved = [...new Set([...plan.order, ...order])].filter((id) => plan.order.indexOf(id) !== order.indexOf(id));
       const started = movedStartedJobs(plan.order, order, (id) => !!jobs.get(id) && startedImplement(jobs.get(id)!));
       if (started.length) throw new HttpError(409, `already past the first implement run: ${started.join(", ")}`);
+      const connected = dependencyConflicts(order, jobs);
+      if (connected.length) {
+        throw new HttpError(409, `the order puts a job before a job it depends on; move these together: ${connected.join(", ")}`, { connected });
+      }
       next = { ...plan, order };
       affected = moved;
+    } else if (action === "move") {
+      const ids = body.job_ids;
+      const before = body.before ?? null;
+      if (!Array.isArray(ids) || !ids.length || !ids.every((id): id is string => typeof id === "string" && plan.order.includes(id))) {
+        throw new HttpError(400, "job_ids must be a list of job ids in the plan order");
+      }
+      if (before !== null && (typeof before !== "string" || !plan.order.includes(before) || ids.includes(before))) {
+        throw new HttpError(400, "before must be a job id in the plan order that does not move, or null for the end");
+      }
+      const order = moveTogether(plan.order, ids, before, jobs);
+      const started = movedStartedJobs(plan.order, order, (id) => !!jobs.get(id) && startedImplement(jobs.get(id)!));
+      if (started.length) throw new HttpError(409, `already past the first implement run: ${started.join(", ")}`);
+      next = { ...plan, order };
+      affected = [...ids];
     } else if (action === "pin" || action === "pins") {
       const id = body.job_id;
       const at = body.at;
