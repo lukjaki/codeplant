@@ -55,3 +55,40 @@ export function priorityRank(p: Priority): number {
 export function skipsReviewQueue(job: Pick<Job, "priority">): boolean {
   return job.priority === "p0";
 }
+
+/** What `status`, `jobs` and the dashboard need to compute a job's effective priority. */
+export interface PriorityClock {
+  now: Date;
+  /** `limits.priority_aging_minutes` of the project; null turns aging off. */
+  agingMinutes(projectId: string): number | null;
+}
+
+/** A clock from the configured projects' limits. A project that is not configured has no aging. */
+export function priorityClock(
+  projects: readonly { id: string; limits: { priority_aging_minutes?: number | null } }[],
+  now: Date,
+): PriorityClock {
+  return {
+    now,
+    agingMinutes: (projectId) => projects.find((p) => p.id === projectId)?.limits.priority_aging_minutes ?? null,
+  };
+}
+
+/**
+ * The priority fields of the public job shape: empty with the flag off. Without a clock,
+ * `effective_priority` equals `priority`.
+ */
+export function priorityFields(
+  job: Pick<Job, "project_id" | "priority" | "runnable_since">,
+  clock?: PriorityClock,
+): { priority?: Priority; effective_priority?: Priority } {
+  if (!isOn("ticket_priority")) return {};
+  const priority = job.priority ?? DEFAULT_PRIORITY;
+  const effective_priority = clock ? effectivePriority(job, clock.now, clock.agingMinutes(job.project_id)) : priority;
+  return { priority, effective_priority };
+}
+
+/** "p1 (aged from p2)" for an aged job, else "p2". */
+export function priorityText(priority: Priority, effective: Priority): string {
+  return priority === effective ? priority : `${effective} (aged from ${priority})`;
+}

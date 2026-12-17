@@ -54,7 +54,13 @@ export interface JobSummary {
   escalation_reason: string | null;
   created_at: string;
   updated_at: string;
+  /** Flag `ticket_priority`: the priority from the ticket label, and the priority after aging. */
+  priority?: TicketPriority;
+  effective_priority?: TicketPriority;
 }
+
+/** A ticket priority from the `codeplant:p0`..`codeplant:p3` labels. Not the alarm `Priority` in ops.ts. */
+export type TicketPriority = "p0" | "p1" | "p2" | "p3";
 
 /** `Job` is JobSummary plus more fields; the dashboard only reads the summary part. */
 export type Job = JobSummary & Record<string, unknown>;

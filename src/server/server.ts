@@ -8,7 +8,8 @@ import type { Engine } from "../engine/engine.js";
 import type { ForgeEvent } from "../forge/types.js";
 import { webhookParser } from "../forge/webhooks.js";
 import { HeartbeatWriter } from "../heartbeat.js";
-import { summary } from "../jobs.js";
+import { summaryAt } from "../jobs.js";
+import { type PriorityClock, priorityClock } from "../priority.js";
 import { isOn } from "../flags.js";
 import { buildLedger } from "../ledger.js";
 import { dependencyConflicts, moveTogether, movedStartedJobs, startedImplement } from "../plan/order.js";
@@ -98,6 +99,11 @@ export class CodeplantServer {
 
   get config(): Config {
     return this.opts.config;
+  }
+
+  /** The clock for the priority fields of job summaries (flag `ticket_priority`). */
+  private priorityClock(): PriorityClock {
+    return priorityClock(this.config.projects, new Date());
   }
 
   async start(port = this.config.server.port, host = this.config.server.host): Promise<{ port: number }> {
@@ -207,7 +213,7 @@ export class CodeplantServer {
     for (const e of events) {
       this.lastSeq = Math.max(this.lastSeq, e.seq);
       const job = await this.opts.store.getJob(e.job_id);
-      const data = `event: job_event\nid: ${e.seq}\ndata: ${JSON.stringify({ event: e, job: job ? summary(job) : null })}\n\n`;
+      const data = `event: job_event\nid: ${e.seq}\ndata: ${JSON.stringify({ event: e, job: job ? summaryAt(this.priorityClock())(job) : null })}\n\n`;
       for (const c of this.clients) if (c.projects.includes(e.project_id)) c.res.write(data);
     }
   }
@@ -328,7 +334,7 @@ export class CodeplantServer {
       if (path === "/api/jobs") {
         const project = url.searchParams.get("project") ?? undefined;
         const jobs = await store.listJobs({ projectId: project, activeOnly: url.searchParams.get("all") !== "1" });
-        return this.json(res, 200, jobs.filter((j) => canSee(j.project_id)).map(summary));
+        return this.json(res, 200, jobs.filter((j) => canSee(j.project_id)).map(summaryAt(this.priorityClock())));
       }
       if ((m = /^\/api\/jobs\/([^/]+)$/.exec(path))) {
         const j = await job(decodeURIComponent(m[1]!));
@@ -430,7 +436,7 @@ export class CodeplantServer {
       const missed: JobEvent[] = await this.opts.store.listAllEvents({ afterSeq: from, limit: 5000, projectIds: me.projects });
       for (const e of missed.filter((x) => x.seq <= this.lastSeq)) {
         const job = await this.opts.store.getJob(e.job_id);
-        res.write(`event: job_event\nid: ${e.seq}\ndata: ${JSON.stringify({ event: e, job: job ? summary(job) : null })}\n\n`);
+        res.write(`event: job_event\nid: ${e.seq}\ndata: ${JSON.stringify({ event: e, job: job ? summaryAt(this.priorityClock())(job) : null })}\n\n`);
       }
     }
     const client = { res, projects: me.projects };

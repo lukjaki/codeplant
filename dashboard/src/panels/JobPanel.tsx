@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { jobActivityText, jobRunText, type JobActivity } from "../activity.ts";
 import { api } from "../api.ts";
 import { canOperate } from "../auth.ts";
-import { stateLabel, ticketUrl, time, usd } from "../format.ts";
+import { stateLabel, ticketPriorityText, ticketUrl, time, usd } from "../format.ts";
 import { jobMenu, priorityOf, stationLabel, statusText, yourMove, type MenuItem } from "../ops.ts";
 import { REPLAY_FROM, type JobDetail, type JobSummary, type Me, type Project, type ReplayFrom } from "../types.ts";
 
@@ -75,6 +75,7 @@ export function JobPanel({ jobId, summary, me, projects, onClose, activity }: Pr
   const tUrl = job ? ticketUrl(project, job.ticket_number) : null;
 
   const p = job ? priorityOf(job.state) : "running";
+  const ticketPriority = job ? ticketPriorityText(job) : null;
   const title = typeof detail?.job["title"] === "string" ? (detail.job["title"] as string) : null;
 
   return (
@@ -120,6 +121,7 @@ export function JobPanel({ jobId, summary, me, projects, onClose, activity }: Pr
             <dt>State</dt>
             <dd>
               <span className={`pill ${p}`}>{stateLabel(job.state)}</span>
+              {ticketPriority && <span className="ticket-priority"> {ticketPriority}</span>}
             </dd>
             {activity && (
               <>

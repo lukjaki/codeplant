@@ -1,6 +1,7 @@
 import { type Project, QUIET_MINUTES_DEFAULT } from "./config.js";
 import { ticketUrl } from "./forge/urls.js";
-import { summary } from "./jobs.js";
+import { summary, summaryAt } from "./jobs.js";
+import { priorityClock, priorityText } from "./priority.js";
 import {
   type Heartbeat,
   type Job,
@@ -185,20 +186,21 @@ export function buildStatus(
   activity?: FactoryView,
 ): ProjectStatus[] {
   const byId = new Map(jobs.map((j) => [j.id, j]));
+  const clock = priorityClock(projects, now);
   return projects.map((project) => {
     const out: ProjectStatus = { project_id: project.id, waiting: [], in_progress: [], recently_finished: [] };
     for (const job of jobs.filter((j) => j.project_id === project.id)) {
       const since = latestStateTs.get(job.id) ?? job.created_at;
       if (FINISHED_STATES.includes(job.state)) {
-        if (now.getTime() - Date.parse(since) < RECENT_MS) out.recently_finished.push({ ...summary(job), finished_at: since });
+        if (now.getTime() - Date.parse(since) < RECENT_MS) out.recently_finished.push({ ...summaryAt(clock)(job), finished_at: since });
       } else if (TERMINAL_STATES.includes(job.state)) {
         continue;
       } else if (WAITING_STATES.includes(job.state) && job.state !== "queued_for_merge") {
         const link = job.state === "in_review" && job.cr_url ? job.cr_url : ticketUrl(project, job.ticket_number);
-        out.waiting.push({ ...summary(job), link, commands: commandsFor(job) });
+        out.waiting.push({ ...summaryAt(clock)(job), link, commands: commandsFor(job) });
       } else {
         out.in_progress.push({
-          ...summary(job),
+          ...summaryAt(clock)(job),
           station: job.state === "queued_for_merge" ? "merge queue" : job.state,
           since,
           running_seconds: Math.max(0, Math.round((now.getTime() - Date.parse(since)) / 1000)),
@@ -240,7 +242,12 @@ function duration(seconds: number): string {
 
 /** Plain text for humans: one section per project, an explicit line for each empty group. */
 export function formatStatusText(status: ProjectStatus[]): string {
-  return `${formatGroups(status, (j) => `    ${j.id}  ${j.station}  for ${duration(j.running_seconds)}`).join("\n")}\n`;
+  return `${formatGroups(status, (j) => `    ${j.id}${priorityPart(j)}  ${j.station}  for ${duration(j.running_seconds)}`).join("\n")}\n`;
+}
+
+/** "  p1 (aged from p2)" after the job id, only when the item has the priority fields (flag `ticket_priority`). */
+function priorityPart(j: JobSummary): string {
+  return j.priority && j.effective_priority ? `  ${priorityText(j.priority, j.effective_priority)}` : "";
 }
 
 function formatGroups(status: ProjectStatus[], inProgressLine: (j: InProgressItem) => string): string[] {
@@ -250,7 +257,7 @@ function formatGroups(status: ProjectStatus[], inProgressLine: (j: InProgressIte
     lines.push(`${p.project_id}`);
     lines.push("  waiting on you:");
     if (!p.waiting.length) lines.push("    nothing waiting");
-    for (const w of p.waiting) lines.push(`    ${w.id}  ${w.state}  ${w.link}`, `      comment: ${w.commands.join(", ")}`);
+    for (const w of p.waiting) lines.push(`    ${w.id}${priorityPart(w)}  ${w.state}  ${w.link}`, `      comment: ${w.commands.join(", ")}`);
     lines.push("  in progress:");
     if (!p.in_progress.length) lines.push("    nothing in progress");
     for (const j of p.in_progress) lines.push(inProgressLine(j));
@@ -309,8 +316,8 @@ function activityText(j: InProgressItem): string {
 /** `status` text with `factory_activity` on: the factory line, then the three groups with the activity per job. */
 export function formatFactoryStatusText(view: FactoryView, status: ProjectStatus[], mode: "local" | "serve", now: Date): string {
   const groups = formatGroups(status, (j) => {
-    if (j.label === undefined) return `    ${j.id}  ${j.station}  ${activityText(j)}`;
-    const line = `    ${j.id}  ${j.station}  ${activityDuration(j.station_seconds ?? 0)}  last activity ${activityDuration(j.last_activity_seconds ?? 0)} ago  ${j.last_action ?? ""}`;
+    if (j.label === undefined) return `    ${j.id}${priorityPart(j)}  ${j.station}  ${activityText(j)}`;
+    const line = `    ${j.id}${priorityPart(j)}  ${j.station}  ${activityDuration(j.station_seconds ?? 0)}  last activity ${activityDuration(j.last_activity_seconds ?? 0)} ago  ${j.last_action ?? ""}`;
     return j.label === "active" ? line : `${line}  ${j.label}`;
   });
   return `${[...factoryLines(view, mode, now), ...groups].join("\n")}\n`;
