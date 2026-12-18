@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { runDoctor } from "../src/doctor.js";
+import { applyFlags, FLAGS } from "../src/flags.js";
 import { PRIORITY_LABELS } from "../src/priority.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { runSetup } from "../src/setup.js";
@@ -123,5 +124,20 @@ describe("priority labels in setup", () => {
     for (const l of PRIORITY_LABELS) expect(s.forge.repoLabels.has(l)).toBe(true);
     expect(r.out).toContain('the label "codeplant:p0" exists in acme/widget');
     expect(r.out).toContain('created the label "codeplant:p1" in acme/widget');
+  });
+});
+
+describe("ticket_priority flag removed", () => {
+  it("AC-26 flag removed: a config that still lists ticket_priority keeps working, and doctor and setup handle priority labels with no flag on", async () => {
+    expect(Object.hasOwn(FLAGS, "ticket_priority")).toBe(false);
+    expect(applyFlags(["ticket_priority"])).toEqual(["ticket_priority"]);
+    const d = await doctorFixture();
+    for (const l of PRIORITY_LABELS) d.forge.repoLabels.add(l);
+    const r = await d.run();
+    expect(r.results.find((c) => c.name === PRIORITY_CHECK)?.status).toBe("ok");
+    expect(r.exitCode).toBe(0);
+    const s = await setupFixture();
+    expect((await s.run()).exitCode).toBe(0);
+    expect(priorityLabelsCreated(s.forge)).toEqual([...PRIORITY_LABELS].sort());
   });
 });
