@@ -54,7 +54,7 @@ export interface JobSummary {
   escalation_reason: string | null;
   created_at: string;
   updated_at: string;
-  /** Flag `ticket_priority`: the priority from the ticket label, and the priority after aging. */
+  /** The priority from the ticket label, and the priority after aging. */
   priority?: TicketPriority;
   effective_priority?: TicketPriority;
 }

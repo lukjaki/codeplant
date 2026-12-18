@@ -95,7 +95,7 @@ export class GitHubForge implements Forge {
         number: issue.number,
         triggeredBy: labeled?.actor?.login ?? null,
         triggeredAt: labeled?.created_at ?? null,
-        ...(isOn("ticket_priority") ? { labels: labelNames(issue.labels) } : {}),
+        labels: labelNames(issue.labels),
       });
     }
     return out;

@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EXAMPLE_CONFIG, type Project, ProjectSchema } from "../src/config.js";
-import { formatJobsJson, selectJobs, summary } from "../src/jobs.js";
+import { formatJobsJson, selectJobs, summary, summaryAt } from "../src/jobs.js";
+import { priorityClock } from "../src/priority.js";
 import { setFlag } from "../src/flags.js";
 import {
   activityLabel,
@@ -161,9 +162,10 @@ describe("status formatting", () => {
     ]);
     expect(parsed.map((x) => x.project_id)).toEqual(["p1", "empty"]);
     const [proj] = parsed as unknown as ProjectStatus[];
-    expect(proj?.waiting).toEqual([{ ...summary(w), link: "https://github.com/owner/repo/issues/1", commands: ["/approve-spec", "/revise", "/abandon"] }]);
-    expect(proj?.in_progress).toEqual([{ ...summary(p), station: "verifying", since: ago(30), running_seconds: 30 }]);
-    expect(proj?.recently_finished).toEqual([{ ...summary(f), finished_at: ago(60) }]);
+    const aged = summaryAt(priorityClock([GH], NOW));
+    expect(proj?.waiting).toEqual([{ ...aged(w), link: "https://github.com/owner/repo/issues/1", commands: ["/approve-spec", "/revise", "/abandon"] }]);
+    expect(proj?.in_progress).toEqual([{ ...aged(p), station: "verifying", since: ago(30), running_seconds: 30 }]);
+    expect(proj?.recently_finished).toEqual([{ ...aged(f), finished_at: ago(60) }]);
   });
 });
 
@@ -331,8 +333,8 @@ describe("factory status text (factory_activity on)", () => {
     expect(lines[0]).toBe("factory running (last tick 20 s ago)");
     expect(out).not.toContain("warning");
     expect(lines[1]).toBe("p1");
-    expect(lines.find((l) => l.includes(work.id))).toBe(`    ${work.id}  implementing  working for 12m`);
-    expect(lines.find((l) => l.includes(held.id))).toBe(`    ${held.id}  grilling  queued: review queue full`);
+    expect(lines.find((l) => l.includes(work.id))).toBe(`    ${work.id}  p1 (aged from p2)  implementing  working for 12m`);
+    expect(lines.find((l) => l.includes(held.id))).toBe(`    ${held.id}  p1 (aged from p2)  grilling  queued: review queue full`);
     expect(out.endsWith("\n")).toBe(true);
   });
 
@@ -350,7 +352,7 @@ describe("factory status text (factory_activity on)", () => {
     const view = buildFactory([], LOCAL_NOON);
     const out = formatFactoryStatusText(view, buildStatus([GH], [waiting], new Map(), LOCAL_NOON, view), "local", LOCAL_NOON);
     const [, groups] = out.split("p1\n");
-    expect(groups?.split("  in progress:")[0]).toContain(`    ${waiting.id}  awaiting_approval`);
+    expect(groups?.split("  in progress:")[0]).toContain(`    ${waiting.id}  p1 (aged from p2)  awaiting_approval`);
     expect(groups).toContain("nothing in progress");
   });
 });
@@ -520,7 +522,7 @@ describe("codeplant status CLI", () => {
       const out = (await runCli(dir, ["status"])).out;
       expect(out.split("\n")[0]).toBe("factory has not run yet");
       const waitingGroup = out.split("  waiting on you:")[1]?.split("  in progress:")[0];
-      expect(waitingGroup).toContain(`${waiting.id}  awaiting_approval`);
+      expect(waitingGroup).toContain(`${waiting.id}  p2  awaiting_approval`);
       expect(out).toContain("nothing in progress");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -610,10 +612,10 @@ describe("job activity in status (factory_activity on)", () => {
     const j = job(1, { state: "implementing", activity: act(20, 18 * 60) });
     const view = buildFactory([heartbeat({ written_ago: 2, jobs: [listed(j.id, 18 * 60)] })], NOW);
     const out = formatFactoryStatusText(view, buildStatus([limited], [j], new Map(), NOW, view), "local", NOW);
-    expect(out.split("\n").find((l) => l.includes(j.id))).toBe(`    ${j.id}  implementing  18 min  last activity 20 s ago  editing src/verify.ts`);
+    expect(out.split("\n").find((l) => l.includes(j.id))).toBe(`    ${j.id}  p1 (aged from p2)  implementing  18 min  last activity 20 s ago  editing src/verify.ts`);
     const long = job(2, { state: "implementing", activity: act(5, 2 * 3600 + 5 * 60) });
     const out2 = formatFactoryStatusText(view, buildStatus([limited], [long], new Map(), NOW, view), "local", NOW);
-    expect(out2).toContain(`${long.id}  implementing  2 h 5 min  last activity 5 s ago  editing src/verify.ts`);
+    expect(out2).toContain(`${long.id}  p1 (aged from p2)  implementing  2 h 5 min  last activity 5 s ago  editing src/verify.ts`);
   });
 
   it("AC-15 the status text shows the quiet label and the job state in the store is unchanged", async () => {
@@ -627,7 +629,7 @@ describe("job activity in status (factory_activity on)", () => {
       const { view, projects } = await collectFactoryStatus(store, [limited], NOW);
       const out = formatFactoryStatusText(view, projects, "local", NOW);
       expect(out.split("\n").find((l) => l.includes(j.id))).toBe(
-        `    ${j.id}  implementing  25 min  last activity 11 min ago  editing src/verify.ts  quiet`,
+        `    ${j.id}  p2  implementing  25 min  last activity 11 min ago  editing src/verify.ts  quiet`,
       );
       expect(projects[0]?.in_progress[0]?.label).toBe("quiet");
       expect(await store.getJob(j.id)).toEqual(before);

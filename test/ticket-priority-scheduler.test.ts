@@ -2,13 +2,13 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
+import { FLAGS, setFlag } from "../src/flags.js";
 import { effectivePriority } from "../src/priority.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { Job, JobStore } from "../src/store/types.js";
 import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
 
-/** Scheduler order and limits by ticket priority (ticket #46, flag `ticket_priority`). */
+/** Scheduler order and limits by ticket priority (ticket #46). */
 describe("scheduler with ticket priority", () => {
   const NOW = new Date("2026-12-17T12:00:00.000Z");
   const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000).toISOString();
@@ -53,14 +53,12 @@ describe("scheduler with ticket priority", () => {
   };
 
   bothPasses("AC-7 one free slot: a newer p1 job in grilling starts before an older p2 job in shipping", async () => {
-    setFlag("ticket_priority", true);
     await store.createJob("app", 1, { state: "shipping", priority: "p2" });
     await store.createJob("app", 2, { state: "grilling", priority: "p1" });
     expect(await pickedIds(engine({ maxJobs: 1 }))).toEqual(["app-2"]);
   });
 
   bothPasses("AC-8 one free slot: of two p2 jobs, the shipping job starts before the grilling job and before an older p3 repair job", async () => {
-    setFlag("ticket_priority", true);
     // Without priority ordering, the older p3 repair job would start first.
     await store.createJob("app", 1, { state: "shipping", priority: "p3", repair_attempts: 1 });
     await store.createJob("app", 2, { state: "grilling", priority: "p2" });
@@ -69,7 +67,6 @@ describe("scheduler with ticket priority", () => {
   });
 
   bothPasses("AC-9 one free slot: of two p2 jobs in the same stage, the job with repair_attempts > 0 starts, not an older p3 repair job", async () => {
-    setFlag("ticket_priority", true);
     // Without priority ordering, the older p3 repair job would start first.
     await store.createJob("app", 1, { state: "verifying", priority: "p3", repair_attempts: 2 });
     await store.createJob("app", 2, { state: "verifying", priority: "p2" });
@@ -77,31 +74,26 @@ describe("scheduler with ticket priority", () => {
     expect(await pickedIds(engine({ maxJobs: 1 }))).toEqual(["app-3"]);
   });
 
-  bothPasses("AC-10 flag off: the older p2 shipping job starts before the newer p0 grilling job, which starts first with the flag on", async () => {
+  bothPasses("AC-10 flag removed: ticket_priority is not a flag, and of two p2 jobs the older shipping job starts before the newer grilling job, as before", async () => {
+    expect(Object.hasOwn(FLAGS, "ticket_priority")).toBe(false);
     await store.createJob("app", 1, { state: "shipping", priority: "p2" });
-    await store.createJob("app", 2, { state: "grilling", priority: "p0" });
+    await store.createJob("app", 2, { state: "grilling", priority: "p2" });
     expect(await pickedIds(engine({ maxJobs: 1 }))).toEqual(["app-1"]);
-    // The flag alone makes the difference: with it on, the same jobs start in priority order.
-    setFlag("ticket_priority", true);
-    expect(await pickedIds(engine({ maxJobs: 1 }))).toEqual(["app-2"]);
   });
 
   bothPasses("AC-11 aging 240: a p2 job runnable for 241 minutes counts as p1 and starts before a later p1 job in an earlier stage", async () => {
-    setFlag("ticket_priority", true);
     await store.createJob("app", 1, { state: "grilling", priority: "p1", runnable_since: minutesAgo(10) });
     await store.createJob("app", 2, { state: "shipping", priority: "p2", runnable_since: minutesAgo(241) });
     expect(await pickedIds(engine({ maxJobs: 1, limits: { priority_aging_minutes: 240 } }))).toEqual(["app-2"]);
   });
 
   it("AC-11 without the aging boost the p1 job starts first", async () => {
-    setFlag("ticket_priority", true);
     await store.createJob("app", 1, { state: "grilling", priority: "p1", runnable_since: minutesAgo(10) });
     await store.createJob("app", 2, { state: "shipping", priority: "p2", runnable_since: minutesAgo(239) });
     expect(await pickedIds(engine({ maxJobs: 1, limits: { priority_aging_minutes: 240 } }))).toEqual(["app-1"]);
   });
 
   it("AC-13 a job runnable for 300 minutes starts a station run, enters its next station state, and has no aging boost", async () => {
-    setFlag("ticket_priority", true);
     let clock = NOW;
     const e = engine({ now: () => clock });
     await store.createJob("app", 1, { state: "planning", priority: "p2", runnable_since: minutesAgo(300) });
@@ -119,15 +111,6 @@ describe("scheduler with ticket priority", () => {
     expect(effectivePriority(moved, clock, 240)).toBe("p2");
   });
 
-  it("AC-13 flag off: transition and runStation do not write runnable_since", async () => {
-    const e = engine();
-    await store.createJob("app", 1, { state: "planning" });
-    await (e as unknown as { runStation(j: Job): Promise<boolean> }).runStation(await job("app-1"));
-    expect("runnable_since" in (await job("app-1"))).toBe(false);
-    const moved = await e.ctx.transition(await store.updateJob("app-1", { state: "planning" }), "implementing");
-    expect("runnable_since" in moved).toBe(false);
-  });
-
   /** A change request waits in review, so `review_queue_cap` 1 is full. */
   async function fullReviewQueue(newJob: Partial<Job>) {
     await store.createJob("app", 1, { state: "in_review", implement_runs: 1 });
@@ -135,27 +118,23 @@ describe("scheduler with ticket priority", () => {
   }
 
   bothPasses("AC-15 review queue full: a p0-labelled job in implementing with implement_runs 0 starts", async () => {
-    setFlag("ticket_priority", true);
     await fullReviewQueue({ priority: "p0" });
     expect(await pickedIds(engine({ limits: { review_queue_cap: 1 } }))).toEqual(["app-2"]);
   });
 
   it("AC-15 a p0 job that skips the cap still counts in the review queue", async () => {
-    setFlag("ticket_priority", true);
     await fullReviewQueue({ priority: "p0" });
     await store.createJob("app", 3, { state: "implementing", implement_runs: 0, priority: "p1" });
     expect(await pickedIds(engine({ limits: { review_queue_cap: 1 } }))).toEqual(["app-2"]);
   });
 
   it("AC-16 review queue full: a p1 job aged to effective p0 does not start and is held by the review queue (plain pass)", async () => {
-    setFlag("ticket_priority", true);
     await fullReviewQueue({ priority: "p1", runnable_since: minutesAgo(600) });
     expect(await pickedIds(engine({ limits: { review_queue_cap: 1 } }))).toEqual([]);
     expect((await job("app-2")).note).toBe("held: review queue full");
   });
 
   it("AC-16 review queue full: a p1 job aged to effective p0 gets queued_reason review_queue (factory_activity on)", async () => {
-    setFlag("ticket_priority", true);
     setFlag("factory_activity", true);
     await fullReviewQueue({ priority: "p1", runnable_since: minutesAgo(600) });
     expect(await pickedIds(engine({ limits: { review_queue_cap: 1 } }))).toEqual([]);
@@ -163,7 +142,6 @@ describe("scheduler with ticket priority", () => {
   });
 
   bothPasses("AC-17 a p0-labelled first implement job does not start when max_concurrent is full", async () => {
-    setFlag("ticket_priority", true);
     // The shipping job also fills review_queue_cap 1, which the p0 job skips.
     await store.createJob("app", 1, { state: "shipping" });
     await store.createJob("app", 2, { state: "implementing", implement_runs: 0, priority: "p0" });
@@ -176,7 +154,6 @@ describe("scheduler with ticket priority", () => {
   });
 
   bothPasses("AC-17 a p0-labelled job does not start when the monthly budget is reached", async () => {
-    setFlag("ticket_priority", true);
     await store.createJob("app", 1, { state: "merged", cost_usd: 60 });
     await store.createJob("app", 2, { state: "shipping", priority: "p2" });
     await store.createJob("app", 3, { state: "grilling", priority: "p0" });
@@ -186,7 +163,6 @@ describe("scheduler with ticket priority", () => {
   });
 
   it("AC-18 one free slot, p0 codeplant-21 and p2 codeplant-19: codeplant-19 has queued_reason priority and its held event text names codeplant-21 (p0)", async () => {
-    setFlag("ticket_priority", true);
     setFlag("factory_activity", true);
     await store.createJob("codeplant", 19, { state: "planning", priority: "p2" });
     await store.createJob("codeplant", 21, { state: "planning", priority: "p0" });
@@ -198,7 +174,6 @@ describe("scheduler with ticket priority", () => {
   });
 
   it("AC-18 the project limit gives priority only behind a job of the same project", async () => {
-    setFlag("ticket_priority", true);
     setFlag("factory_activity", true);
     await store.createJob("app", 1, { state: "planning", priority: "p2" });
     await store.createJob("app", 2, { state: "planning", priority: "p0" });
@@ -208,7 +183,6 @@ describe("scheduler with ticket priority", () => {
   });
 
   it("AC-18 a job of the same priority keeps global_limit", async () => {
-    setFlag("ticket_priority", true);
     setFlag("factory_activity", true);
     await store.createJob("app", 1, { state: "planning", priority: "p2" });
     await store.createJob("app", 2, { state: "grilling", priority: "p2" });
@@ -217,7 +191,6 @@ describe("scheduler with ticket priority", () => {
   });
 
   it("AC-19 the global limit is full from runs of earlier ticks: the waiting job has queued_reason global_limit, not priority", async () => {
-    setFlag("ticket_priority", true);
     setFlag("factory_activity", true);
     await store.createJob("app", 1, { state: "planning", priority: "p0" });
     await store.createJob("app", 2, { state: "planning", priority: "p2" });
@@ -231,11 +204,4 @@ describe("scheduler with ticket priority", () => {
     expect((await job("app-2")).queued_reason).toBe("global_limit");
   });
 
-  it("AC-18 flag ticket_priority off: the same setup gives global_limit", async () => {
-    setFlag("factory_activity", true);
-    await store.createJob("codeplant", 19, { state: "planning", priority: "p2" });
-    await store.createJob("codeplant", 21, { state: "planning", priority: "p0" });
-    expect(await pickedIds(engine({ maxJobs: 1, project: "codeplant" }))).toEqual(["codeplant-19"]);
-    expect((await job("codeplant-21")).queued_reason).toBe("global_limit");
-  });
 });

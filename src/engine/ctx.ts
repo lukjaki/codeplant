@@ -151,8 +151,8 @@ export class Ctx {
   async transition(job: Job, to: JobState, patch: JobPatch = {}): Promise<Job> {
     // A new state starts with a fresh count of passing failures.
     const reset = job.state !== to && (job.transient_failures || job.retry_at) ? { transient_failures: 0, retry_at: null } : {};
-    // Flag `ticket_priority` (D5): the aging clock restarts when the job changes state.
-    const clock = isOn("ticket_priority") && job.state !== to ? { runnable_since: (this.deps.now?.() ?? new Date()).toISOString() } : {};
+    // D5: the aging clock restarts when the job changes state.
+    const clock = job.state !== to ? { runnable_since: (this.deps.now?.() ?? new Date()).toISOString() } : {};
     const updated = await this.store.updateJob(job.id, { ...reset, ...patch, ...clock, state: to });
     if (job.state !== to) {
       await this.event(job, "state", { from: job.state, to });

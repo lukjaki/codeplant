@@ -3,7 +3,7 @@ import type { Job, JobStore } from "./store/types.js";
 
 /**
  * The public job shape shared by `GET /api/jobs` and `codeplant jobs --json`. Without a clock,
- * `effective_priority` equals `priority` (flag `ticket_priority`); use `summaryAt(clock)` for aging.
+ * `effective_priority` equals `priority`; use `summaryAt(clock)` for aging.
  */
 export function summary(j: Job) {
   return summaryAt()(j);
@@ -30,7 +30,7 @@ export function summaryAt(clock?: PriorityClock) {
     // Why the scheduler holds the job; `reason` is the plan reason text.
     queued_reason: j.queued_reason ?? null,
     reason: j.queued_text ?? null,
-    // Flag `ticket_priority`: the label priority and the priority after aging.
+    // The label priority and the priority after aging.
     ...priorityFields(j, clock),
   });
 }
@@ -45,7 +45,7 @@ export function formatJobsJson(jobs: Job[], clock?: PriorityClock): string {
   return `${JSON.stringify(jobs.map(summaryAt(clock)), null, 2)}\n`;
 }
 
-/** The rows of the `codeplant jobs` table. Flag `ticket_priority` adds a `priority` column. */
+/** The rows of the `codeplant jobs` table, with a `priority` column. */
 export function jobsTableRows(jobs: Job[], clock?: PriorityClock): Record<string, string | number>[] {
   return jobs.map((j) => {
     const p = priorityFields(j, clock);
