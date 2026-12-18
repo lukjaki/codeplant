@@ -10,7 +10,7 @@ import { SqliteStore } from "../src/store/sqlite.js";
 import type { JobStore } from "../src/store/types.js";
 import { FakeForge, makeRepo, SAMPLE_REPO, ScriptedDriver, tempDir } from "./helpers.js";
 
-describe("ticket priority at intake (flag ticket_priority)", () => {
+describe("ticket priority at intake", () => {
   let forge: FakeForge;
   let store: JobStore;
   let engine: Engine;
@@ -34,21 +34,18 @@ describe("ticket priority at intake (flag ticket_priority)", () => {
   const priorityOf = async (id: string) => (await store.getJob(id))?.priority;
 
   it("AC-1 intake of a ticket labelled codeplant:p1 gives priority p1", async () => {
-    setFlag("ticket_priority", true);
     forge.addTicket(1, "One", "body", "alice", "codeplant", ["codeplant:p1"]);
     await poll();
     expect(await priorityOf("app-1")).toBe("p1");
   });
 
   it("AC-2 intake of a ticket with no priority label gives priority p2", async () => {
-    setFlag("ticket_priority", true);
     forge.addTicket(1, "One", "body", "alice", "codeplant", ["bug"]);
     await poll();
     expect(await priorityOf("app-1")).toBe("p2");
   });
 
   it("AC-1 a restart job takes its priority from the ticket labels", async () => {
-    setFlag("ticket_priority", true);
     forge.addTicket(1, "One", "body", "alice", "codeplant", ["codeplant:p3"]);
     await store.createJob("app", 1, { state: "abandoned", priority: "p0" });
     await engine.intakeTicket(project, 1, "alice");
@@ -56,7 +53,6 @@ describe("ticket priority at intake (flag ticket_priority)", () => {
   });
 
   it("AC-3 codeplant:p0 and codeplant:p2 give p0 and no comment about the labels", async () => {
-    setFlag("ticket_priority", true);
     forge.addTicket(1, "One", "body", "alice", "codeplant", ["codeplant:p0", "codeplant:p2"]);
     await poll();
     expect(await priorityOf("app-1")).toBe("p0");
@@ -64,7 +60,6 @@ describe("ticket priority at intake (flag ticket_priority)", () => {
   });
 
   it("AC-4 adding codeplant:p0 changes the job to p0 with no extra forge request for the ticket", async () => {
-    setFlag("ticket_priority", true);
     forge.addTicket(1, "One", "body", "alice");
     await poll();
     expect(await priorityOf("app-1")).toBe("p2");
@@ -79,20 +74,12 @@ describe("ticket priority at intake (flag ticket_priority)", () => {
   });
 
   it("AC-5 the job keeps p1 after the ticket loses the trigger label", async () => {
-    setFlag("ticket_priority", true);
     forge.addTicket(1, "One", "body", "alice", "codeplant", ["codeplant:p1"]);
     await poll();
     const t = forge.tickets.get(1)!;
     t.labels = t.labels.filter((l) => l !== "codeplant");
     await poll();
     expect(await priorityOf("app-1")).toBe("p1");
-  });
-
-  it("with ticket_priority off intake sets no priority", async () => {
-    forge.addTicket(1, "One", "body", "alice", "codeplant", ["codeplant:p0"]);
-    await poll();
-    const job = await store.getJob("app-1");
-    expect(job && "priority" in job).toBe(false);
   });
 
   describe("split children", () => {
@@ -108,7 +95,6 @@ describe("ticket priority at intake (flag ticket_priority)", () => {
     }
 
     it("AC-6 every child job has p1 and a codeplant:p3 sub-issue label has no effect", async () => {
-      setFlag("ticket_priority", true);
       setFlag("sub_issues", true);
       await splitParent();
       const subIssue = (await store.getJob("app-1-a"))!.sub_issue!;
@@ -119,7 +105,6 @@ describe("ticket priority at intake (flag ticket_priority)", () => {
     });
 
     it("AC-6 the plain split and the flag-removal job copy the parent priority", async () => {
-      setFlag("ticket_priority", true);
       await splitParent();
       expect(await priorityOf("app-1-a")).toBe("p1");
       expect(await priorityOf("app-1-b")).toBe("p1");
@@ -128,10 +113,5 @@ describe("ticket priority at intake (flag ticket_priority)", () => {
       expect(await priorityOf("app-1-flag")).toBe("p1");
     });
 
-    it("with ticket_priority off split children have no priority", async () => {
-      await splitParent();
-      const child = await store.getJob("app-1-a");
-      expect(child && "priority" in child).toBe(false);
-    });
   });
 });

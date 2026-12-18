@@ -99,8 +99,8 @@ export const ProjectSchema = z.object({
       max_overlap_wait_minutes: z.number().positive().default(120),
       attribution_window_days: z.number().int().positive().default(90),
       /**
-       * Minutes a job waits as runnable before it moves up one priority (flag `ticket_priority`).
-       * Default 240; `null` turns aging off. With the flag off it is ignored and not validated.
+       * Minutes a job waits as runnable before it moves up one priority.
+       * Default 240; `null` turns aging off.
        */
       priority_aging_minutes: z.unknown().optional(),
     })
@@ -110,7 +110,7 @@ export const ProjectSchema = z.object({
         ...rest,
         stall_minutes: stall_minutes ?? (activity ? STALL_MINUTES_DEFAULT_ACTIVITY : STALL_MINUTES_DEFAULT),
         quiet_minutes: quiet_minutes ?? (activity ? QUIET_MINUTES_DEFAULT : undefined),
-        ...(isOn("ticket_priority") ? { priority_aging_minutes: agingMinutes(priority_aging_minutes, ctx) } : {}),
+        priority_aging_minutes: agingMinutes(priority_aging_minutes, ctx),
       };
     })
     .superRefine((limits, ctx) => {
@@ -128,7 +128,7 @@ export type Project = z.infer<typeof ProjectSchema>;
 
 const AgingMinutesSchema = z.number().int().positive().nullable().default(DEFAULT_PRIORITY_AGING_MINUTES);
 
-/** `limits.priority_aging_minutes` with the flag `ticket_priority` on: a positive whole number, or null. */
+/** `limits.priority_aging_minutes`: a positive whole number, or null. */
 function agingMinutes(value: unknown, ctx: z.RefinementCtx): number | null {
   const parsed = AgingMinutesSchema.safeParse(value);
   if (parsed.success) return parsed.data;

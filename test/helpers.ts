@@ -17,7 +17,6 @@ import type {
   TriggeredTicket,
 } from "../src/forge/types.js";
 import { git } from "../src/util/exec.js";
-import { isOn } from "../src/flags.js";
 
 export function tempDir(prefix = "codeplant-test-"): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -181,7 +180,7 @@ export class FakeForge implements Forge {
       number: t.number,
       triggeredBy: t.labeledBy,
       triggeredAt: t.labeledAt,
-      ...(isOn("ticket_priority") ? { labels: [...t.labels] } : {}),
+      labels: [...t.labels],
     }));
   }
 

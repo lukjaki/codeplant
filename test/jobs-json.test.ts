@@ -21,10 +21,12 @@ const KEYS = [
   "escalation_reason",
   "created_at",
   "updated_at",
+  "priority",
+  "effective_priority",
 ];
 
 describe("codeplant jobs --json", () => {
-  it("AC-1 each JSON job deep-equals summary(job) with exactly the 12 keys and cost_usd as number 1.5", () => {
+  it("AC-1 each JSON job deep-equals summary(job) with exactly the 14 keys and cost_usd as number 1.5", () => {
     const job = newJob("p1", 3, NOW, {
       state: "implementing",
       work_type: "feature",

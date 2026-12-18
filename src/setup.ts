@@ -5,7 +5,6 @@ import type { Readable, Writable } from "node:stream";
 import { type Document, isMap, isSeq, parseDocument, parse as parseYaml } from "yaml";
 import { type Config, expandHome, loadConfig, parseConfig, type Project, ProjectSchema } from "./config.js";
 import { checkClone, findCommand, runDoctor } from "./doctor.js";
-import { isOn } from "./flags.js";
 import type { Forge } from "./forge/types.js";
 import { cloneUrl } from "./forge/urls.js";
 import { PRIORITY_LABELS } from "./priority.js";
@@ -88,7 +87,7 @@ export interface SetupResult {
 /** Fixed colour (hex, no "#") and description of the trigger label that setup creates. */
 export const LABEL_COLOR = "0e8a16";
 export const LABEL_DESCRIPTION = "codeplant: start work on this ticket";
-/** Flag `ticket_priority`: the color and the descriptions of the priority labels. */
+/** The color and the descriptions of the priority labels. */
 export const PRIORITY_LABEL_COLOR = "d93f0b";
 export const PRIORITY_LABEL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "codeplant:p0": "codeplant priority p0: urgent, start first",
@@ -415,7 +414,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     }
   };
 
-  /** Flag `ticket_priority`: create each missing priority label, and never create an existing one again (D11). */
+  /** Create each missing priority label, and never create an existing one again (D11). */
   const createPriorityLabels = async (project: Project): Promise<void> => {
     let forge: Forge | null = null;
     for (const label of PRIORITY_LABELS) {
@@ -633,7 +632,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     if (saved) {
       await storeToken(saved, config);
       await createTriggerLabel(saved);
-      if (isOn("ticket_priority")) await createPriorityLabels(saved);
+      await createPriorityLabels(saved);
     }
     const report = await runDoctor({
       configPath,

@@ -174,7 +174,7 @@ export class GitLabForge implements Forge {
         number: issue.iid,
         triggeredBy: added?.user?.username ?? null,
         triggeredAt: added?.created_at ?? null,
-        ...(isOn("ticket_priority") ? { labels: [...(issue.labels ?? [])] } : {}),
+        labels: [...(issue.labels ?? [])],
       });
     }
     return out;

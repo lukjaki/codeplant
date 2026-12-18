@@ -44,7 +44,7 @@ export const WAITING_STATES: readonly JobState[] = [
   "escalated",
 ];
 
-/** Ticket priority, highest first (flag `ticket_priority`). */
+/** Ticket priority, highest first. */
 export const PRIORITIES = ["p0", "p1", "p2", "p3"] as const;
 export type Priority = (typeof PRIORITIES)[number];
 
@@ -113,9 +113,9 @@ export interface Job {
   activity?: JobActivity | null;
   /** Readable text for the plan reasons window, pin and plan_order (flag `production_plan`). */
   queued_text?: string | null;
-  /** Priority from the ticket's `codeplant:p0`..`codeplant:p3` label; p2 without one (flag `ticket_priority`). */
+  /** Priority from the ticket's `codeplant:p0`..`codeplant:p3` label; p2 without one. */
   priority?: Priority;
-  /** When the job last became runnable; the clock for priority aging (flag `ticket_priority`). */
+  /** When the job last became runnable; the clock for priority aging. */
   runnable_since?: string | null;
   /** The plan triggers of the job's last valid plan (`sub_issues` on); shown on a split's parent gate. */
   plan_triggers?: string[];
@@ -304,7 +304,7 @@ export function newJob(projectId: string, ticketNumber: number, now: string, ini
     ...(isOn("production_plan") ? { queued_reason: null, queued_text: null } : {}),
   };
   const subIssue = isOn("sub_issues") ? { sub_issue: null, plan_triggers: [], plan_approved: false } : {};
-  const priority = isOn("ticket_priority") ? { priority: "p2" as Priority, runnable_since: now } : {};
+  const priority = { priority: "p2" as Priority, runnable_since: now };
   return {
     id: id ?? `${projectId}-${ticketNumber}`,
     project_id: projectId,

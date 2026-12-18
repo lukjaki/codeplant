@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { type Project, ProjectSchema } from "../src/config.js";
-import { setFlag } from "../src/flags.js";
 import { formatJobsJson, jobsTableRows, summaryAt } from "../src/jobs.js";
 import { priorityClock, priorityFields, priorityText } from "../src/priority.js";
 import {
@@ -16,7 +15,6 @@ import { type Job, newJob } from "../src/store/types.js";
 const NOW = new Date("2026-06-01T12:00:00.000Z");
 const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000).toISOString();
 const AGED = "p1 (aged from p2)";
-const PRIORITY_TEXT = /\bp[0-3]\b/;
 
 /** One project with aging 240 and two p2 jobs runnable for 300 minutes: one waiting, one in progress. */
 function setup(): { project: Project; jobs: Job[] } {
@@ -75,12 +73,10 @@ function expectPriorityShown(o: ReturnType<typeof outputs>) {
 
 describe("ticket priority in status and jobs", () => {
   it("AC-20 status, status --json, jobs and jobs --json show p1 (aged from p2) for an aged p2 job", () => {
-    setFlag("ticket_priority", true);
     expectPriorityShown(outputs());
   });
 
   it("AC-20 a job that has not aged shows its label priority only", () => {
-    setFlag("ticket_priority", true);
     const { project, jobs } = setup();
     const fresh = { ...jobs[0]!, runnable_since: minutesAgo(10) };
     const clock = priorityClock([project], NOW);
@@ -92,35 +88,12 @@ describe("ticket priority in status and jobs", () => {
   it("AC-20 priorityText and priorityFields without a clock", () => {
     expect(priorityText("p2", "p1")).toBe(AGED);
     expect(priorityText("p3", "p3")).toBe("p3");
-    setFlag("ticket_priority", true);
     const { jobs } = setup();
     expect(priorityFields(jobs[0]!)).toEqual({ priority: "p2", effective_priority: "p2" });
     expect(priorityClock([], NOW).agingMinutes("unknown")).toBeNull();
   });
 
-  it("AC-21 with the flag off the outputs have no priority text and no priority fields; with it on they do", () => {
-    const off = outputs();
-    for (const text of [off.statusText, off.factoryText]) expect(text).not.toMatch(PRIORITY_TEXT);
-    for (const row of off.tableRows) {
-      expect(row).not.toHaveProperty("priority");
-      expect(Object.values(row).join(" ")).not.toMatch(PRIORITY_TEXT);
-    }
-    const offJson = jsonJobs(off);
-    expect(offJson).toHaveLength(6);
-    for (const j of offJson) {
-      expect(j).not.toHaveProperty("priority");
-      expect(j).not.toHaveProperty("effective_priority");
-    }
-    expect(Object.keys(summaryAt(priorityClock([setup().project], NOW))(setup().jobs[0]!))).toHaveLength(12);
-
-    setFlag("ticket_priority", true);
-    expectPriorityShown(outputs());
-  });
-
-  it("AC-21 with the flag off the jobs table has the same columns as before; with it on it adds priority", () => {
-    const { jobs } = setup();
-    expect(Object.keys(jobsTableRows(jobs)[0]!)).toEqual(["job", "state", "round", "repairs", "cost", "escalation", "cr", "updated"]);
-    setFlag("ticket_priority", true);
+  it("AC-20 the jobs table adds a priority column after job", () => {
     const on = setup();
     expect(Object.keys(jobsTableRows(on.jobs, priorityClock([on.project], NOW))[0]!)).toEqual([
       "job",

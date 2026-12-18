@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { runDoctor } from "../src/doctor.js";
 import { cloneUrl } from "../src/forge/urls.js";
+import { PRIORITY_LABELS } from "../src/priority.js";
 import { EncryptedFileSecretProvider, EnvSecretProvider } from "../src/secrets.js";
 import { runSetup, type SetupOptions } from "../src/setup.js";
 import { git } from "../src/util/exec.js";
@@ -28,6 +29,7 @@ async function fixture(repoUrl = "https://github.com/acme/widget.git"): Promise<
   const { local, origin } = await makeRepo(root, SAMPLE_REPO);
   await git(local, "remote", "set-url", "origin", repoUrl);
   const forge = new FakeForge("acme/widget");
+  for (const l of PRIORITY_LABELS) forge.repoLabels.add(l);
   forge.tokenUser = "alice";
   const configPath = join(root, "home", "config.yml");
   let binCount = 0;

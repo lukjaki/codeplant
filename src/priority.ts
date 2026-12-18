@@ -1,9 +1,8 @@
-import { isOn } from "./flags.js";
 import { PRIORITIES, type Job, type Priority } from "./store/types.js";
 
 /**
- * Ticket priority (flag `ticket_priority`, ticket #46). A person sets it with one of the labels
- * `codeplant:p0` to `codeplant:p3`; no label means p2. Callers check the flag.
+ * Ticket priority (ticket #46). A person sets it with one of the labels
+ * `codeplant:p0` to `codeplant:p3`; no label means p2.
  */
 
 export const DEFAULT_PRIORITY: Priority = "p2";
@@ -36,14 +35,14 @@ export function effectivePriority(
   return PRIORITIES[Math.max(0, index - 1)] ?? base;
 }
 
-/** The patch that gives a split child its parent's priority (empty with the flag off). */
-export function inheritedPriority(parent: Pick<Job, "priority">): { priority?: Priority } {
-  return isOn("ticket_priority") ? { priority: parent.priority ?? DEFAULT_PRIORITY } : {};
+/** The patch that gives a split child its parent's priority. */
+export function inheritedPriority(parent: Pick<Job, "priority">): { priority: Priority } {
+  return { priority: parent.priority ?? DEFAULT_PRIORITY };
 }
 
-/** The patch that sets a new job's priority from its ticket labels (empty with the flag off). */
-export function priorityFromLabels(labels: readonly string[]): { priority?: Priority } {
-  return isOn("ticket_priority") ? { priority: labelPriority(labels) } : {};
+/** The patch that sets a new job's priority from its ticket labels. */
+export function priorityFromLabels(labels: readonly string[]): { priority: Priority } {
+  return { priority: labelPriority(labels) };
 }
 
 /** The index of the priority in PRIORITIES: 0 for p0, 3 for p3. A lower rank starts first. */
@@ -75,14 +74,13 @@ export function priorityClock(
 }
 
 /**
- * The priority fields of the public job shape: empty with the flag off. Without a clock,
+ * The priority fields of the public job shape. Without a clock,
  * `effective_priority` equals `priority`.
  */
 export function priorityFields(
   job: Pick<Job, "project_id" | "priority" | "runnable_since">,
   clock?: PriorityClock,
-): { priority?: Priority; effective_priority?: Priority } {
-  if (!isOn("ticket_priority")) return {};
+): { priority: Priority; effective_priority: Priority } {
   const priority = job.priority ?? DEFAULT_PRIORITY;
   const effective_priority = clock ? effectivePriority(job, clock.now, clock.agingMinutes(job.project_id)) : priority;
   return { priority, effective_priority };

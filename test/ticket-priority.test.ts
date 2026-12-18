@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
-import { setFlag } from "../src/flags.js";
 import { effectivePriority, labelPriority, priorityRank, skipsReviewQueue } from "../src/priority.js";
 import { newJob, type Priority } from "../src/store/types.js";
 
@@ -37,18 +36,12 @@ describe("effectivePriority", () => {
 });
 
 describe("job priority fields", () => {
-  it("AC-2 newJob gives priority p2 with ticket_priority on", () => {
-    setFlag("ticket_priority", true);
+  it("AC-2 newJob gives priority p2", () => {
     const job = newJob("app", 1, NOW);
     expect(job.priority).toBe("p2");
     expect(job.runnable_since).toBe(NOW);
   });
 
-  it("newJob has no priority field with ticket_priority off", () => {
-    const job = newJob("app", 1, NOW);
-    expect("priority" in job).toBe(false);
-    expect("runnable_since" in job).toBe(false);
-  });
 });
 
 describe("limits.priority_aging_minutes", () => {
@@ -59,23 +52,17 @@ describe("limits.priority_aging_minutes", () => {
     });
 
   it("AC-14 no priority_aging_minutes gives 240", () => {
-    setFlag("ticket_priority", true);
     expect(config().projects[0]!.limits.priority_aging_minutes).toBe(240);
     expect(config({ priority_aging_minutes: 30 }).projects[0]!.limits.priority_aging_minutes).toBe(30);
     expect(config({ priority_aging_minutes: null }).projects[0]!.limits.priority_aging_minutes).toBeNull();
   });
 
   it("AC-14 0, -5 and 2.5 fail validation", () => {
-    setFlag("ticket_priority", true);
     for (const bad of [0, -5, 2.5, "ten"]) {
       expect(() => config({ priority_aging_minutes: bad }), String(bad)).toThrow(/priority_aging_minutes/);
     }
   });
 
-  it("with ticket_priority off the limits have no priority_aging_minutes", () => {
-    expect("priority_aging_minutes" in config().projects[0]!.limits).toBe(false);
-    expect("priority_aging_minutes" in config({ priority_aging_minutes: 0 }).projects[0]!.limits).toBe(false);
-  });
 });
 
 describe("scheduler helpers", () => {
