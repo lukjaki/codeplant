@@ -390,7 +390,10 @@ export class Ctx {
 
   /** Acceptance criteria this job is responsible for. */
   acIds(job: Job, spec: Spec): string[] {
-    return job.ac_ids ?? spec.acceptance_criteria.map((a) => a.id);
+    const ids = job.ac_ids ?? spec.acceptance_criteria.map((a) => a.id);
+    if (!job.flag_removal || !job.feature_flag) return ids;
+    const retired = new Set(retiredByFlagRemoval(spec, job.feature_flag));
+    return ids.filter((id) => !retired.has(id));
   }
 
   storedPlan(job: Job): Plan {
@@ -402,4 +405,14 @@ export class Ctx {
   readJson<T>(path: string): T | undefined {
     return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : undefined;
   }
+}
+
+/**
+ * Criteria that describe the feature flag being off. Removing the flag deletes that path, so a
+ * flag-removal job cannot keep them passing and does not trace, hold out or plan for them.
+ */
+export function retiredByFlagRemoval(spec: Spec, flag: string): string[] {
+  const name = flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const off = new RegExp(`(?:^|[^\\w])(?:flag\\s+)?\`?${name}\`?(?:\\s+flag)?\\s+is\\s+off\\b|^the\\s+(?:feature\\s+)?flag\\s+is\\s+off\\b`, "i");
+  return spec.acceptance_criteria.filter((a) => off.test(a.given)).map((a) => a.id);
 }

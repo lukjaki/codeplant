@@ -18,6 +18,7 @@ import {
   type ReviewFinding,
   ReviewFindingsSchema,
   RoundSchema,
+  type Spec,
   SpecSchema,
   type VerifyReport,
 } from "../contract/schemas.js";
@@ -57,7 +58,7 @@ import {
   unmergedFiles,
 } from "../workspace.js";
 import { proposeAttribution } from "./attribution.js";
-import { type Ctx, READ_ONLY_ROLE, sha256 } from "./ctx.js";
+import { type Ctx, READ_ONLY_ROLE, retiredByFlagRemoval, sha256 } from "./ctx.js";
 import { jobTicket, syncTicketStatus } from "./ticket-status.js";
 import { inSetPhase, maybePostSplitGate } from "./split-gate.js";
 
@@ -284,7 +285,10 @@ export async function plan(ctx: Ctx, job: Job): Promise<boolean> {
   const { inDir, outDir } = resetIO(ws.path);
   copyFileSync(join(ctx.specDir(job), "spec.md"), join(inDir, "spec.md"));
   const scope = job.flag_removal
-    ? [`Plan ONLY the removal of the feature flag \`${job.feature_flag}\`; it must cover ${acIds.join(", ")} (all must keep passing). Do not propose a split.`]
+    ? [
+        `Plan ONLY the removal of the feature flag \`${job.feature_flag}\`; it must cover ${acIds.join(", ")} (all must keep passing). Do not propose a split.`,
+        ...retiredNote(spec, job.feature_flag ?? ""),
+      ]
     : job.ac_ids
       ? [`Plan ONLY for ${acIds.join(", ")}; other criteria are handled by sibling change requests. Do not propose a split.`]
       : [];
@@ -1123,3 +1127,10 @@ export function stationOf(state: Job["state"]): StationName | null {
 }
 
 export { relative };
+
+function retiredNote(spec: Spec, flag: string): string[] {
+  const retired = retiredByFlagRemoval(spec, flag);
+  return retired.length
+    ? [`${retired.join(", ")} describe the flag being off. Removing the flag removes that behaviour, so delete their flag-off tests; they are not in scope.`]
+    : [];
+}
