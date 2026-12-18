@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
+import { FLAGS, setFlag } from "../src/flags.js";
 import { effectivePriority } from "../src/priority.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { Job, JobStore } from "../src/store/types.js";
@@ -72,6 +72,13 @@ describe("scheduler with ticket priority", () => {
     await store.createJob("app", 2, { state: "verifying", priority: "p2" });
     await store.createJob("app", 3, { state: "verifying", priority: "p2", repair_attempts: 1 });
     expect(await pickedIds(engine({ maxJobs: 1 }))).toEqual(["app-3"]);
+  });
+
+  bothPasses("AC-10 flag removed: ticket_priority is not a flag, and of two p2 jobs the older shipping job starts before the newer grilling job, as before", async () => {
+    expect(Object.hasOwn(FLAGS, "ticket_priority")).toBe(false);
+    await store.createJob("app", 1, { state: "shipping", priority: "p2" });
+    await store.createJob("app", 2, { state: "grilling", priority: "p2" });
+    expect(await pickedIds(engine({ maxJobs: 1 }))).toEqual(["app-1"]);
   });
 
   bothPasses("AC-11 aging 240: a p2 job runnable for 241 minutes counts as p1 and starts before a later p1 job in an earlier stage", async () => {

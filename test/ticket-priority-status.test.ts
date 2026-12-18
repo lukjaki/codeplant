@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Project, ProjectSchema } from "../src/config.js";
+import { FLAGS } from "../src/flags.js";
 import { formatJobsJson, jobsTableRows, summaryAt } from "../src/jobs.js";
 import { priorityClock, priorityFields, priorityText } from "../src/priority.js";
 import {
@@ -73,6 +74,11 @@ function expectPriorityShown(o: ReturnType<typeof outputs>) {
 
 describe("ticket priority in status and jobs", () => {
   it("AC-20 status, status --json, jobs and jobs --json show p1 (aged from p2) for an aged p2 job", () => {
+    expectPriorityShown(outputs());
+  });
+
+  it("AC-21 flag removed: ticket_priority is not a flag, and the outputs show priority without any flag on", () => {
+    expect(Object.hasOwn(FLAGS, "ticket_priority")).toBe(false);
     expectPriorityShown(outputs());
   });
 
