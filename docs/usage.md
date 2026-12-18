@@ -71,7 +71,7 @@ The server refuses an order that puts a split part before a part it depends on. 
 
 ## Overlap hold
 
-The overlap hold is behind the `overlap_hold` flag, off by default. Turn it on under `flags:` in `~/.codeplant/config.yml`.
+The overlap hold is always on. codeplant removed the flag `overlap_hold`.
 
 - A job waits before its first implement run when its plan changes a file that the plan of a started job also changes. A started job has at least one implement run.
 - The job gets the queued reason `file_overlap` and the text `waits for <job id>: both change <file>`. With `factory_activity` off, the job note shows the text.
@@ -82,7 +82,6 @@ The overlap hold is behind the `overlap_hold` flag, off by default. Turn it on u
 
 ```yaml
 # ~/.codeplant/config.yml
-flags: [overlap_hold]
 projects:
   - id: app
     limits: { max_overlap_wait_minutes: 120 }

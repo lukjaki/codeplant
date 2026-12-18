@@ -10,7 +10,7 @@ import type { Job, JobState, JobStore } from "../src/store/types.js";
 import { matchesAny } from "../src/util/glob.js";
 import { FakeForge, ScriptedDriver, tempDir } from "./helpers.js";
 
-/** Hold a job whose plan changes the same files as a started job (ticket #47, flag `overlap_hold`). */
+/** Hold a job whose plan changes the same files as a started job (ticket #47). */
 describe("overlap hold", () => {
   let store: JobStore;
   let root: string;
@@ -83,7 +83,6 @@ describe("overlap hold", () => {
   }
 
   it("AC-1 job B with implement_runs 0 is not picked and is held with queued reason file_overlap and the text \"waits for <A>: both change src/cli.ts\"", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const e = engine();
     await pair(e, ["src/cli.ts", "src/a.ts"], ["src/b.ts", "src/cli.ts"]);
@@ -95,7 +94,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-2 with factory_activity on, two ticks write exactly one held event with holder A and all overlapping files", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const e = engine();
     await pair(e, ["src/x.ts", "src/cli.ts", "src/y.ts"], ["src/y.ts", "src/cli.ts", "src/z.ts"]);
@@ -107,7 +105,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-3 with factory_activity off, job B's note is \"waits for <A>: both change src/cli.ts\"", async () => {
-    setFlag("overlap_hold", true);
     const e = engine();
     await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
     expect(await picked(e)).toEqual(["app-1"]);
@@ -117,9 +114,29 @@ describe("overlap hold", () => {
     expect(await held("app-2")).toHaveLength(0);
   });
 
+  it("AC-20 without the removed flag, plans with no shared file hold no job and write no overlap event, and overlapping plans hold job B", async () => {
+    setFlag("factory_activity", true);
+    const e = engine(["app", "other"]);
+    await makeJob(e, "app", 1, { state: "implementing", implement_runs: 1 }, ["src/a.ts"]);
+    await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/b.ts"]);
+    expect((await picked(e)).sort()).toEqual(["app-1", "app-2"]);
+    const b = await job("app-2");
+    expect(b.queued_reason ?? null).toBeNull();
+    expect(b.note ?? null).toBeNull();
+    const types = (await store.listEvents("app-2")).map((ev) => ev.type);
+    expect(types).not.toContain("held");
+    expect(types).not.toContain("overlap_held");
+    expect(types).not.toContain("overlap_override");
+
+    // The hold is always on now: no setFlag call is needed for an overlap to hold job B.
+    await makeJob(e, "other", 1, { state: "implementing", implement_runs: 1 }, ["src/cli.ts"]);
+    await makeJob(e, "other", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
+    expect(await picked(e)).not.toContain("other-2");
+    expect((await job("other-2")).queued_reason).toBe("file_overlap");
+  });
+
   for (const end of ["merged", "done", "abandoned", "declined"] as const) {
     it(`AC-4 job B starts in the tick after job A becomes ${end}`, async () => {
-      setFlag("overlap_hold", true);
       const e = engine();
       await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
       expect(await picked(e)).toEqual(["app-1"]);
@@ -130,7 +147,6 @@ describe("overlap hold", () => {
   }
 
   it("AC-4 with factory_activity on, job B starts and its queued reason is cleared when job A merges", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const e = engine();
     await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
@@ -143,7 +159,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-5 job A escalated with implement_runs > 0 still holds job B", async () => {
-    setFlag("overlap_hold", true);
     const e = engine();
     await pair(e, ["src/cli.ts"], ["src/cli.ts"], "escalated");
     expect(await picked(e)).toEqual([]);
@@ -151,7 +166,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-6 a job in project Q does not hold a job in project P", async () => {
-    setFlag("overlap_hold", true);
     const e = engine(["p", "q"]);
     await makeJob(e, "q", 1, { state: "implementing", implement_runs: 1 }, ["src/cli.ts"]);
     await makeJob(e, "p", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
@@ -160,7 +174,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-7 \"+src/new.ts\" in both plans holds job B with the text for src/new.ts", async () => {
-    setFlag("overlap_hold", true);
     const e = engine();
     await pair(e, ["+src/new.ts"], ["src/other.ts", "+src/new.ts"]);
     expect(await picked(e)).toEqual(["app-1"]);
@@ -168,7 +181,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-8 a job without a plan is never held and never holds another job", async () => {
-    setFlag("overlap_hold", true);
     const e = engine(["a", "b"]);
     // A started job without a plan holds nobody.
     await makeJob(e, "a", 1, { state: "implementing", implement_runs: 1 });
@@ -182,7 +194,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-8 an invalid stored plan counts as no plan", async () => {
-    setFlag("overlap_hold", true);
     const e = engine();
     const a = await makeJob(e, "app", 1, { state: "implementing", implement_runs: 1 });
     mkdirSync(e.ctx.jobDir(a), { recursive: true });
@@ -215,7 +226,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-9 of two first-Implement jobs with overlapping plans only the first in priority order starts and holds the other", async () => {
-    setFlag("overlap_hold", true);
     const e = engine();
     await makeJob(e, "app", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts", "src/a.ts"]);
     await makeJob(e, "app", 2, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
@@ -225,7 +235,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-9 with factory_activity on, the second job gets queued reason file_overlap that names the first job", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const e = engine();
     await makeJob(e, "app", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
@@ -249,7 +258,6 @@ describe("overlap hold", () => {
   }
 
   it("AC-10 split part 2 is held by part 1 when their covered steps share a file", async () => {
-    setFlag("overlap_hold", true);
     const e = engine();
     await parts(e, ["src/a.ts", "src/cli.ts"], ["src/cli.ts", "src/b.ts"]);
     expect(await picked(e)).toEqual(["app-1"]);
@@ -257,7 +265,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-10 split part 2 is not held when their covered steps share no file", async () => {
-    setFlag("overlap_hold", true);
     const e = engine();
     await parts(e, ["src/a.ts"], ["src/b.ts"]);
     expect((await picked(e)).sort()).toEqual(["app-1", "app-2"]);
@@ -265,7 +272,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-11 an overlap only in a shared file does not hold job B", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const e = engine();
     await makeJob(e, "app", 1, { state: "implementing", implement_runs: 1 }, ["src/flags.ts", "src/a.ts"]);
@@ -275,7 +281,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-12 an overlap in src/flags.ts and src/cli.ts holds job B and the text names src/cli.ts", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const e = engine();
     await makeJob(e, "app", 1, { state: "implementing", implement_runs: 1 }, ["src/flags.ts", "src/cli.ts"]);
@@ -286,7 +291,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-14 a job blocked by a usage limit and an overlap gets queued reason usage_limit", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const e = engine();
     const until = new Date(Date.now() + 60 * 60_000).toISOString();
@@ -297,7 +301,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-14 a job blocked by an overlap and a full review queue gets queued reason file_overlap", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const e = engine(["app"], { limits: { review_queue_cap: 1 } });
     // Both jobs start their first Implement run in this tick: job A fills the review queue and holds job B.
@@ -309,7 +312,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-15 job C behind held job B starts, and job B stays before job C in priority order", async () => {
-    setFlag("overlap_hold", true);
     const e = engine();
     // All three jobs start their first Implement run in the same tick.
     await makeJob(e, "app", 1, { state: "implementing", implement_runs: 0 }, ["src/cli.ts"]);
@@ -330,7 +332,6 @@ describe("overlap hold", () => {
   const overrides = async (id: string) => (await store.listEvents(id)).filter((ev) => ev.type === "overlap_override");
 
   it("AC-17 job B starts Implement after 30 minutes and its events contain one overlap_override event with the holder and the files", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const { e, ahead } = clockEngine();
     await pair(e, ["src/cli.ts", "src/a.ts"], ["src/a.ts", "src/cli.ts"]);
@@ -344,7 +345,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-17 job B stays held before 30 minutes are over", async () => {
-    setFlag("overlap_hold", true);
     setFlag("factory_activity", true);
     const { e, ahead } = clockEngine();
     await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
@@ -356,7 +356,6 @@ describe("overlap hold", () => {
   });
 
   it("AC-17 with factory_activity off, job B starts after the maximum wait and gets one overlap_override event", async () => {
-    setFlag("overlap_hold", true);
     const { e, ahead } = clockEngine();
     await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
     expect(await picked(e)).toEqual(["app-1"]);
@@ -365,14 +364,6 @@ describe("overlap hold", () => {
     expect(await picked(e)).toEqual(["app-1", "app-2"]);
     expect(await overrides("app-2")).toHaveLength(1);
     expect((await job("app-2")).note).toBeNull();
-    expect(await held("app-2")).toHaveLength(0);
-  });
-
-  it("with overlap_hold off, overlapping plans hold no job", async () => {
-    setFlag("factory_activity", true);
-    const e = engine();
-    await pair(e, ["src/cli.ts"], ["src/cli.ts"]);
-    expect((await picked(e)).sort()).toEqual(["app-1", "app-2"]);
     expect(await held("app-2")).toHaveLength(0);
   });
 });

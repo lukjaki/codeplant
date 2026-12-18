@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { Engine } from "../src/engine/engine.js";
-import { setFlag } from "../src/flags.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { JobStore } from "../src/store/types.js";
 import { git } from "../src/util/exec.js";
@@ -78,7 +77,7 @@ const noFindings = (ctx: ScriptContext) => {
   ctx.write(".codeplant/out/review-findings.json", JSON.stringify({ contract: "codeplant/0.1", lens, findings: [] }));
 };
 
-/** The fresh base before the first Implement run (ticket #47, flag `overlap_hold`). */
+/** The fresh base before the first Implement run (ticket #47). */
 describe("fresh base before the first Implement run", () => {
   let forge: FakeForge;
   let store: JobStore;
@@ -157,7 +156,6 @@ describe("fresh base before the first Implement run", () => {
   }
 
   it("AC-18 with the flag on, the holdout tests and the first Implement run use the current base head, and base_sha is that head", async () => {
-    setFlag("overlap_hold", true);
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     let holdoutHead = "";
     let implementHead = "";
@@ -187,7 +185,6 @@ describe("fresh base before the first Implement run", () => {
   });
 
   it("AC-18 with the flag on and no holdout tests, the first Implement run uses the current base head", async () => {
-    setFlag("overlap_hold", true);
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     let implementHead = "";
     const driver = script({
@@ -207,7 +204,6 @@ describe("fresh base before the first Implement run", () => {
   });
 
   it("AC-19 with the flag on, a rebase conflict before the first Implement run escalates the job and Implement does not run", async () => {
-    setFlag("overlap_hold", true);
     forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
     const briefs: string[] = [];
     const driver = script({
@@ -237,38 +233,5 @@ describe("fresh base before the first Implement run", () => {
     expect(briefs.every((b) => b.includes("You resolve a rebase conflict"))).toBe(true);
     expect(await git(worktree, "rev-parse", "HEAD")).toBe(branchHead);
     expect(after.base_sha).toBe(before.base_sha);
-  });
-
-  it("AC-20 with the flag off, overlapping plans hold no job, write no overlap event, and the branch and base_sha stay on the old base", async () => {
-    forge.addTicket(1, "Add multiply", "We need multiply.", "alice");
-    forge.addTicket(2, "Add multiply too", "Also multiply.", "alice");
-    const implementHeads = new Map<string, string>();
-    const driver = script({
-      implement: async (ctx) => {
-        const id = /Job: (\S+)/.exec(ctx.brief)![1]!;
-        if (!implementHeads.has(id)) implementHeads.set(id, await git(ctx.workspace, "rev-parse", "HEAD"));
-        writeGood(ctx);
-      },
-    });
-    const e = engine(driver);
-    await toImplement(e, [1, 2]);
-    const oldBases = new Map([
-      ["app-1", (await job("app-1")).base_sha!],
-      ["app-2", (await job("app-2")).base_sha!],
-    ]);
-    await pushBase("docs/later.md", "a later base commit\n");
-
-    expect((await e.runnable()).map((j) => j.id).sort()).toEqual(["app-1", "app-2"]);
-    await e.tick();
-    for (const id of ["app-1", "app-2"]) {
-      const j = await job(id);
-      expect(j.queued_reason).not.toBe("file_overlap");
-      expect(j.implement_runs).toBe(1);
-      expect(j.base_sha).toBe(oldBases.get(id));
-      expect(implementHeads.get(id)).toBe(oldBases.get(id));
-      const types = (await store.listEvents(id)).map((ev) => ev.type);
-      expect(types).not.toContain("held");
-      expect(types).not.toContain("overlap_override");
-    }
   });
 });
