@@ -11,7 +11,6 @@
 export const FLAGS: Readonly<Record<string, string>> = {
   // example_flag: "what this flag gates",
   factory_activity: "factory heartbeats, queued reasons and the job activity in status and the dashboard",
-  ticket_priority: "ticket priority from codeplant:p0..p3 labels, priority scheduling and aging (ticket #46)",
 };
 
 export interface FlagSet {

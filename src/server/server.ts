@@ -102,7 +102,7 @@ export class CodeplantServer {
     return this.opts.config;
   }
 
-  /** The clock for the priority fields of job summaries (flag `ticket_priority`). */
+  /** The clock for the priority fields of job summaries. */
   private priorityClock(): PriorityClock {
     return priorityClock(this.config.projects, new Date());
   }

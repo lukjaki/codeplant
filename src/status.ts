@@ -245,7 +245,7 @@ export function formatStatusText(status: ProjectStatus[]): string {
   return `${formatGroups(status, (j) => `    ${j.id}${priorityPart(j)}  ${j.station}  for ${duration(j.running_seconds)}`).join("\n")}\n`;
 }
 
-/** "  p1 (aged from p2)" after the job id, only when the item has the priority fields (flag `ticket_priority`). */
+/** "  p1 (aged from p2)" after the job id, only when the item has the priority fields. */
 function priorityPart(j: JobSummary): string {
   return j.priority && j.effective_priority ? `  ${priorityText(j.priority, j.effective_priority)}` : "";
 }

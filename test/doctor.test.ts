@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkClone, checkNodeVersion, type DoctorOptions, runDoctor } from "../src/doctor.js";
 import { parseConfig } from "../src/config.js";
+import { PRIORITY_LABELS } from "../src/priority.js";
 import { EnvSecretProvider } from "../src/secrets.js";
 import { git } from "../src/util/exec.js";
 import { FakeForge, makeRepo, RECIPE, SAMPLE_REPO, tempDir, writeFiles } from "./helpers.js";
@@ -35,6 +36,7 @@ async function setup(opts: { agent?: string; extra?: string; claude?: string } =
   const claudeLog = join(root, "claude-calls.log");
   script(join(bin, "claude"), opts.claude ?? `printf '%s\\n' "$*" >> '${claudeLog}'\necho '${OK_JSON}'`);
   const forge = new FakeForge("acme/app");
+  for (const l of PRIORITY_LABELS) forge.repoLabels.add(l);
   const writeConfig = (yaml: string) => {
     const path = join(root, "config.yml");
     writeFileSync(path, yaml);

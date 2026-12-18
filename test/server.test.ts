@@ -202,7 +202,7 @@ describe("codeplant serve", () => {
 
       const jobs = await store.listJobs({ activeOnly: false });
       const view = buildFactory(await store.listHeartbeats(), new Date());
-      const projects = buildStatus([{ id: "app" }] as Parameters<typeof buildStatus>[0], jobs, new Map(), new Date(), view);
+      const projects = buildStatus([{ id: "app", limits: {} }] as Parameters<typeof buildStatus>[0], jobs, new Map(), new Date(), view);
       const cli = JSON.parse(formatFactoryStatusJson(view.factory, projects)) as typeof body;
       expect(Object.keys(body).sort()).toEqual(Object.keys(cli).sort());
       expect(Object.keys(body).sort()).toEqual(["factory", "projects"]);
